@@ -66,7 +66,7 @@ fn render_table(frame: &mut Frame, area: Rect, state: &AppState) {
                 status_cell,
             ]);
 
-            if index == state.selected_dev {
+            if index == state.selected_device {
                 row.style(design::selected_row())
             } else {
                 row
@@ -83,7 +83,7 @@ fn render_table(frame: &mut Frame, area: Rect, state: &AppState) {
         )
         .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED));
 
-    let mut table_state = TableState::default().with_selected(Some(state.selected_dev));
+    let mut table_state = TableState::default().with_selected(Some(state.selected_device));
     frame.render_stateful_widget(table, area, &mut table_state);
 }
 
@@ -91,9 +91,9 @@ fn status_cell<'a>(device: &crate::platform::SwapDevice, state: &AppState) -> Ce
     if let Some(running) = state
         .device_op
         .as_ref()
-        .filter(|running| running.op.path == device.path)
+        .filter(|running| running.operation.path == device.path)
     {
-        return match &running.op.status {
+        return match &running.operation.status {
             OpStatus::Running => {
                 let elapsed = running.started.elapsed().as_secs();
                 Cell::from(format!("⏳ {elapsed}s")).style(Style::default().fg(Color::Yellow))
@@ -154,7 +154,7 @@ pub fn render_confirm(frame: &mut Frame, area: Rect, pending: &PendingDeviceOp) 
     let modal_y = area.y + (area.height.saturating_sub(modal_height)) / 2;
     let modal_rect = Rect::new(modal_x, modal_y, modal_width, modal_height);
 
-    let op_label = match pending.kind {
+    let device_op_label = match pending.kind {
         DeviceOpKind::On => "Activate",
         DeviceOpKind::Off => "Deactivate",
         DeviceOpKind::OffAndDelete => "Deactivate & Delete",
@@ -167,7 +167,7 @@ pub fn render_confirm(frame: &mut Frame, area: Rect, pending: &PendingDeviceOp) 
     let text = vec![
         Line::from(""),
         Line::from(Span::styled(
-            format!("  {op_label} {device_path}?"),
+            format!("  {device_op_label} {device_path}?"),
             design::strong(),
         )),
         Line::from(""),

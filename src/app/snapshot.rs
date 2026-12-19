@@ -57,11 +57,11 @@ impl AppState {
 
     fn clear_stale_errors(&mut self) {
         if self
-            .error_msg
+            .error_message
             .as_ref()
             .is_some_and(|(_, raised_at)| raised_at.elapsed().as_secs() >= 5)
         {
-            self.error_msg = None;
+            self.error_message = None;
         }
     }
 }
@@ -100,7 +100,7 @@ mod tests {
         // A fresh error (< 5 s old) must NOT be cleared by UpdateSnapshot.
         state.handle_action(Action::SetError("previous error".to_string()));
         state.handle_action(Action::UpdateSnapshot(make_snapshot()));
-        assert!(state.error_msg.is_some());
+        assert!(state.error_message.is_some());
     }
 
     #[test]
@@ -108,12 +108,12 @@ mod tests {
         use std::time::Duration;
         let mut state = AppState::new(make_caps(), false);
         // Simulate an error older than 5 seconds.
-        state.error_msg = Some((
+        state.error_message = Some((
             "stale error".into(),
             Instant::now() - Duration::from_secs(6),
         ));
         state.handle_action(Action::UpdateSnapshot(make_snapshot()));
-        assert!(state.error_msg.is_none());
+        assert!(state.error_message.is_none());
     }
 
     #[test]
@@ -193,7 +193,7 @@ mod tests {
     }
 
     #[test]
-    fn update_snapshot_sorts_by_swap_desc_by_default() {
+    fn update_snapshot_sorts_by_swap_descending_by_default() {
         let mut state = AppState::new(make_caps(), false);
         let mut snapshot = make_snapshot();
         snapshot.processes = vec![
@@ -226,15 +226,15 @@ mod tests {
     }
 
     #[test]
-    fn update_snapshot_clamps_selected_dev_when_list_shrinks() {
+    fn update_snapshot_clamps_selected_device_when_list_shrinks() {
         let mut state = AppState::new(make_caps(), false);
         state.devices = vec![make_device("/dev/sda2"), make_device("/swapfile")];
-        state.selected_dev = 1;
+        state.selected_device = 1;
         // Snapshot with only 1 device
         let mut snapshot = make_snapshot();
         snapshot.devices = vec![make_device("/dev/sda2")];
         state.handle_action(Action::UpdateSnapshot(snapshot));
-        assert_eq!(state.selected_dev, 0);
+        assert_eq!(state.selected_device, 0);
     }
 
     #[test]

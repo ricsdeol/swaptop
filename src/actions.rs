@@ -47,7 +47,7 @@ pub enum SortColumn {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SortDir {
+pub enum SortDirection {
     Asc,
     Desc,
 }
@@ -111,6 +111,6 @@ pub enum Action {
     KillProcessResult {
         pid: u32,
         success: bool,
-        msg: Option<String>,
+        message: Option<String>,
     },
 }

@@ -129,8 +129,8 @@ fn render_form(frame: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: 
     if let Some((input, row_y)) = cursor_input {
         let label_width = 9_u16 + 1;
         let bracket = 1_u16;
-        let visual_col = cursor_column(input).min(30);
-        let cursor_x = inner.x + label_width + bracket + visual_col;
+        let visual_column = cursor_column(input).min(30);
+        let cursor_x = inner.x + label_width + bracket + visual_column;
         frame.set_cursor_position((cursor_x, row_y));
     }
 
@@ -140,7 +140,7 @@ fn render_form(frame: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: 
             frame,
             popup_anchor,
             &modal.completions,
-            modal.completion_sel,
+            modal.selected_completion,
         );
     }
 }
@@ -205,9 +205,12 @@ fn render_progress(
                 Span::raw("  "),
                 Span::styled(step.id.label(), Style::default().fg(Color::White)),
             ];
-            if let StepStatus::Error(msg) = &step.status {
+            if let StepStatus::Error(message) = &step.status {
                 spans.push(Span::raw("  "));
-                spans.push(Span::styled(msg.clone(), Style::default().fg(Color::Red)));
+                spans.push(Span::styled(
+                    message.clone(),
+                    Style::default().fg(Color::Red),
+                ));
             }
             Line::from(spans)
         })

@@ -71,7 +71,7 @@ fn render_metadata(frame: &mut ratatui::Frame, area: Rect, state: &AppState, pid
         ("(process ended)".into(), "?".into(), 0, '?', None)
     };
 
-    let status_desc = match status {
+    let status_description = match status {
         'R' => "running",
         'S' => "sleeping",
         'D' => "disk sleep",
@@ -97,7 +97,7 @@ fn render_metadata(frame: &mut ratatui::Frame, area: Rect, state: &AppState, pid
             ),
             Span::styled("| ", design::dim()),
             Span::styled(
-                format!("Status: {status} ({status_desc})"),
+                format!("Status: {status} ({status_description})"),
                 Style::default().fg(Color::White),
             ),
         ]),

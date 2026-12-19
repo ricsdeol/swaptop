@@ -101,7 +101,7 @@ impl AppState {
             && let CreateSwapMode::Form { focused_field } = &mut modal.mode
         {
             modal.completions.clear();
-            modal.completion_sel = None;
+            modal.selected_completion = None;
             *focused_field = field;
         }
     }
@@ -111,7 +111,7 @@ impl AppState {
             && let CreateSwapMode::Form { focused_field } = modal.mode
         {
             modal.completions.clear();
-            modal.completion_sel = None;
+            modal.selected_completion = None;
             use tui_input::backend::crossterm::EventHandler;
             let target = match focused_field {
                 CreateSwapField::Path => Some(&mut modal.path_input),
@@ -128,7 +128,7 @@ impl AppState {
     pub(crate) fn handle_create_swap_toggle_unit(&mut self) {
         if let Some(modal) = self.create_swap_modal_mut() {
             modal.completions.clear();
-            modal.completion_sel = None;
+            modal.selected_completion = None;
             modal.size_unit = modal.size_unit.toggled();
         }
     }
@@ -136,7 +136,7 @@ impl AppState {
     pub(crate) fn handle_create_swap_toggle_activate(&mut self) {
         if let Some(modal) = self.create_swap_modal_mut() {
             modal.completions.clear();
-            modal.completion_sel = None;
+            modal.selected_completion = None;
             modal.activate_after = !modal.activate_after;
         }
     }
@@ -208,7 +208,7 @@ impl AppState {
 
     pub(crate) fn handle_create_swap_set_completions(&mut self, items: Vec<String>) {
         if let Some(modal) = self.create_swap_modal_mut() {
-            modal.completion_sel = if items.is_empty() { None } else { Some(0) };
+            modal.selected_completion = if items.is_empty() { None } else { Some(0) };
             modal.completions = items;
         }
     }
@@ -218,33 +218,33 @@ impl AppState {
             && !modal.completions.is_empty()
         {
             let count = modal.completions.len();
-            let current_index = modal.completion_sel.unwrap_or(0);
+            let current_index = modal.selected_completion.unwrap_or(0);
             let step = usize::from(delta.unsigned_abs()) % count;
             let next_index = if delta >= 0 {
                 (current_index + step) % count
             } else {
                 (current_index + count - step) % count
             };
-            modal.completion_sel = Some(next_index);
+            modal.selected_completion = Some(next_index);
         }
     }
 
     pub(crate) fn handle_create_swap_apply_completion(&mut self) {
         if let Some(modal) = self.create_swap_modal_mut() {
-            if let Some(selected_index) = modal.completion_sel
+            if let Some(selected_index) = modal.selected_completion
                 && let Some(value) = modal.completions.get(selected_index).cloned()
             {
                 modal.path_input = tui_input::Input::from(value);
             }
             modal.completions.clear();
-            modal.completion_sel = None;
+            modal.selected_completion = None;
         }
     }
 
     pub(crate) fn handle_create_swap_clear_completions(&mut self) {
         if let Some(modal) = self.create_swap_modal_mut() {
             modal.completions.clear();
-            modal.completion_sel = None;
+            modal.selected_completion = None;
         }
     }
 }
@@ -620,7 +620,7 @@ mod tests {
         let modal = modal(&state);
         assert_eq!(modal.path_input.value(), "/s");
         assert!(modal.completions.is_empty());
-        assert_eq!(modal.completion_sel, None);
+        assert_eq!(modal.selected_completion, None);
     }
 
     #[test]
@@ -704,17 +704,17 @@ mod tests {
         ]));
         let modal = state.create_swap_modal().unwrap();
         assert_eq!(modal.completions.len(), 2);
-        assert_eq!(modal.completion_sel, Some(0));
+        assert_eq!(modal.selected_completion, Some(0));
     }
 
     #[test]
-    fn set_completions_empty_sets_sel_none() {
+    fn set_completions_empty_sets_selected_completion_none() {
         let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::OpenCreateSwap);
         state.handle_action(Action::CreateSwapSetCompletions(vec![]));
         let modal = state.create_swap_modal().unwrap();
         assert!(modal.completions.is_empty());
-        assert_eq!(modal.completion_sel, None);
+        assert_eq!(modal.selected_completion, None);
     }
 
     #[test]
@@ -727,11 +727,20 @@ mod tests {
             "c".to_string(),
         ]));
         state.handle_action(Action::CreateSwapCompletionMove(1));
-        assert_eq!(state.create_swap_modal().unwrap().completion_sel, Some(1));
+        assert_eq!(
+            state.create_swap_modal().unwrap().selected_completion,
+            Some(1)
+        );
         state.handle_action(Action::CreateSwapCompletionMove(1));
-        assert_eq!(state.create_swap_modal().unwrap().completion_sel, Some(2));
+        assert_eq!(
+            state.create_swap_modal().unwrap().selected_completion,
+            Some(2)
+        );
         state.handle_action(Action::CreateSwapCompletionMove(1));
-        assert_eq!(state.create_swap_modal().unwrap().completion_sel, Some(0)); // wrap
+        assert_eq!(
+            state.create_swap_modal().unwrap().selected_completion,
+            Some(0)
+        ); // wrap
     }
 
     #[test]
@@ -743,7 +752,10 @@ mod tests {
             "b".to_string(),
         ]));
         state.handle_action(Action::CreateSwapCompletionMove(-1));
-        assert_eq!(state.create_swap_modal().unwrap().completion_sel, Some(1)); // wrap
+        assert_eq!(
+            state.create_swap_modal().unwrap().selected_completion,
+            Some(1)
+        ); // wrap
     }
 
     #[test]
@@ -759,7 +771,7 @@ mod tests {
         let modal = state.create_swap_modal().unwrap();
         assert_eq!(modal.path_input.value(), "/swap.img");
         assert!(modal.completions.is_empty());
-        assert_eq!(modal.completion_sel, None);
+        assert_eq!(modal.selected_completion, None);
     }
 
     #[test]
@@ -770,7 +782,7 @@ mod tests {
         state.handle_action(Action::CreateSwapClearCompletions);
         let modal = state.create_swap_modal().unwrap();
         assert!(modal.completions.is_empty());
-        assert_eq!(modal.completion_sel, None);
+        assert_eq!(modal.selected_completion, None);
     }
 
     #[test]

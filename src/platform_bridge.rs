@@ -29,7 +29,7 @@ const CREATE_SWAP_SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 const BRIDGE_EXIT_MARGIN: Duration = Duration::from_secs(1);
 
 pub struct PlatformBridge {
-    cmd_tx: std::sync::mpsc::Sender<PlatformCommand>,
+    command_tx: std::sync::mpsc::Sender<PlatformCommand>,
     thread: std::thread::JoinHandle<()>,
     /// Never sent on: it disconnects when the bridge thread ends.
     finished_rx: std::sync::mpsc::Receiver<()>,
@@ -49,12 +49,12 @@ impl PlatformBridge {
         action_tx: UnboundedSender<Action>,
         create_swap_grace: Duration,
     ) -> Self {
-        let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
+        let (command_tx, command_rx) = std::sync::mpsc::channel();
         let (finished_tx, finished_rx) = std::sync::mpsc::channel::<()>();
         let thread = std::thread::spawn(move || {
             let _finished_tx = finished_tx;
             let mut create_swap_jobs = CreateSwapJobs::default();
-            while let Ok(command) = cmd_rx.recv() {
+            while let Ok(command) = command_rx.recv() {
                 match command {
                     PlatformCommand::Collect { include_processes } => {
                         let _ = action_tx.send(Action::CollectStarted);
@@ -77,12 +77,12 @@ impl PlatformBridge {
                             Ok(()) => Action::KillProcessResult {
                                 pid,
                                 success: true,
-                                msg: None,
+                                message: None,
                             },
                             Err(error) => Action::KillProcessResult {
                                 pid,
                                 success: false,
-                                msg: Some(error.to_string()),
+                                message: Some(error.to_string()),
                             },
                         };
                         let _ = action_tx.send(action);
@@ -101,7 +101,7 @@ impl PlatformBridge {
             create_swap_jobs.cancel_and_wait(create_swap_grace);
         });
         Self {
-            cmd_tx,
+            command_tx,
             thread,
             finished_rx,
             exit_wait: create_swap_grace + BRIDGE_EXIT_MARGIN,
@@ -119,13 +119,13 @@ impl PlatformBridge {
     }
 
     pub fn send(&self, command: PlatformCommand) -> Result<(), BridgeClosed> {
-        self.cmd_tx.send(command).map_err(|_| BridgeClosed)
+        self.command_tx.send(command).map_err(|_| BridgeClosed)
     }
 
     /// Stops the bridge and waits for it, so a create-swap job gets to clean up before exit.
     /// The wait is bounded: a device op stuck in `swapoff` must not keep swaptop from exiting.
     pub fn shutdown(self) {
-        let _ = self.cmd_tx.send(PlatformCommand::Shutdown);
+        let _ = self.command_tx.send(PlatformCommand::Shutdown);
         if let Err(RecvTimeoutError::Disconnected) = self.finished_rx.recv_timeout(self.exit_wait) {
             let _ = self.thread.join();
         }
@@ -305,7 +305,7 @@ mod tests {
                     user: "root".into(),
                     rss: 1024,
                     swap: 512,
-                    cpu_pct: 0.5,
+                    cpu_percent: 0.5,
                     threads: 1,
                     status: 'S',
                 }],
@@ -915,10 +915,15 @@ mod tests {
         drop(bridge);
 
         let action = recv_action(&mut action_rx);
-        if let Action::KillProcessResult { pid, success, msg } = action {
+        if let Action::KillProcessResult {
+            pid,
+            success,
+            message,
+        } = action
+        {
             assert_eq!(pid, 1234);
             assert!(success);
-            assert!(msg.is_none());
+            assert!(message.is_none());
         } else {
             panic!("expected KillProcessResult, got {action:?}");
         }

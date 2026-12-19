@@ -7,22 +7,22 @@ use crate::commands::PlatformCommand;
 impl AppState {
     pub(crate) fn on_devices_updated(&mut self) {
         if !self.devices.is_empty() {
-            self.selected_dev = self.selected_dev.min(self.devices.len() - 1);
+            self.selected_device = self.selected_device.min(self.devices.len() - 1);
         }
     }
 
     pub(crate) fn handle_device_up(&mut self) {
-        self.selected_dev = self.selected_dev.saturating_sub(1);
+        self.selected_device = self.selected_device.saturating_sub(1);
     }
 
     pub(crate) fn handle_device_down(&mut self) {
         if !self.devices.is_empty() {
-            self.selected_dev = (self.selected_dev + 1).min(self.devices.len() - 1);
+            self.selected_device = (self.selected_device + 1).min(self.devices.len() - 1);
         }
     }
 
     pub(crate) fn handle_request_confirm(&mut self, kind: DeviceOpKind) {
-        if let Some(device) = self.devices.get(self.selected_dev) {
+        if let Some(device) = self.devices.get(self.selected_device) {
             let pending = PendingDeviceOp {
                 path: device.path.clone(),
                 kind,
@@ -49,7 +49,7 @@ impl AppState {
             )
         });
         self.device_op = Some(RunningDeviceOp {
-            op: DeviceOp {
+            operation: DeviceOp {
                 path: path.clone(),
                 kind,
                 status: OpStatus::Running,
@@ -66,20 +66,20 @@ impl AppState {
     /// Keeps the start of the running operation, so the elapsed time survives its updates.
     pub(crate) fn handle_device_op_update(&mut self, device_op: DeviceOp) {
         if let OpStatus::Error(ref message) = device_op.status {
-            self.error_msg = Some((message.clone(), Instant::now()));
+            self.error_message = Some((message.clone(), Instant::now()));
         }
         let started = self
             .device_op
             .as_ref()
             .map_or_else(Instant::now, |running| running.started);
         self.device_op = Some(RunningDeviceOp {
-            op: device_op,
+            operation: device_op,
             started,
         });
     }
 
     pub(crate) fn handle_request_confirm_off_delete(&mut self) {
-        if let Some(device) = self.devices.get(self.selected_dev) {
+        if let Some(device) = self.devices.get(self.selected_device) {
             let confirm = ConfirmOffDelete {
                 path: device.path.clone(),
                 delete_file: false,
@@ -108,7 +108,7 @@ mod tests {
     use crate::platform::{MemSnapshot, SwapDevice, SwapKind};
     use std::path::PathBuf;
 
-    fn pending_op(state: &AppState) -> Option<&PendingDeviceOp> {
+    fn pending_device_op(state: &AppState) -> Option<&PendingDeviceOp> {
         match &state.overlay {
             Overlay::ConfirmDeviceOp(pending) => Some(pending),
             _ => None,
@@ -160,34 +160,34 @@ mod tests {
     }
 
     #[test]
-    fn device_up_decrements_selected_dev_with_floor_at_zero() {
+    fn device_up_decrements_selected_device_with_floor_at_zero() {
         let mut state = AppState::new(make_caps(), false);
         state.devices = vec![make_device("/dev/sda2"), make_device("/swapfile")];
-        state.selected_dev = 1;
+        state.selected_device = 1;
         state.handle_action(Action::DeviceUp);
-        assert_eq!(state.selected_dev, 0);
+        assert_eq!(state.selected_device, 0);
         state.handle_action(Action::DeviceUp); // already at 0
-        assert_eq!(state.selected_dev, 0);
+        assert_eq!(state.selected_device, 0);
     }
 
     #[test]
-    fn device_down_increments_selected_dev_capped_at_last() {
+    fn device_down_increments_selected_device_capped_at_last() {
         let mut state = AppState::new(make_caps(), false);
         state.devices = vec![make_device("/dev/sda2"), make_device("/swapfile")];
         state.handle_action(Action::DeviceDown);
-        assert_eq!(state.selected_dev, 1);
+        assert_eq!(state.selected_device, 1);
         state.handle_action(Action::DeviceDown); // already at last
-        assert_eq!(state.selected_dev, 1);
+        assert_eq!(state.selected_device, 1);
     }
 
     #[test]
     fn request_confirm_captures_path_of_selected_device() {
         let mut state = AppState::new(make_caps(), false);
         state.devices = vec![make_device("/dev/sda2"), make_device("/swapfile")];
-        state.selected_dev = 1;
+        state.selected_device = 1;
         state.handle_action(Action::RequestConfirm(DeviceOpKind::Off));
         assert_eq!(
-            pending_op(&state),
+            pending_device_op(&state),
             Some(&PendingDeviceOp {
                 path: PathBuf::from("/swapfile"),
                 kind: DeviceOpKind::Off,
@@ -204,7 +204,7 @@ mod tests {
             ..make_device("/dev/sda2")
         }];
         state.handle_action(Action::RequestConfirm(DeviceOpKind::Reset));
-        assert_eq!(pending_op(&state).unwrap().priority, Some(100));
+        assert_eq!(pending_device_op(&state).unwrap().priority, Some(100));
     }
 
     #[test]
@@ -216,21 +216,21 @@ mod tests {
             ..make_device("/dev/sda3")
         }];
         state.handle_action(Action::RequestConfirm(DeviceOpKind::On));
-        assert_eq!(pending_op(&state).unwrap().priority, None);
+        assert_eq!(pending_device_op(&state).unwrap().priority, None);
     }
 
     #[test]
     fn request_confirm_without_devices_opens_nothing() {
         let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::RequestConfirm(DeviceOpKind::Off));
-        assert!(pending_op(&state).is_none());
+        assert!(pending_device_op(&state).is_none());
     }
 
     #[test]
     fn pending_confirmation_survives_snapshot_that_reorders_devices() {
         let mut state = AppState::new(make_caps(), false);
         state.devices = vec![make_device("/dev/sda2"), make_device("/swapfile")];
-        state.selected_dev = 0;
+        state.selected_device = 0;
         state.handle_action(Action::RequestConfirm(DeviceOpKind::Reset));
 
         state.handle_action(Action::UpdateSnapshot(MemSnapshot {
@@ -238,7 +238,7 @@ mod tests {
             ..make_snapshot()
         }));
 
-        let pending = pending_op(&state).unwrap();
+        let pending = pending_device_op(&state).unwrap();
         assert_eq!(pending.path, PathBuf::from("/dev/sda2"));
     }
 
@@ -251,7 +251,7 @@ mod tests {
             priority: None,
         });
         state.handle_action(Action::CancelConfirm);
-        assert!(pending_op(&state).is_none());
+        assert!(pending_device_op(&state).is_none());
     }
 
     #[test]
@@ -275,10 +275,10 @@ mod tests {
                 priority: None,
             })
         );
-        assert!(pending_op(&state).is_none());
+        assert!(pending_device_op(&state).is_none());
         let running = state.device_op.as_ref().unwrap();
-        assert_eq!(running.op.status, OpStatus::Running);
-        assert_eq!(running.op.path, PathBuf::from("/dev/sda2"));
+        assert_eq!(running.operation.status, OpStatus::Running);
+        assert_eq!(running.operation.path, PathBuf::from("/dev/sda2"));
     }
 
     #[test]
@@ -308,18 +308,20 @@ mod tests {
             status: OpStatus::Done,
         }));
         let running = state.device_op.as_ref().unwrap();
-        assert_eq!(running.op.status, OpStatus::Done);
+        assert_eq!(running.operation.status, OpStatus::Done);
     }
 
     #[test]
-    fn device_op_update_with_error_sets_error_msg() {
+    fn device_op_update_with_error_sets_error_message() {
         let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::DeviceOpUpdate(DeviceOp {
             path: "/dev/sda2".into(),
             kind: DeviceOpKind::Off,
             status: OpStatus::Error("swapoff failed: EPERM".to_string()),
         }));
-        assert!(matches!(&state.error_msg, Some((msg, _)) if msg == "swapoff failed: EPERM"));
+        assert!(
+            matches!(&state.error_message, Some((message, _)) if message == "swapoff failed: EPERM")
+        );
         assert!(state.device_op.is_some());
     }
 
@@ -334,7 +336,7 @@ mod tests {
             kind: SwapKind::File,
             active: true,
         }];
-        state.selected_dev = 0;
+        state.selected_device = 0;
         state.handle_action(Action::RequestConfirmOffDelete);
         assert_eq!(
             off_delete(&state),
@@ -357,7 +359,7 @@ mod tests {
             kind: SwapKind::File,
             active: true,
         }];
-        state.selected_dev = 0;
+        state.selected_device = 0;
         state.handle_action(Action::RequestConfirmOffDelete);
         assert!(!off_delete(&state).unwrap().delete_file);
         state.handle_action(Action::ToggleConfirmDeleteFile);
@@ -377,7 +379,7 @@ mod tests {
             kind: SwapKind::File,
             active: true,
         }];
-        state.selected_dev = 0;
+        state.selected_device = 0;
         state.handle_action(Action::RequestConfirmOffDelete);
         assert!(off_delete(&state).is_some());
         state.handle_action(Action::CancelConfirmOffDelete);

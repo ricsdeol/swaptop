@@ -135,7 +135,7 @@ flowchart LR
         AS["AppState"]
         PROCS["processes: Vec&lt;ProcessRow&gt;<br/>visible_rows: índices filtrados"]
         FILT["filter_text · Overlay::Filter"]
-        SORT["sort_col · sort_dir"]
+        SORT["sort_column · sort_direction"]
         SEL["selected_row"]
         DETAIL["Overlay::ProcessDetail { pid, confirm_kill }"]
         PHIST["process_history: HashMap&lt;u32, ProcessHistory&gt;"]
@@ -145,7 +145,7 @@ flowchart LR
         PF["PlatformProvider"]
         LX["LinuxBackend"]
         PR["proc_reader.rs<br/>/proc/&lt;pid&gt;/status · VmSwap"]
-        ROW["ProcessRow<br/>pid · name · user<br/>rss · swap · cpu_pct · threads"]
+        ROW["ProcessRow<br/>pid · name · user<br/>rss · swap · cpu_percent · threads"]
     end
 
     PROC --> TBL
@@ -196,7 +196,7 @@ flowchart LR
     subgraph State
         AS["AppState"]
         DEVS["devices: Vec&lt;SwapDevice&gt;"]
-        SEL["selected_dev: usize"]
+        SEL["selected_device: usize"]
         CONF["Overlay::ConfirmDeviceOp(PendingDeviceOp)"]
         CONFOD["Overlay::ConfirmOffDelete"]
         DEVOP["device_op: Option&lt;RunningDeviceOp&gt;"]

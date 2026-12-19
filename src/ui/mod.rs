@@ -181,7 +181,7 @@ mod render_tests {
             Scenario::CreateSwapFormWithCompletions => {
                 Overlay::CreateSwap(Box::new(CreateSwapModal {
                     completions: vec!["/swapfile".to_string(), "/swap.img".to_string()],
-                    completion_sel: Some(0),
+                    selected_completion: Some(0),
                     ..CreateSwapModal::default()
                 }))
             }

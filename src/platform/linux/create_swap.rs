@@ -33,7 +33,7 @@ pub fn detect_fs_type(mounts_content: &str, target: &std::path::Path) -> Option<
     let mut best: Option<(usize, String)> = None;
     for line in mounts_content.lines() {
         let mut parts = line.split_whitespace();
-        let (Some(_dev), Some(mount_point), Some(fs_type)) =
+        let (Some(_device), Some(mount_point), Some(fs_type)) =
             (parts.next(), parts.next(), parts.next())
         else {
             continue;
@@ -92,7 +92,7 @@ impl SwapCommands for SystemCommands {
     fn mkswap(&self, path: &Path) -> Result<()> {
         let program = resolve_mkswap(MKSWAP_CANDIDATES).ok_or(PlatformError::MkswapNotFound)?;
         // env_clear: the binary runs as root and must not be influenced by the caller's environment.
-        run_cmd(StdCommand::new(program).env_clear().arg("--").arg(path))
+        run_command(StdCommand::new(program).env_clear().arg("--").arg(path))
             .map_err(PlatformError::Mkswap)
     }
 
@@ -418,7 +418,7 @@ fn required_space(needed: u64) -> u64 {
     needed.saturating_add(needed / 10)
 }
 
-fn run_cmd(command: &mut StdCommand) -> std::result::Result<(), CommandError> {
+fn run_command(command: &mut StdCommand) -> std::result::Result<(), CommandError> {
     let output = command.output()?;
     if output.status.success() {
         Ok(())

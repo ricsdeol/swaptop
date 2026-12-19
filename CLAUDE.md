@@ -58,7 +58,7 @@ User keypress / 1s tick (Action::Tick) / bridge result
 - **`platform/factory.rs`** — `detect() -> Box<dyn PlatformProvider>` via `#[cfg(target_os)]`
 - **`platform/linux/`** — `LinuxBackend` impl, `proc_reader.rs`, `create_swap.rs` (step runner)
 - **`app/`** — `AppState` struct + `handle_action()` reducer (pure, no I/O). `AppState::new(capabilities, is_root)` takes root status from `main`. Split by domain:
-  - `mod.rs` — struct, constructor, dispatcher, `Overlay`, `RunningDeviceOp { op, started }`, cross-cutting helpers
+  - `mod.rs` — struct, constructor, dispatcher, `Overlay`, `RunningDeviceOp { operation, started }`, cross-cutting helpers
   - `Overlay` holds the one modal or exclusive mode that owns the keyboard: `None`, `Filter`, `ConfirmDeviceOp(PendingDeviceOp)`, `ConfirmOffDelete`, `CreateSwap(Box<CreateSwapModal>)`, `ProcessDetail { pid, confirm_kill }`. `open_overlay` is a no-op while another is open (first wins); `close_overlay_if` closes only the matching variant. `filter_text` stays outside, so the filter survives leaving the filter mode.
   - `snapshot.rs` — `UpdateSnapshot` orchestrator with domain callbacks. It destructures the `MemSnapshot` and moves `devices`/`processes` into the state (no clone); `current` keeps only `MemoryUsage { ram, swap }`.
   - `usage_history.rs` — `UsageHistory`: chart points (seconds since start, percent) built once per snapshot and rescaled when the total changes; the overview chart only borrows `points()`.
@@ -89,9 +89,10 @@ CI (`.github/workflows/ci.yml`) also runs `cargo coverage`, the alias in `.cargo
 
 ## Naming
 
-Variables, parameters, closure arguments and pattern bindings use descriptive, domain-oriented names. This applies to tests too.
+Variables, parameters, closure arguments, pattern bindings, struct fields, enum variants and their fields, function and method names, and test helpers use descriptive, domain-oriented names. This applies to tests too.
 
 - No single-letter names (`e`, `f`, `s`, `p`, `d`, `c`, `n`, `t`, `x`...) and no cryptic abbreviations (`snap`, `op`, `dev`, `cmd`, `col`, `sel`, `cur`, `idx`, `ctx`, `buf`, `ret`, `err`, `desc`, `prio`, `info`). Write `error`, `frame`, `snapshot`, `device_op`, `device`, `command`, `column`, `selected_index`, `key_context`, `header`, `return_code`, `priority`.
+- The same list applies to fields and functions: `selected_device` not `selected_dev`, `sort_column` not `sort_col`, `error_message` not `error_msg`, `run_command` not `run_cmd`, `make_detail_key_context` not `make_detail_ctx`, `cpu_percent` not `cpu_pct`. A compound that ends in a banned word counts too (`status_info`, `swap_info`, `pending_op`).
 - Name by role, not by type: `|process| process.pid`, `Err(error) =>`, `.sort_by(|left, right| ...)`, `(sampled_at, bytes)`.
 - Allowed exceptions: the `'a` lifetime, the `fd` (file descriptor) term and the `*_tx`/`*_rx` channel suffixes.
 - When renaming with `sed`/`perl`, never apply word-boundary replacements to a whole file: `\bdev\b` rewrites the `"/dev/"` literal, and `\bn\b` or `\bt\b` match inside `\n`/`\t`. Scope the substitutions to line ranges or exact patterns, then compare the string literals before and after in the diff.

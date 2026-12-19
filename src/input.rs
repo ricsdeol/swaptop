@@ -37,7 +37,7 @@ pub enum OverlayContext {
 
 pub struct KeyContext {
     pub active_tab: Tab,
-    pub sort_col: SortColumn,
+    pub sort_column: SortColumn,
     pub is_root: bool,
     pub device: DeviceContext,
     pub overlay: OverlayContext,
@@ -45,7 +45,7 @@ pub struct KeyContext {
 
 impl KeyContext {
     pub fn from_state(state: &AppState) -> Self {
-        let selected_device = state.devices.get(state.selected_dev);
+        let selected_device = state.devices.get(state.selected_device);
         let device = DeviceContext {
             has_devices: !state.devices.is_empty(),
             selected_active: selected_device.map(|device| device.active),
@@ -85,7 +85,7 @@ impl KeyContext {
 
         Self {
             active_tab: state.active_tab,
-            sort_col: state.sort_col,
+            sort_column: state.sort_column,
             is_root: state.is_root,
             device,
             overlay,
@@ -138,7 +138,7 @@ fn resolve_screen_key(key: KeyEvent, key_context: &KeyContext) -> Option<Action>
         Tab::Processes => match key.code {
             KeyCode::Char('j') | KeyCode::Down => Some(Action::NavigateDown),
             KeyCode::Char('k') | KeyCode::Up => Some(Action::NavigateUp),
-            KeyCode::Char('s') => Some(Action::SortBy(next_sort_column(key_context.sort_col))),
+            KeyCode::Char('s') => Some(Action::SortBy(next_sort_column(key_context.sort_column))),
             KeyCode::Char('/') => Some(Action::EnterFilterMode),
             KeyCode::Enter => Some(Action::OpenSelectedProcessDetail),
             _ => None,
@@ -365,7 +365,7 @@ mod tests {
     fn context(tab: Tab, overlay: OverlayContext) -> KeyContext {
         KeyContext {
             active_tab: tab,
-            sort_col: SortColumn::Swap,
+            sort_column: SortColumn::Swap,
             is_root: false,
             device: no_device(),
             overlay,
@@ -487,7 +487,7 @@ mod tests {
             "/dev/sda2",
             "/swapfile",
         ])));
-        state.selected_dev = 0;
+        state.selected_device = 0;
         state.handle_action(Action::RequestConfirm(DeviceOpKind::Off));
 
         state.handle_action(Action::UpdateSnapshot(snapshot_with_devices(&[
@@ -606,7 +606,7 @@ mod tests {
         assert!(matches!(action, Some(Action::Quit)), "got {action:?}");
     }
 
-    fn make_off_delete_ctx(active: bool, delete_file: bool) -> KeyContext {
+    fn make_off_delete_key_context(active: bool, delete_file: bool) -> KeyContext {
         context(
             Tab::Devices,
             OverlayContext::ConfirmOffDelete(ConfirmOffDelete {
@@ -619,7 +619,7 @@ mod tests {
 
     #[test]
     fn off_delete_inactive_delete_true_dispatches_delete_only() {
-        let key_context = make_off_delete_ctx(false, true);
+        let key_context = make_off_delete_key_context(false, true);
         let action = resolve_key(key(KeyCode::Char('c')), &key_context);
         assert!(
             matches!(action, Some(Action::ExecuteDeviceOp { ref kind, .. }) if *kind == DeviceOpKind::DeleteOnly),
@@ -629,7 +629,7 @@ mod tests {
 
     #[test]
     fn off_delete_active_delete_true_dispatches_off_and_delete() {
-        let key_context = make_off_delete_ctx(true, true);
+        let key_context = make_off_delete_key_context(true, true);
         let action = resolve_key(key(KeyCode::Char('c')), &key_context);
         assert!(
             matches!(action, Some(Action::ExecuteDeviceOp { ref kind, .. }) if *kind == DeviceOpKind::OffAndDelete),
@@ -639,7 +639,7 @@ mod tests {
 
     #[test]
     fn off_delete_active_delete_false_dispatches_off() {
-        let key_context = make_off_delete_ctx(true, false);
+        let key_context = make_off_delete_key_context(true, false);
         let action = resolve_key(key(KeyCode::Char('c')), &key_context);
         assert!(
             matches!(action, Some(Action::ExecuteDeviceOp { ref kind, .. }) if *kind == DeviceOpKind::Off),
@@ -649,7 +649,7 @@ mod tests {
 
     #[test]
     fn off_delete_inactive_delete_false_cancels() {
-        let key_context = make_off_delete_ctx(false, false);
+        let key_context = make_off_delete_key_context(false, false);
         let action = resolve_key(key(KeyCode::Char('c')), &key_context);
         assert!(
             matches!(action, Some(Action::CancelConfirmOffDelete)),
@@ -657,7 +657,7 @@ mod tests {
         );
     }
 
-    fn make_detail_ctx(pid: u32, confirm_kill: bool) -> KeyContext {
+    fn make_detail_key_context(pid: u32, confirm_kill: bool) -> KeyContext {
         context(
             Tab::Processes,
             OverlayContext::ProcessDetail { pid, confirm_kill },
@@ -673,21 +673,21 @@ mod tests {
 
     #[test]
     fn esc_closes_detail_when_no_confirm() {
-        let key_context = make_detail_ctx(42, false);
+        let key_context = make_detail_key_context(42, false);
         let action = resolve_key(key(KeyCode::Esc), &key_context);
         assert!(matches!(action, Some(Action::CloseProcessDetail)));
     }
 
     #[test]
     fn esc_cancels_confirm_when_active() {
-        let key_context = make_detail_ctx(42, true);
+        let key_context = make_detail_key_context(42, true);
         let action = resolve_key(key(KeyCode::Esc), &key_context);
         assert!(matches!(action, Some(Action::CancelKillProcess)));
     }
 
     #[test]
     fn ctrl_c_quits_from_detail_modal() {
-        let key_context = make_detail_ctx(42, false);
+        let key_context = make_detail_key_context(42, false);
         assert!(matches!(
             resolve_key(ctrl('c'), &key_context),
             Some(Action::Quit)
@@ -807,35 +807,35 @@ mod tests {
 
     #[test]
     fn q_closes_detail() {
-        let key_context = make_detail_ctx(42, false);
+        let key_context = make_detail_key_context(42, false);
         let action = resolve_key(key(KeyCode::Char('q')), &key_context);
         assert!(matches!(action, Some(Action::CloseProcessDetail)));
     }
 
     #[test]
     fn k_triggers_confirm_kill() {
-        let key_context = make_detail_ctx(42, false);
+        let key_context = make_detail_key_context(42, false);
         let action = resolve_key(key(KeyCode::Char('k')), &key_context);
         assert!(matches!(action, Some(Action::ConfirmKillProcess)));
     }
 
     #[test]
     fn y_confirms_kill_when_confirming() {
-        let key_context = make_detail_ctx(42, true);
+        let key_context = make_detail_key_context(42, true);
         let action = resolve_key(key(KeyCode::Char('y')), &key_context);
         assert!(matches!(action, Some(Action::KillProcess { pid: 42 })));
     }
 
     #[test]
     fn n_cancels_kill_confirm() {
-        let key_context = make_detail_ctx(42, true);
+        let key_context = make_detail_key_context(42, true);
         let action = resolve_key(key(KeyCode::Char('n')), &key_context);
         assert!(matches!(action, Some(Action::CancelKillProcess)));
     }
 
     #[test]
     fn other_keys_ignored_in_detail_mode() {
-        let key_context = make_detail_ctx(42, false);
+        let key_context = make_detail_key_context(42, false);
         let action = resolve_key(key(KeyCode::Char('x')), &key_context);
         assert!(action.is_none());
     }

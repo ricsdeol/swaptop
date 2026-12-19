@@ -49,9 +49,9 @@ impl Drop for TerminalGuard {
 pub fn init() -> Result<(Tui, TerminalGuard)> {
     // Ensure terminal is always restored even if a panic occurs mid-render.
     let original_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |panic_info| {
+    std::panic::set_hook(Box::new(move |panic_details| {
         let _ = restore_raw();
-        original_hook(panic_info);
+        original_hook(panic_details);
     }));
 
     enable_raw_mode()?;

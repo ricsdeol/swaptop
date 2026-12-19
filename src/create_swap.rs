@@ -134,7 +134,7 @@ pub struct CreateSwapModal {
     pub activate_after: bool,
     pub validation_error: Option<String>,
     pub completions: Vec<String>,
-    pub completion_sel: Option<usize>,
+    pub selected_completion: Option<usize>,
 }
 
 impl Default for CreateSwapModal {
@@ -150,7 +150,7 @@ impl Default for CreateSwapModal {
             activate_after: true,
             validation_error: None,
             completions: Vec::new(),
-            completion_sel: None,
+            selected_completion: None,
         }
     }
 }

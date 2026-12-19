@@ -32,9 +32,9 @@ pub(crate) fn has_swap_magic(file: &mut File) -> io::Result<bool> {
 fn matches_pattern(name: &str, pattern: &str) -> bool {
     match pattern.find('*') {
         None => name == pattern,
-        Some(wildcard_pos) => {
-            let prefix = &pattern[..wildcard_pos];
-            let suffix = &pattern[wildcard_pos + 1..];
+        Some(wildcard_position) => {
+            let prefix = &pattern[..wildcard_position];
+            let suffix = &pattern[wildcard_position + 1..];
             name.len() >= prefix.len() + suffix.len()
                 && name.starts_with(prefix)
                 && name.ends_with(suffix)

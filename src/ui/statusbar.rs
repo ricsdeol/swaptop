@@ -35,10 +35,10 @@ pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
     }
 
     if let Some(running) = &state.device_op
-        && running.op.status == OpStatus::Running
+        && running.operation.status == OpStatus::Running
     {
         let elapsed = running.started.elapsed().as_secs();
-        let op_label = match running.op.kind {
+        let device_op_label = match running.operation.kind {
             crate::actions::DeviceOpKind::On => "swapon",
             crate::actions::DeviceOpKind::Off => "swapoff",
             crate::actions::DeviceOpKind::OffAndDelete => "swapoff+rm",
@@ -46,12 +46,12 @@ pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
             crate::actions::DeviceOpKind::Reset => "reset",
         };
         spans.push(Span::styled(
-            format!(" {op_label} ({elapsed}s) "),
+            format!(" {device_op_label} ({elapsed}s) "),
             Style::default().fg(Color::Yellow),
         ));
     }
 
-    if let Some((error, _)) = &state.error_msg {
+    if let Some((error, _)) = &state.error_message {
         spans.push(Span::styled(
             format!("  ⚠ {error}"),
             Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),

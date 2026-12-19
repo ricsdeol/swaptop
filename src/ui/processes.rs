@@ -9,7 +9,7 @@ use ratatui::{
     widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState},
 };
 
-use crate::actions::{SortColumn, SortDir};
+use crate::actions::{SortColumn, SortDirection};
 use crate::app::{AppState, Overlay};
 use crate::ui::design;
 
@@ -153,7 +153,7 @@ fn render_table(frame: &mut Frame, area: Rect, state: &AppState) {
                 Cell::from(process.user.clone()),
                 Cell::from(format!("{:>10}", human_bytes(process.rss as f64))),
                 swap_cell,
-                Cell::from(format!("{:>5.1}%", process.cpu_pct)),
+                Cell::from(format!("{:>5.1}%", process.cpu_percent)),
             ])
         })
         .collect();
@@ -201,8 +201,8 @@ fn scroll_window(selected: usize, capacity: usize, total: usize) -> Range<usize>
 }
 
 fn header_cell<'a>(label: &'a str, column: &SortColumn, state: &AppState) -> Cell<'a> {
-    let indicator = if column == &state.sort_col {
-        if state.sort_dir == SortDir::Desc {
+    let indicator = if column == &state.sort_column {
+        if state.sort_direction == SortDirection::Desc {
             " ▾"
         } else {
             " ▲"

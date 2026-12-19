@@ -60,12 +60,12 @@ impl ProcReader {
                 Err(_) => continue,
             };
 
-            let status_info = match parse_status(&status_content) {
-                Some(status_info) => status_info,
+            let parsed_status = match parse_status(&status_content) {
+                Some(parsed_status) => parsed_status,
                 None => continue,
             };
 
-            if is_kernel_thread(pid, status_info.parent_pid) {
+            if is_kernel_thread(pid, parsed_status.parent_pid) {
                 continue;
             }
 
@@ -79,7 +79,7 @@ impl ProcReader {
             let (state, threads) = parse_stat_threads(&stat_content).unwrap_or(('?', 1));
             new_ticks.insert(pid, ticks);
 
-            let cpu_pct = if delta_secs > 0.0 {
+            let cpu_percent = if delta_secs > 0.0 {
                 if let Some(&previous_ticks) = self.prev_ticks.get(&pid) {
                     let delta_ticks = ticks.saturating_sub(previous_ticks) as f64;
                     #[expect(
@@ -95,19 +95,19 @@ impl ProcReader {
                 0.0
             };
 
-            let user = self.resolve_user(status_info.uid);
+            let user = self.resolve_user(parsed_status.uid);
             let exe_path = std::fs::read_link(format!("/proc/{pid}/exe"))
                 .ok()
                 .map(|exe| exe.to_string_lossy().to_string());
 
             rows.push(ProcessRow {
                 pid,
-                name: status_info.name,
+                name: parsed_status.name,
                 exe_path,
                 user,
-                rss: status_info.rss,
-                swap: status_info.swap,
-                cpu_pct,
+                rss: parsed_status.rss,
+                swap: parsed_status.swap,
+                cpu_percent,
                 threads: u32::try_from(threads).unwrap_or(u32::MAX),
                 status: state,
             });
@@ -222,11 +222,11 @@ VmRSS:\t  524288 kB
 VmSwap:\t  131072 kB
 Threads:\t4
 ";
-        let status_info = parse_status(content).unwrap();
-        assert_eq!(status_info.name, "firefox");
-        assert_eq!(status_info.uid, 1000);
-        assert_eq!(status_info.rss, 524288 * 1024);
-        assert_eq!(status_info.swap, 131072 * 1024);
+        let parsed_status = parse_status(content).unwrap();
+        assert_eq!(parsed_status.name, "firefox");
+        assert_eq!(parsed_status.uid, 1000);
+        assert_eq!(parsed_status.rss, 524288 * 1024);
+        assert_eq!(parsed_status.swap, 131072 * 1024);
     }
 
     #[test]
@@ -268,12 +268,12 @@ VmSwap:\t  131072 kB
 
     #[test]
     fn parse_status_handles_kernel_thread_without_vm_fields() {
-        let status_info = parse_status(KWORKER_STATUS).unwrap();
-        assert_eq!(status_info.name, "kworker/0:0");
-        assert_eq!(status_info.parent_pid, 2);
-        assert_eq!(status_info.uid, 0);
-        assert_eq!(status_info.rss, 0);
-        assert_eq!(status_info.swap, 0);
+        let parsed_status = parse_status(KWORKER_STATUS).unwrap();
+        assert_eq!(parsed_status.name, "kworker/0:0");
+        assert_eq!(parsed_status.parent_pid, 2);
+        assert_eq!(parsed_status.uid, 0);
+        assert_eq!(parsed_status.rss, 0);
+        assert_eq!(parsed_status.swap, 0);
     }
 
     #[test]
@@ -291,8 +291,8 @@ VmSize:\t 102400 kB
 VmRSS:\t   51200 kB
 VmSwap:\t       0 kB
 ";
-        let status_info = parse_status(content).unwrap();
-        assert_eq!(status_info.swap, 0);
+        let parsed_status = parse_status(content).unwrap();
+        assert_eq!(parsed_status.swap, 0);
     }
 
     #[test]
@@ -374,11 +374,11 @@ VmSwap:\t       0 kB
                 let content = format!(
                     "Name:\t{name}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nVmRSS:\t 0 kB\nVmSize:\t 0 kB\nVmSwap:\t 0 kB\n"
                 );
-                let status_info = parse_status(&content);
-                prop_assert!(status_info.is_some(), "parse_status returned None for valid input");
-                let status_info = status_info.unwrap();
-                prop_assert_eq!(&status_info.name, &name);
-                prop_assert_eq!(status_info.uid, uid);
+                let parsed_status = parse_status(&content);
+                prop_assert!(parsed_status.is_some(), "parse_status returned None for valid input");
+                let parsed_status = parsed_status.unwrap();
+                prop_assert_eq!(&parsed_status.name, &name);
+                prop_assert_eq!(parsed_status.uid, uid);
             }
 
             #[test]
