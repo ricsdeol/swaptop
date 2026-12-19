@@ -31,7 +31,7 @@ User keypress / 1s tick (Action::Tick) / bridge result
   → main.rs forwards the returned PlatformCommand to the bridge, nothing else
   → PlatformBridge (dedicated std::thread) calls PlatformProvider methods
   → bridge sends result Actions back via tokio::sync::mpsc → reducer updates state
-  → ui/ reads &AppState on each frame (30fps) — render only, no mutations
+  → ui/ reads &AppState when a frame is due (on demand, capped at 30fps) — render only, no mutations
 ```
 
 ### Layer rules
@@ -47,7 +47,7 @@ User keypress / 1s tick (Action::Tick) / bridge result
 
 ### Modules
 
-- **`main.rs`** — `run` owns the `AppState` (no mutex). `tokio::select!` with 5 arms turns each source into one `Action`: shutdown, action_rx, tick (1s → `bridge.ensure_running()?`, then `Action::Tick`), frame_tick (30fps → draw), events (key → resolve). The action goes to `handle_action`, and the returned `PlatformCommand`, if any, goes to the bridge.
+- **`main.rs`** — `run` owns the `AppState` (no mutex). `tokio::select!` with 5 arms turns each source into one `Action`: shutdown, action_rx, tick (1s → `bridge.ensure_running()?`, then `Action::Tick`), frame_tick (30fps cap → draws only when `state.take_redraw()` is true), events (key → `request_redraw` + resolve, resize → `request_redraw`). `handle_action` marks `needs_redraw` for every action, Tick included, so the uptime and device-op clocks still move once a second. The action goes to `handle_action`, and the returned `PlatformCommand`, if any, goes to the bridge.
 - **`commands.rs`** — `PlatformCommand` (`Collect { include_processes }`, `DeviceOp`, `CreateSwap(CreateSwapRequest)`, `KillProcess`, `ListPathCompletions`, `Shutdown`): plain data the reducer returns and the bridge runs. `Tick` yields `Collect` only when no collection is pending, with `include_processes` true on the Processes tab.
 - **`platform_bridge.rs`** — owns `Box<dyn PlatformProvider>` on a `std::thread`. Receives `PlatformCommand` via `std::sync::mpsc`. Sends `Action`s back via `tokio::sync::mpsc`. Emits `CollectStarted`/`CollectFinished` around collect. `send` returns `Err(BridgeClosed)` once the thread is gone, and `main` then exits with an error. Each create-swap runs on its own thread from the backend's `prepare_create_swap` job.
 - **`platform/error.rs`** — `PlatformError` (`thiserror`): io, `Swapon`/`Swapoff`/`Kill` with the syscall error, `SignalRefused`, `InsufficientSpace { required, available }`, `Mkswap(CommandError)`, target checks, `Unsupported`. `platform::Result<T>` uses it. The bridge and the create-swap step runner turn it into text only where the UI shows a message (`OpStatus::Error`, `StepStatus::Error`, `SetError`); `color_eyre` lives only in `main.rs`.
@@ -60,16 +60,17 @@ User keypress / 1s tick (Action::Tick) / bridge result
 - **`app/`** — `AppState` struct + `handle_action()` reducer (pure, no I/O). `AppState::new(capabilities, is_root)` takes root status from `main`. Split by domain:
   - `mod.rs` — struct, constructor, dispatcher, `Overlay`, `RunningDeviceOp { op, started }`, cross-cutting helpers
   - `Overlay` holds the one modal or exclusive mode that owns the keyboard: `None`, `Filter`, `ConfirmDeviceOp(PendingDeviceOp)`, `ConfirmOffDelete`, `CreateSwap(Box<CreateSwapModal>)`, `ProcessDetail { pid, confirm_kill }`. `open_overlay` is a no-op while another is open (first wins); `close_overlay_if` closes only the matching variant. `filter_text` stays outside, so the filter survives leaving the filter mode.
-  - `snapshot.rs` — `UpdateSnapshot` orchestrator with domain callbacks
+  - `snapshot.rs` — `UpdateSnapshot` orchestrator with domain callbacks. It destructures the `MemSnapshot` and moves `devices`/`processes` into the state (no clone); `current` keeps only `MemoryUsage { ram, swap }`.
+  - `usage_history.rs` — `UsageHistory`: chart points (seconds since start, percent) built once per snapshot and rescaled when the total changes; the overview chart only borrows `points()`.
   - `devices.rs` — device navigation, operations, confirmations
-  - `processes.rs` — table navigation, sorting, filtering
+  - `processes.rs` — table navigation, sorting, filtering. `processes` and `filter_text` are private: `visible_rows` (indices that pass the filter) is rebuilt by `refresh_visible_rows` at the end of `sort_processes` and on each filter edit, so `visible_processes()`/`filtered_len()` never filter during render.
   - `create_swap.rs` — swap file wizard modal handlers
 - **`actions.rs`** — `Action` enum (all state mutations, `SelectTab(Tab)`) + `DeviceOpKind`, `OpStatus`, `SortColumn` (data-free enums are `Copy`)
 - **`input.rs`** — `resolve_key(KeyEvent, &KeyContext) -> Option<Action>`. Pure function, zero mutex locks, zero I/O (Tab on the path field emits `Action::RequestPathCompletions`, answered by the bridge via `platform::path_completions`). `KeyContext.overlay: OverlayContext` mirrors `Overlay` and `resolve_key` matches it exhaustively: every overlay captures all keys, and only Ctrl+C escapes (except while a swap file is being created).
 - **`create_swap.rs`** — wizard state types: `CreateSwapModal`, `CreateSwapField`, `SizeUnit`, `CreateSwapStep`. UI state only — no I/O.
 - **`shutdown.rs`** — cancels the shutdown token on SIGINT, SIGTERM or SIGHUP
 - **`tui.rs`** — terminal init, idempotent restore, `TerminalGuard` (restores on drop) and the panic hook
-- **`ui/`** — `overview.rs`, `processes.rs`, `process_detail.rs`, `devices.rs`, `create_swap.rs`, `statusbar.rs`, `design.rs`. Read-only access to `&AppState`. `ui/mod.rs` draws the overlay with one exhaustive `match` (device and wizard modals on the content area, process detail on the frame). `render_tests` draws every tab with every overlay on a `TestBackend` at 120x40, 40x8 and 1x1.
+- **`ui/`** — `overview.rs`, `processes.rs`, `process_detail.rs`, `devices.rs`, `create_swap.rs`, `statusbar.rs`, `design.rs`. Read-only access to `&AppState`. `ui/mod.rs` draws the overlay with one exhaustive `match` (device and wizard modals on the content area, process detail on the frame). `render_tests` draws every tab with every overlay on a `TestBackend` at 120x40, 40x8 and 1x1, and checks the style of key cells. The process table builds only the rows in `scroll_window` (same scroll as a fresh `TableState`). `design.rs` holds the shared styles (`dim`, `strong`, `accent`, `column_header`, `selected_row`, `key_hint`, `key_span`, `description_span`, `usage_color`) and `centered_rect(area, ModalSize::{Percent, Fixed})`.
 
 ## Before finishing a change
 

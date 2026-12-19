@@ -4,7 +4,7 @@ Análise de `src/` inteiro (commit `12a4778`) feita por cinco revisores em paral
 
 Legenda das skills: **E** engineer, **B** best-practices, **A** async-patterns, **P** patterns, **T** testing.
 
-**Andamento das correções:** ✅ na coluna `#` marca item corrigido, testado e revisado. Performance (#27 a #30) ficou fora do escopo por decisão.
+**Andamento das correções:** ✅ na coluna `#` marca item corrigido, testado e revisado. Performance (#27 a #30) foi feita depois, medida com o app ocioso por 20s em 160x50: Overview 33 → 7 ticks, Processes 145 → 42, Devices 23 → 7.
 
 ## Prioridade 1: bugs e segurança
 
@@ -51,10 +51,10 @@ Legenda das skills: **E** engineer, **B** best-practices, **A** async-patterns, 
 
 | # | Achado | Onde | Skills |
 |---|--------|------|--------|
-| 27 | **Render a 30fps reconstrói tudo**: `Row` de todos os processos (não só os visíveis), dois `Vec` de até 3600 pontos no overview, `to_lowercase` por processo no filtro, e `draw` incondicional. Proposta: `skip(offset).take(height)`, pontos do gráfico calculados no snapshot, flag `dirty`. | `src/ui/processes.rs:136-171`, `src/ui/overview.rs:137-155`, `src/main.rs:112-115`, `src/app/mod.rs:96-109` | B, A |
-| 28 | **Snapshot clonado e guardado de novo**: `devices.clone()` e `processes.clone()` por segundo, depois `current = Some(snapshot)`. Usar `mem::take` ou destruturar. | `src/app/snapshot.rs:14-15` | E, B, P |
-| 29 | **`ioctl BLKGETSIZE64` hardcoded** (só vale com `size_t` de 8 bytes); `file.seek(SeekFrom::End(0))` dá o tamanho sem `unsafe`. | `src/platform/linux/mod.rs:224-234` | E |
-| 30 | **Estilos repetidos na UI** (49× `fg(Color::DarkGray)`) e dois `centered_rect` com semânticas diferentes. Centralizar em `ui/design.rs`. | `src/ui/` | P |
+| ✅ 27 | **Render a 30fps reconstrói tudo**: `Row` de todos os processos (não só os visíveis), dois `Vec` de até 3600 pontos no overview, `to_lowercase` por processo no filtro, e `draw` incondicional. Proposta: `skip(offset).take(height)`, pontos do gráfico calculados no snapshot, flag `dirty`. | `src/ui/processes.rs:136-171`, `src/ui/overview.rs:137-155`, `src/main.rs:112-115`, `src/app/mod.rs:96-109` | B, A |
+| ✅ 28 | **Snapshot clonado e guardado de novo**: `devices.clone()` e `processes.clone()` por segundo, depois `current = Some(snapshot)`. Usar `mem::take` ou destruturar. | `src/app/snapshot.rs:14-15` | E, B, P |
+| ✅ 29 | **`ioctl BLKGETSIZE64` hardcoded** (só vale com `size_t` de 8 bytes); `file.seek(SeekFrom::End(0))` dá o tamanho sem `unsafe`. | `src/platform/linux/mod.rs:224-234` | E |
+| ✅ 30 | **Estilos repetidos na UI** (49× `fg(Color::DarkGray)`) e dois `centered_rect` com semânticas diferentes. Centralizar em `ui/design.rs`. | `src/ui/` | P |
 
 ## Testes (rust-testing)
 

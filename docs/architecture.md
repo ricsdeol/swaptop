@@ -3,98 +3,27 @@
 ## 1. Visão Geral das Camadas
 
 ```mermaid
-graph TD
-    subgraph Input["Input Layer"]
-        KB["Keyboard Events<br/>crossterm::event"]
-    end
+flowchart TD
+    TERM["Terminal<br/>teclas · resize · sinais"]
+    MAIN["main.rs · loop tokio::select!<br/>shutdown.rs · tui.rs"]
+    INPUT["input.rs<br/>resolve_key → Action"]
+    APP["app/ · reducer puro<br/>mod · snapshot · devices<br/>processes · create_swap"]
+    UI["ui/ · render somente leitura<br/>overview · processes · process_detail<br/>devices · create_swap · statusbar"]
+    BRIDGE["platform_bridge.rs<br/>thread dedicada"]
+    PLATFORM["platform/<br/>PlatformProvider · types · error<br/>swap_discovery · path_completions"]
+    LINUX["platform/linux/<br/>proc_reader · create_swap<br/>swap_syscalls · inactive_cache"]
 
-    subgraph Core["Core / Orchestration"]
-        MAIN["main.rs<br/>tokio::select! loop"]
-        INPUT["input.rs<br/>resolve_key → Option&lt;Action&gt;"]
-        ACTION["actions.rs<br/>Action enum"]
-    end
-
-    subgraph App["App Layer — Reducer"]
-        APPMOD["app/mod.rs<br/>AppState struct"]
-        APPSNAP["app/snapshot.rs<br/>apply_snapshot"]
-        APPDEV["app/devices.rs<br/>device nav + confirmations"]
-        APPPROC["app/processes.rs<br/>table nav, sort, filter"]
-        APPCREATE["app/create_swap.rs<br/>wizard modal handlers"]
-    end
-
-    subgraph UI["UI Layer — Read-only"]
-        UIMOD["ui/mod.rs<br/>render dispatcher"]
-        UIOVER["ui/overview.rs"]
-        UIPROC["ui/processes.rs"]
-        UIDEV["ui/devices.rs"]
-        UICREATE["ui/create_swap.rs"]
-        UISTATUS["ui/statusbar.rs"]
-        UIPD["ui/process_detail.rs"]
-        DESIGN["ui/design.rs<br/>tokens / constants"]
-    end
-
-    subgraph Bridge["Platform Bridge"]
-        BRIDGE["platform_bridge.rs<br/>std::thread"]
-        CMDS["commands.rs<br/>PlatformCommand"]
-    end
-
-    subgraph Platform["Platform Layer"]
-        PFMOD["platform/mod.rs<br/>PlatformProvider trait"]
-        PFTYPES["platform/types.rs<br/>SwapInfo · SwapDevice<br/>ProcessRow · MemSnapshot"]
-        PFFACT["platform/factory.rs<br/>detect() → Box&lt;dyn PlatformProvider&gt;"]
-        PFDISC["platform/swap_discovery.rs<br/>is_swap_header · inactive files"]
-        PFERR["platform/error.rs<br/>PlatformError"]
-        PFCOMP["platform/path_completions.rs"]
-    end
-
-    subgraph OS["OS Backends"]
-        LINUX["platform/linux/mod.rs<br/>LinuxBackend"]
-        LINPROC["platform/linux/proc_reader.rs<br/>/proc/pid/status · VmSwap"]
-        LINCOL["platform/linux/create_swap.rs<br/>step runner"]
-        LINSYS["platform/linux/swap_syscalls.rs<br/>swapon · swapoff"]
-        LINCACHE["platform/linux/inactive_cache.rs<br/>15s cache"]
-        MACOS["platform/macos.rs<br/>MacosBackend"]
-        BSD["platform/bsd.rs<br/>BsdBackend"]
-        WIN["platform/windows.rs<br/>WindowsBackend"]
-    end
-
-    KB --> MAIN
-    MAIN --> INPUT
-    INPUT --> ACTION
-    ACTION --> MAIN
-    MAIN -->|"handle_action()"| APPMOD
-    APPMOD -->|"Option of PlatformCommand"| CMDS
-    CMDS --> MAIN
-    APPMOD --> APPSNAP
-    APPMOD --> APPDEV
-    APPMOD --> APPPROC
-    APPMOD --> APPCREATE
-    MAIN -->|"PlatformCommand"| BRIDGE
-    BRIDGE -->|"Action"| MAIN
-    BRIDGE --> PFMOD
-    BRIDGE --> PFCOMP
-    PFMOD --> PFERR
-    PFFACT --> PFMOD
-    PFMOD --> LINUX
-    PFMOD --> MACOS
-    PFMOD --> BSD
-    PFMOD --> WIN
-    LINUX --> LINPROC
-    LINUX --> LINCOL
-    LINUX --> PFDISC
-    LINUX --> LINSYS
-    LINUX --> LINCACHE
-    LINCOL --> LINSYS
-    PFMOD --> PFTYPES
-    UIMOD --> UIOVER
-    UIMOD --> UIPROC
-    UIMOD --> UIDEV
-    UIMOD --> UISTATUS
-    UIMOD --> UIPD
-    UIDEV --> UICREATE
-    UIMOD -.->|"read &AppState"| APPMOD
-    APPMOD -.->|"read types"| PFTYPES
+    TERM -->|"evento"| MAIN
+    MAIN <-->|"KeyEvent ⇄ Action"| INPUT
+    MAIN <-->|"Action ⇄ PlatformCommand"| APP
+    MAIN <-->|"PlatformCommand ⇄ Action"| BRIDGE
+    BRIDGE --> PLATFORM
+    PLATFORM --> LINUX
+    MAIN -->|"render sob demanda, teto 30 fps"| UI
+    UI -.->|"lê &AppState"| APP
 ```
+
+Cada caixa é uma camada; os módulos dentro dela estão listados no rótulo. O detalhe de cada tela fica na seção 3 e os backends na seção 4.
 
 ---
 
@@ -126,7 +55,9 @@ sequenceDiagram
     main->>app: handle_action(UpdateSnapshot)
     app->>app: apply_snapshot (snapshot.rs)
 
-    main->>ui: render(frame, &AppState) — 30 fps
+    Note over main,app: toda Action marca needs_redraw, assim como tecla e resize
+    main->>app: take_redraw()
+    main->>ui: render(frame, &AppState) só se houve mudança, no máximo 30 fps
 ```
 
 ---
@@ -146,9 +77,9 @@ flowchart LR
 
     subgraph State
         AS["AppState"]
-        RAM["ram_history<br/>VecDeque&lt;Instant·u64&gt;"]
-        SWAP["swap_history<br/>VecDeque&lt;Instant·u64&gt;"]
-        CUR["current: MemSnapshot<br/>ram.percent · swap.percent"]
+        RAM["ram_history: UsageHistory<br/>pontos s · % prontos"]
+        SWAP["swap_history: UsageHistory<br/>pontos s · % prontos"]
+        CUR["current: MemoryUsage<br/>ram.percent · swap.percent"]
         DEVS["devices: Vec&lt;SwapDevice&gt;"]
     end
 
@@ -181,7 +112,7 @@ flowchart LR
 |---|---|---|
 | RAM gauge | `current.ram.percent` | `SwapInfo` |
 | Swap gauge | `current.swap.percent` | `SwapInfo` |
-| History chart | `ram_history`, `swap_history` | `VecDeque<(Instant, u64)>` |
+| History chart | `ram_history.points()`, `swap_history.points()` | `&[(f64, f64)]` (segundos desde o início, % do total atual), calculados no `apply_snapshot` |
 | Device summary | `devices` | `Vec<SwapDevice>` |
 | Statusbar | `start_time`, `devices.len()` | — |
 
@@ -201,7 +132,7 @@ flowchart LR
 
     subgraph State
         AS["AppState"]
-        PROCS["processes: Vec&lt;ProcessRow&gt;"]
+        PROCS["processes: Vec&lt;ProcessRow&gt;<br/>visible_rows: índices filtrados"]
         FILT["filter_text · Overlay::Filter"]
         SORT["sort_col · sort_dir"]
         SEL["selected_row"]
