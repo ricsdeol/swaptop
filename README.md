@@ -375,11 +375,11 @@ cargo test
 
 | Feature | Linux | macOS | BSD | Windows |
 |---------|-------|-------|-----|---------|
-| Global RAM / Swap totals | ✅ | ✅ | 🔜 | 🔜 |
-| Active swap device list | ✅ | ✅ | 🔜 | 🔜 |
-| Per-process swap usage | ✅ | ❌ | 🔜 | 🔜 |
-| `swapon` / `swapoff` | ✅ | ❌ | 🔜 | 🔜 |
-| Create swap file | ✅ | ❌ | 🔜 | 🔜 |
+| Global RAM / Swap totals | ✅ | 🔜 | 🔜 | 🔜 |
+| Active swap device list | ✅ | 🔜 | 🔜 | 🔜 |
+| Per-process swap usage | ✅ | 🔜 | 🔜 | 🔜 |
+| `swapon` / `swapoff` | ✅ | 🔜 | 🔜 | 🔜 |
+| Create swap file | ✅ | 🔜 | 🔜 | 🔜 |
 
 > macOS swap is managed by `dynamic_pager`; programmatic control is not available
 > without disabling SIP.
