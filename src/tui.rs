@@ -42,7 +42,7 @@ pub struct TerminalGuard;
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        let _ = restore_raw();
+        let _ = restore();
     }
 }
 
@@ -50,7 +50,7 @@ pub fn init() -> Result<(Tui, TerminalGuard)> {
     // Ensure terminal is always restored even if a panic occurs mid-render.
     let original_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic_details| {
-        let _ = restore_raw();
+        let _ = restore();
         original_hook(panic_details);
     }));
 
@@ -63,10 +63,6 @@ pub fn init() -> Result<(Tui, TerminalGuard)> {
 }
 
 pub fn restore() -> Result<()> {
-    restore_raw()
-}
-
-fn restore_raw() -> std::io::Result<()> {
     TERMINAL.restore_once(|| {
         disable_raw_mode()?;
         execute!(std::io::stdout(), LeaveAlternateScreen)

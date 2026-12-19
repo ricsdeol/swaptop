@@ -159,8 +159,8 @@ fn render_form(frame: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: 
         render_completions_popup(
             frame,
             popup_anchor,
-            &modal.completions,
-            modal.selected_completion,
+            &modal.completions.items,
+            modal.completions.selected,
         );
     }
 }

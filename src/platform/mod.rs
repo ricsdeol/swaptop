@@ -1,17 +1,13 @@
-#[cfg(any(target_os = "freebsd", target_os = "openbsd"))]
-pub mod bsd;
 pub mod error;
 pub mod factory;
 #[cfg(target_os = "linux")]
 pub mod linux;
-#[cfg(target_os = "macos")]
-pub mod macos;
 pub mod path_completions;
 #[cfg(target_os = "linux")]
 pub(crate) mod swap_discovery;
 pub mod types;
-#[cfg(target_os = "windows")]
-pub mod windows;
+#[cfg(any(not(target_os = "linux"), test))]
+pub mod unsupported;
 
 pub use error::{PlatformError, Result};
 pub use types::*;

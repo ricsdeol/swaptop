@@ -58,6 +58,11 @@ impl CreateSwapField {
             Self::Submit => Self::ActivateAfter,
         }
     }
+
+    /// Whether the field takes typed characters, as opposed to a toggle or a button.
+    pub fn is_text_input(self) -> bool {
+        matches!(self, Self::Path | Self::Size | Self::Priority)
+    }
 }
 
 /// Size unit selector.
@@ -120,6 +125,49 @@ impl CreationOutcome {
     }
 }
 
+/// Path suggestions for the path field and the one highlighted for `Tab` to apply.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PathCompletions {
+    pub items: Vec<String>,
+    pub selected: Option<usize>,
+}
+
+impl PathCompletions {
+    pub fn replace(&mut self, items: Vec<String>) {
+        self.selected = if items.is_empty() { None } else { Some(0) };
+        self.items = items;
+    }
+
+    pub fn clear(&mut self) {
+        self.items.clear();
+        self.selected = None;
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Moves the highlight by `delta` rows, wrapping around both ends.
+    pub fn step(&mut self, delta: i16) {
+        let count = self.items.len();
+        if count == 0 {
+            return;
+        }
+        let current_index = self.selected.unwrap_or(0);
+        let distance = usize::from(delta.unsigned_abs()) % count;
+        let next_index = if delta >= 0 {
+            (current_index + distance) % count
+        } else {
+            (current_index + count - distance) % count
+        };
+        self.selected = Some(next_index);
+    }
+
+    pub fn selected_item(&self) -> Option<&String> {
+        self.selected.and_then(|index| self.items.get(index))
+    }
+}
+
 /// Full modal state stored in `AppState`.
 ///
 /// Not `Clone` — contains `tui_input::Input` state that should never be
@@ -133,8 +181,7 @@ pub struct CreateSwapModal {
     pub size_unit: SizeUnit,
     pub activate_after: bool,
     pub validation_error: Option<String>,
-    pub completions: Vec<String>,
-    pub selected_completion: Option<usize>,
+    pub completions: PathCompletions,
 }
 
 impl Default for CreateSwapModal {
@@ -149,8 +196,7 @@ impl Default for CreateSwapModal {
             size_unit: SizeUnit::Gb,
             activate_after: true,
             validation_error: None,
-            completions: Vec::new(),
-            selected_completion: None,
+            completions: PathCompletions::default(),
         }
     }
 }
@@ -158,6 +204,59 @@ impl Default for CreateSwapModal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn completions(items: &[&str]) -> PathCompletions {
+        let mut completions = PathCompletions::default();
+        completions.replace(items.iter().map(ToString::to_string).collect());
+        completions
+    }
+
+    #[test]
+    fn replacing_completions_highlights_the_first_one() {
+        let completions = completions(&["/a", "/b"]);
+
+        assert_eq!(completions.selected, Some(0));
+        assert_eq!(completions.selected_item().map(String::as_str), Some("/a"));
+    }
+
+    #[test]
+    fn replacing_completions_with_nothing_clears_the_highlight() {
+        let mut completions = completions(&["/a"]);
+
+        completions.replace(Vec::new());
+
+        assert_eq!(completions, PathCompletions::default());
+    }
+
+    #[test]
+    fn stepping_wraps_around_both_ends() {
+        let mut completions = completions(&["/a", "/b", "/c"]);
+
+        completions.step(-1);
+        assert_eq!(completions.selected, Some(2));
+        completions.step(1);
+        assert_eq!(completions.selected, Some(0));
+        completions.step(7);
+        assert_eq!(completions.selected, Some(1));
+    }
+
+    #[test]
+    fn stepping_without_items_changes_nothing() {
+        let mut completions = PathCompletions::default();
+
+        completions.step(1);
+
+        assert_eq!(completions.selected, None);
+    }
+
+    #[test]
+    fn clearing_completions_drops_items_and_highlight() {
+        let mut completions = completions(&["/a"]);
+
+        completions.clear();
+
+        assert_eq!(completions, PathCompletions::default());
+    }
 
     #[test]
     fn default_modal_starts_in_form_mode_focused_on_path() {
@@ -179,6 +278,20 @@ mod tests {
         assert_eq!(modal.path_input.value(), "");
         assert_eq!(modal.size_input.value(), "2");
         assert_eq!(modal.priority_input.value(), "0");
+    }
+
+    #[rstest::rstest]
+    #[case::path(CreateSwapField::Path, true)]
+    #[case::size(CreateSwapField::Size, true)]
+    #[case::size_unit(CreateSwapField::SizeUnit, false)]
+    #[case::priority(CreateSwapField::Priority, true)]
+    #[case::activate_after(CreateSwapField::ActivateAfter, false)]
+    #[case::submit(CreateSwapField::Submit, false)]
+    fn only_path_size_and_priority_take_typed_text(
+        #[case] field: CreateSwapField,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(field.is_text_input(), expected);
     }
 
     #[test]

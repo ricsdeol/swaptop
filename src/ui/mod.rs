@@ -105,7 +105,9 @@ mod render_tests {
     use crate::actions::{DeviceOpKind, PendingDeviceOp};
     use crate::app::ConfirmOffDelete;
     use crate::app::test_helpers::{make_caps, make_device, make_process, make_snapshot};
-    use crate::create_swap::{CreateSwapField, CreateSwapModal, CreateSwapMode, CreateSwapStep};
+    use crate::create_swap::{
+        CreateSwapField, CreateSwapModal, CreateSwapMode, CreateSwapStep, PathCompletions,
+    };
     use crate::platform::{CreateSwapPlan, CreateSwapRequest, StepId, StepStatus, SwapPriority};
     use ratatui::style::{Color, Modifier};
     use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, layout::Position};
@@ -161,8 +163,10 @@ mod render_tests {
             }),
             Scenario::CreateSwapFormWithCompletions => {
                 Overlay::CreateSwap(Box::new(CreateSwapModal {
-                    completions: vec!["/swapfile".to_string(), "/swap.img".to_string()],
-                    selected_completion: Some(0),
+                    completions: PathCompletions {
+                        items: vec!["/swapfile".to_string(), "/swap.img".to_string()],
+                        selected: Some(0),
+                    },
                     ..CreateSwapModal::default()
                 }))
             }

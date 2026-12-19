@@ -330,19 +330,13 @@ graph TD
     LINCOL["create_swap.rs<br/>target check · disk space · create 0600<br/>allocate · mkswap on the open fd · swapon<br/>checks the cancel token between steps"]
     LINDISC["swap_discovery.rs<br/>pattern-matched inactive swap files"]
 
-    MACOS["MacosBackend<br/>stub · Unsupported"]
-    BSD["BsdBackend<br/>stub · Unsupported"]
-    WIN["WindowsBackend<br/>stub · Unsupported"]
+    STUB["unsupported.rs<br/>UnsupportedBackend · Unsupported"]
 
     FACT -->|"cfg linux"| LINUX
-    FACT -->|"cfg macos"| MACOS
-    FACT -->|"cfg freebsd / openbsd"| BSD
-    FACT -->|"cfg windows"| WIN
+    FACT -->|"cfg macos / windows / freebsd / openbsd"| STUB
 
     LINUX -.->|"implements"| TRAIT
-    MACOS -.->|"implements"| TRAIT
-    BSD -.->|"implements"| TRAIT
-    WIN -.->|"implements"| TRAIT
+    STUB -.->|"implements"| TRAIT
 
     LINUX --> LINMOD
     LINUX --> LINCOL

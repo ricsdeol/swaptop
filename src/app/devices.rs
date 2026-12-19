@@ -66,7 +66,7 @@ impl AppState {
     /// Keeps the start of the running operation, so the elapsed time survives its updates.
     pub(crate) fn handle_device_op_update(&mut self, device_op: DeviceOp) {
         if let OpStatus::Error(ref message) = device_op.status {
-            self.error_message = Some((message.clone(), Instant::now()));
+            self.set_error(message.clone());
         }
         let started = self
             .device_op

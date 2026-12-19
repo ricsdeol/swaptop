@@ -268,14 +268,11 @@ fn probe_swap_device(path: &Path) -> Option<SwapDevice> {
     }
     // `metadata().len()` returns 0 for block devices on Linux, so ask the open fd.
     let size = block_device_size(&file)?;
-    Some(SwapDevice {
-        path: path.to_path_buf(),
-        total: size,
-        used: 0,
-        priority: 0,
-        kind: SwapKind::Partition,
-        active: false,
-    })
+    Some(SwapDevice::inactive(
+        path.to_path_buf(),
+        size,
+        SwapKind::Partition,
+    ))
 }
 
 /// Size in bytes of the open device. For a block device the kernel reports its capacity

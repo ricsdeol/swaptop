@@ -285,24 +285,10 @@ fn handle_create_swap_key(key: KeyEvent, create_swap: &CreateSwapContext) -> Opt
 fn handle_form_key(key: KeyEvent, focused: CreateSwapField) -> Option<Action> {
     match key.code {
         KeyCode::Esc => Some(Action::CloseCreateSwap),
-        KeyCode::Up | KeyCode::Char('k')
-            if matches!(
-                focused,
-                CreateSwapField::SizeUnit
-                    | CreateSwapField::ActivateAfter
-                    | CreateSwapField::Submit
-            ) =>
-        {
+        KeyCode::Up | KeyCode::Char('k') if !focused.is_text_input() => {
             Some(Action::CreateSwapFocusField(focused.prev()))
         }
-        KeyCode::Down | KeyCode::Char('j')
-            if matches!(
-                focused,
-                CreateSwapField::SizeUnit
-                    | CreateSwapField::ActivateAfter
-                    | CreateSwapField::Submit
-            ) =>
-        {
+        KeyCode::Down | KeyCode::Char('j') if !focused.is_text_input() => {
             Some(Action::CreateSwapFocusField(focused.next()))
         }
         KeyCode::Up => Some(Action::CreateSwapFocusField(focused.prev())),
@@ -314,18 +300,10 @@ fn handle_form_key(key: KeyEvent, focused: CreateSwapField) -> Option<Action> {
             Some(Action::CreateSwapToggleActivate)
         }
         KeyCode::Enter if focused == CreateSwapField::Submit => Some(Action::CreateSwapSubmit),
-        _ => {
-            if matches!(
-                focused,
-                CreateSwapField::Path | CreateSwapField::Size | CreateSwapField::Priority
-            ) {
-                Some(Action::CreateSwapInputEvent(crossterm::event::Event::Key(
-                    key,
-                )))
-            } else {
-                None
-            }
-        }
+        _ if focused.is_text_input() => Some(Action::CreateSwapInputEvent(
+            crossterm::event::Event::Key(key),
+        )),
+        _ => None,
     }
 }
 

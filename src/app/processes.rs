@@ -1,5 +1,3 @@
-use std::time::Instant;
-
 use crate::actions::{SortColumn, SortDirection};
 use crate::app::{AppState, Overlay};
 
@@ -98,7 +96,7 @@ impl AppState {
     ) {
         if !success {
             let text = message.unwrap_or_else(|| format!("Failed to kill PID {pid}"));
-            self.error_message = Some((text, Instant::now()));
+            self.set_error(text);
         }
         let Overlay::ProcessDetail {
             pid: open_pid,

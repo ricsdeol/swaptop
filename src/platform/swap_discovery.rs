@@ -53,14 +53,11 @@ pub(crate) fn probe_swap_file(path: &Path) -> Option<SwapDevice> {
     if !has_swap_magic(&mut file).ok()? {
         return None;
     }
-    Some(SwapDevice {
-        path: path.to_path_buf(),
-        total: metadata.len(),
-        used: 0,
-        priority: 0,
-        kind: SwapKind::File,
-        active: false,
-    })
+    Some(SwapDevice::inactive(
+        path.to_path_buf(),
+        metadata.len(),
+        SwapKind::File,
+    ))
 }
 
 pub(crate) fn discover_inactive_swap_files(

@@ -132,6 +132,10 @@ impl AppState {
         std::mem::take(&mut self.needs_redraw)
     }
 
+    pub(crate) fn set_error(&mut self, message: String) {
+        self.error_message = Some((message, Instant::now()));
+    }
+
     pub(crate) fn open_overlay(&mut self, overlay: Overlay) {
         if matches!(self.overlay, Overlay::None) {
             self.overlay = overlay;
@@ -270,9 +274,7 @@ impl AppState {
             }
             Action::SelectTab(tab) => self.active_tab = tab,
             Action::UpdateSnapshot(snapshot) => self.apply_snapshot(snapshot),
-            Action::SetError(message) => {
-                self.error_message = Some((message, Instant::now()));
-            }
+            Action::SetError(message) => self.set_error(message),
             Action::CollectStarted => {
                 self.collect_in_progress = true;
             }

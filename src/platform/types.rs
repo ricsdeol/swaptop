@@ -34,6 +34,20 @@ pub struct SwapDevice {
     pub active: bool,
 }
 
+impl SwapDevice {
+    /// A device found by probing its header: not in `/proc/swaps`, so unused and unprioritised.
+    pub fn inactive(path: PathBuf, total: u64, kind: SwapKind) -> Self {
+        Self {
+            path,
+            total,
+            used: 0,
+            priority: 0,
+            kind,
+            active: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SwapKind {
     Partition,
