@@ -24,13 +24,11 @@ pub struct LinuxBackend {
 }
 
 impl LinuxBackend {
-    pub fn new() -> Self {
-        let mut sys = System::new_all();
-        sys.refresh_all();
-        Self {
-            sys,
+    pub fn new() -> Result<Self> {
+        Ok(Self {
+            sys: System::new()?,
             proc_reader: ProcReader::new(),
-        }
+        })
     }
 }
 

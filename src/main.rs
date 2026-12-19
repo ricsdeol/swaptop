@@ -29,7 +29,7 @@ use platform_bridge::{PlatformBridge, PlatformCommand};
 async fn main() -> Result<()> {
     color_eyre::install()?;
 
-    let mut backend = platform::factory::detect();
+    let mut backend = platform::factory::detect()?;
     let caps = backend.capabilities();
     let state = Arc::new(Mutex::new(AppState::new(caps)));
     let processes_active = Arc::new(AtomicBool::new(false));
