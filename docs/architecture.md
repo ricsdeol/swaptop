@@ -307,6 +307,9 @@ flowchart LR
 | `↑` / `↓` | `CreateSwapFocusField(prev/next)` | `app/create_swap.rs` |
 | chars (Path, Size, Priority) | `CreateSwapInputEvent` | `app/create_swap.rs` |
 | `Tab` on Path | `RequestPathCompletions` → `PlatformCommand::ListPathCompletions` | bridge → `CreateSwapSetCompletions` |
+| `↑` / `↓` / `Tab` (completions showing) | `CreateSwapCompletionMove(-1 / +1)` | `app/create_swap.rs` |
+| `Enter` (completions showing) | `CreateSwapApplyCompletion` | `app/create_swap.rs` |
+| `Esc` (completions showing) | `CreateSwapClearCompletions`, keeps the wizard open | `app/create_swap.rs` |
 | `Space` on Unit / Activate | `CreateSwapToggleUnit` / `CreateSwapToggleActivate` | `app/create_swap.rs` |
 | `Enter` on Submit | `CreateSwapSubmit` → reducer valida e devolve `PlatformCommand::CreateSwap(CreateSwapRequest)` | `app/create_swap.rs` → bridge → `linux/create_swap.rs` |
 | `Esc` | `CloseCreateSwap` | `app/create_swap.rs` |
