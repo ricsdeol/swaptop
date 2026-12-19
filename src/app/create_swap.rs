@@ -2,7 +2,9 @@ use std::path::PathBuf;
 
 use crate::app::{AppState, Overlay};
 use crate::commands::PlatformCommand;
-use crate::create_swap::{CreateSwapField, CreateSwapModal, CreateSwapMode, CreateSwapStep};
+use crate::create_swap::{
+    CreateSwapField, CreateSwapModal, CreateSwapMode, CreateSwapStep, CreationOutcome,
+};
 use crate::platform::{
     CreateSwapPlan, CreateSwapProgress, CreateSwapRequest, StepId, StepStatus, SwapPriority,
 };
@@ -73,8 +75,17 @@ impl AppState {
         self.open_overlay(Overlay::CreateSwap(Box::default()));
     }
 
+    /// A running job keeps going whatever the UI does, so its progress must stay on screen.
     pub(crate) fn handle_close_create_swap(&mut self) {
-        self.close_overlay_if(|overlay| matches!(overlay, Overlay::CreateSwap(_)));
+        self.close_overlay_if(|overlay| match overlay {
+            Overlay::CreateSwap(modal) => match &modal.mode {
+                CreateSwapMode::Progress { steps, .. } => {
+                    CreationOutcome::of(steps) != CreationOutcome::Running
+                }
+                _ => true,
+            },
+            _ => false,
+        });
     }
 
     pub(crate) fn handle_create_swap_return_to_form(&mut self) {
@@ -286,6 +297,58 @@ mod tests {
         let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::OpenCreateSwap);
         state.handle_action(Action::CloseCreateSwap);
+        assert!(state.create_swap_modal().is_none());
+    }
+
+    fn state_creating() -> AppState {
+        let mut state = state_with_form("/swapfile", "2", "0");
+        state.handle_action(Action::CreateSwapSubmit);
+        state
+    }
+
+    fn report(state: &mut AppState, step: StepId, status: StepStatus) {
+        state.handle_action(Action::CreateSwapProgress(CreateSwapProgress::StepUpdate {
+            step,
+            status,
+        }));
+    }
+
+    #[test]
+    fn close_is_ignored_while_the_creation_runs() {
+        let mut state = state_creating();
+        report(&mut state, StepId::Allocate, StepStatus::Running);
+
+        state.handle_action(Action::CloseCreateSwap);
+
+        assert!(matches!(
+            state.create_swap_modal().map(|modal| &modal.mode),
+            Some(CreateSwapMode::Progress { .. })
+        ));
+    }
+
+    #[test]
+    fn close_works_once_every_step_is_done() {
+        let mut state = state_creating();
+        for step in StepId::ALL {
+            report(&mut state, step, StepStatus::Done);
+        }
+
+        state.handle_action(Action::CloseCreateSwap);
+
+        assert!(state.create_swap_modal().is_none());
+    }
+
+    #[test]
+    fn close_works_after_a_failed_step() {
+        let mut state = state_creating();
+        report(
+            &mut state,
+            StepId::Mkswap,
+            StepStatus::Error("boom".to_string()),
+        );
+
+        state.handle_action(Action::CloseCreateSwap);
+
         assert!(state.create_swap_modal().is_none());
     }
 

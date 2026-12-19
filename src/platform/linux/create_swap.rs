@@ -1,10 +1,12 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
 
 use nix::errno::Errno;
+use tokio_util::sync::CancellationToken;
 
 use super::swap_syscalls;
 use crate::platform::error::CommandError;
@@ -119,9 +121,25 @@ fn resolve_mkswap(candidates: &[&str]) -> Option<PathBuf> {
 /// Run all create-swap steps. Reports progress through `report`.
 pub fn run_create_swap_steps(
     request: CreateSwapRequest,
+    cancel: &CancellationToken,
     report: &mut dyn FnMut(CreateSwapProgress),
 ) {
-    run_steps(&SystemCommands, request, report);
+    run_steps(&SystemCommands, request, cancel, report);
+}
+
+/// Reports `step` as running, or as cancelled when shutdown asked to stop before it starts.
+fn begin_step(
+    report: &mut dyn FnMut(CreateSwapProgress),
+    cancel: &CancellationToken,
+    step: StepId,
+) -> bool {
+    if cancel.is_cancelled() {
+        report_failure(report, step, PlatformError::Cancelled);
+        false
+    } else {
+        report_step(report, step, StepStatus::Running);
+        true
+    }
 }
 
 fn report_step(report: &mut dyn FnMut(CreateSwapProgress), step: StepId, status: StepStatus) {
@@ -136,6 +154,7 @@ fn report_failure(report: &mut dyn FnMut(CreateSwapProgress), step: StepId, erro
 fn run_steps(
     commands: &impl SwapCommands,
     request: CreateSwapRequest,
+    cancel: &CancellationToken,
     report: &mut dyn FnMut(CreateSwapProgress),
 ) {
     let CreateSwapRequest {
@@ -147,21 +166,16 @@ fn run_steps(
     let priority = priority.get();
     let activate_after = match plan {
         CreateSwapPlan::ActivateOnly => {
-            activate(commands, &path, priority, report);
+            activate(commands, &path, priority, cancel, report);
             return;
         }
         CreateSwapPlan::Full { activate_after } => activate_after,
     };
 
-    report_step(report, StepId::DiskSpace, StepStatus::Running);
-    let parent = path.parent().unwrap_or(Path::new("/"));
-    if let Err(error) = check_disk_space(parent, size_bytes) {
-        report_failure(report, StepId::DiskSpace, error);
+    // The target goes first: an existing swap file needs no free space to be activated.
+    if !begin_step(report, cancel, StepId::TargetFile) {
         return;
     }
-    report_step(report, StepId::DiskSpace, StepStatus::Done);
-
-    report_step(report, StepId::TargetFile, StepStatus::Running);
     match check_target_file(&path) {
         Ok(TargetFileCheck::DoesNotExist) => {}
         Ok(TargetFileCheck::AlreadySwap { size }) => {
@@ -179,7 +193,19 @@ fn run_steps(
     }
     report_step(report, StepId::TargetFile, StepStatus::Done);
 
-    report_step(report, StepId::Filesystem, StepStatus::Running);
+    if !begin_step(report, cancel, StepId::DiskSpace) {
+        return;
+    }
+    let parent = path.parent().unwrap_or(Path::new("/"));
+    if let Err(error) = check_disk_space(parent, size_bytes) {
+        report_failure(report, StepId::DiskSpace, error);
+        return;
+    }
+    report_step(report, StepId::DiskSpace, StepStatus::Done);
+
+    if !begin_step(report, cancel, StepId::Filesystem) {
+        return;
+    }
     let fs_type = match fs::read_to_string("/proc/mounts") {
         Ok(content) => detect_fs_type(&content, &path).unwrap_or_else(|| "unknown".to_string()),
         Err(_) => "unknown".to_string(),
@@ -188,7 +214,9 @@ fn run_steps(
     report_step(report, StepId::Filesystem, StepStatus::Done);
 
     // Exclusive, 0600 and no symlink at creation; allocation goes through the same fd.
-    report_step(report, StepId::Allocate, StepStatus::Running);
+    if !begin_step(report, cancel, StepId::Allocate) {
+        return;
+    }
     let swap_file = match create_private_file(&path) {
         Ok(file) => file,
         Err(error) => {
@@ -197,10 +225,14 @@ fn run_steps(
         }
     };
     let mut created_file = CreatedFileGuard::new(path.clone());
-    if let Err(source) = allocate_file(&swap_file, size_bytes, allocator) {
-        let error = PlatformError::Allocate {
-            allocator: allocator.label(),
-            source,
+    if let Err(source) = allocate_file(&swap_file, size_bytes, allocator, cancel) {
+        let error = if cancel.is_cancelled() {
+            PlatformError::Cancelled
+        } else {
+            PlatformError::Allocate {
+                allocator: allocator.label(),
+                source,
+            }
         };
         report_failure(report, StepId::Allocate, error);
         return;
@@ -208,24 +240,30 @@ fn run_steps(
     report_step(report, StepId::Allocate, StepStatus::Done);
 
     // Enforced on the fd, regardless of the process umask.
-    report_step(report, StepId::Permissions, StepStatus::Running);
+    if !begin_step(report, cancel, StepId::Permissions) {
+        return;
+    }
     if let Err(error) = swap_file.set_permissions(fs::Permissions::from_mode(SWAPFILE_MODE)) {
         report_failure(report, StepId::Permissions, PlatformError::Chmod(error));
         return;
     }
     report_step(report, StepId::Permissions, StepStatus::Done);
-    drop(swap_file);
 
-    report_step(report, StepId::Mkswap, StepStatus::Running);
-    if let Err(error) = commands.mkswap(&path) {
+    // mkswap reaches the inode through our open fd, so a name swapped for a symlink after
+    // creation cannot redirect it.
+    if !begin_step(report, cancel, StepId::Mkswap) {
+        return;
+    }
+    if let Err(error) = commands.mkswap(&open_fd_path(&swap_file)) {
         report_failure(report, StepId::Mkswap, error);
         return;
     }
     report_step(report, StepId::Mkswap, StepStatus::Done);
+    drop(swap_file);
     created_file.disarm();
 
     if activate_after {
-        activate(commands, &path, priority, report);
+        activate(commands, &path, priority, cancel, report);
     } else {
         report_step(report, StepId::Swapon, StepStatus::Done);
     }
@@ -235,9 +273,12 @@ fn activate(
     commands: &impl SwapCommands,
     path: &Path,
     priority: i16,
+    cancel: &CancellationToken,
     report: &mut dyn FnMut(CreateSwapProgress),
 ) {
-    report_step(report, StepId::Swapon, StepStatus::Running);
+    if !begin_step(report, cancel, StepId::Swapon) {
+        return;
+    }
     match commands.swapon(path, priority) {
         Ok(()) => report_step(report, StepId::Swapon, StepStatus::Done),
         Err(error) => report_failure(report, StepId::Swapon, error),
@@ -269,6 +310,15 @@ impl Drop for CreatedFileGuard {
     }
 }
 
+/// `/proc/self` would name the child; the pid pins the path to swaptop's own fd table.
+fn open_fd_path(file: &File) -> PathBuf {
+    PathBuf::from(format!(
+        "/proc/{}/fd/{}",
+        std::process::id(),
+        file.as_raw_fd()
+    ))
+}
+
 fn create_private_file(path: &Path) -> io::Result<File> {
     OpenOptions::new()
         .write(true)
@@ -278,14 +328,21 @@ fn create_private_file(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-fn allocate_file(file: &File, size_bytes: u64, allocator: Allocator) -> io::Result<()> {
+fn allocate_file(
+    file: &File,
+    size_bytes: u64,
+    allocator: Allocator,
+    cancel: &CancellationToken,
+) -> io::Result<()> {
     match allocator {
         Allocator::Fallocate => match preallocate(file, size_bytes) {
             Ok(()) => {}
-            Err(errno) if is_preallocation_unsupported(errno) => zero_fill(file, size_bytes)?,
+            Err(errno) if is_preallocation_unsupported(errno) => {
+                zero_fill(file, size_bytes, cancel)?;
+            }
             Err(errno) => return Err(errno.into()),
         },
-        Allocator::ZeroFill => zero_fill(file, size_bytes)?,
+        Allocator::ZeroFill => zero_fill(file, size_bytes, cancel)?,
     }
     file.sync_all()
 }
@@ -299,11 +356,15 @@ fn is_preallocation_unsupported(errno: Errno) -> bool {
     matches!(errno, Errno::EOPNOTSUPP | Errno::EINVAL)
 }
 
-fn zero_fill(file: &File, size_bytes: u64) -> io::Result<()> {
+/// Checks `cancel` before every block: zero-filling gigabytes is the one step that takes long.
+fn zero_fill(file: &File, size_bytes: u64, cancel: &CancellationToken) -> io::Result<()> {
     let mut writer = file;
     let zeros = vec![0u8; ZERO_FILL_CHUNK_BYTES];
     let mut remaining = size_bytes;
     while remaining > 0 {
+        if cancel.is_cancelled() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+        }
         let chunk_length =
             usize::try_from(remaining).map_or(zeros.len(), |left| left.min(zeros.len()));
         writer.write_all(&zeros[..chunk_length])?;
@@ -532,8 +593,9 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
     }
 
     impl SwapCommands for FakeCommands {
-        fn mkswap(&self, path: &Path) -> Result<()> {
-            self.mkswap_calls.borrow_mut().push(path.to_path_buf());
+        fn mkswap(&self, device: &Path) -> Result<()> {
+            let formatted = fs::read_link(device).unwrap_or_else(|_| device.to_path_buf());
+            self.mkswap_calls.borrow_mut().push(formatted);
             match self.failure {
                 FakeFailure::MkswapExits(stderr) => {
                     Err(PlatformError::Mkswap(CommandError::Exited {
@@ -595,7 +657,12 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
             priority: SwapPriority::try_from(priority).unwrap(),
             plan,
         };
-        run_steps(commands, request, &mut |progress| events.push(progress));
+        run_steps(
+            commands,
+            request,
+            &CancellationToken::new(),
+            &mut |progress| events.push(progress),
+        );
         StepRun { events }
     }
 
@@ -759,7 +826,7 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
         let file = create_private_file(&path).unwrap();
         let size_bytes = 3 * MIB + 17;
 
-        allocate_file(&file, size_bytes, allocator).unwrap();
+        allocate_file(&file, size_bytes, allocator, &CancellationToken::new()).unwrap();
 
         assert_eq!(fs::metadata(&path).unwrap().len(), 3 * MIB + 17);
     }
@@ -770,11 +837,25 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
         let path = directory.join("swapfile");
         let file = create_private_file(&path).unwrap();
 
-        zero_fill(&file, MIB + 5).unwrap();
+        zero_fill(&file, MIB + 5, &CancellationToken::new()).unwrap();
 
         let content = fs::read(&path).unwrap();
         assert_eq!(content.len(), 1_048_581);
         assert!(content.iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn zero_fill_stops_once_cancelled() {
+        let directory = TempDir::new();
+        let path = directory.join("swapfile");
+        let file = create_private_file(&path).unwrap();
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+
+        let error = zero_fill(&file, 4 * MIB, &cancel).unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(fs::metadata(&path).unwrap().len(), 0);
     }
 
     #[rstest]
@@ -836,23 +917,24 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
     // ── run_steps ─────────────────────────────────────────────────────────────
 
     #[test]
-    fn step0_errors_when_parent_dir_missing() {
+    fn disk_space_errors_when_parent_dir_missing() {
         let directory = TempDir::new();
         let path = directory.join("missing_parent/swapfile");
         let commands = FakeCommands::succeeding();
 
         let run = run_with(&commands, &path, MIB, -1, CREATE_ONLY);
 
+        assert_eq!(run.last_status(StepId::TargetFile), Some(StepStatus::Done));
         assert!(matches!(
             run.last_status(StepId::DiskSpace),
             Some(StepStatus::Error(_))
         ));
-        assert_eq!(run.last_status(StepId::TargetFile), None);
+        assert_eq!(run.last_status(StepId::Filesystem), None);
         assert!(commands.mkswap_calls.borrow().is_empty());
     }
 
     #[test]
-    fn step1_refuses_to_overwrite_regular_non_swap_file() {
+    fn target_check_refuses_to_overwrite_regular_non_swap_file() {
         let directory = TempDir::new();
         let path = directory.join("swapfile");
         fs::write(&path, b"precious").unwrap();
@@ -870,7 +952,7 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
     }
 
     #[test]
-    fn step1_refuses_symlink_and_leaves_target_untouched() {
+    fn target_check_refuses_symlink_and_leaves_target_untouched() {
         let directory = TempDir::new();
         let victim = directory.join("victim");
         let link = directory.join("swapfile");
@@ -904,6 +986,19 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
     }
 
     #[test]
+    fn existing_swap_file_on_a_full_disk_still_offers_activation() {
+        let directory = TempDir::new();
+        let path = directory.join("swapfile");
+        fs::write(&path, swap_header_bytes()).unwrap();
+        let commands = FakeCommands::succeeding();
+
+        let run = run_with(&commands, &path, u64::MAX, -1, CREATE_AND_ACTIVATE);
+
+        assert_eq!(run.confirm_activate_only(), Some((path, 4096)));
+        assert_eq!(run.last_status(StepId::DiskSpace), None);
+    }
+
+    #[test]
     fn creates_private_file_of_requested_size_and_marks_every_step_done() {
         let directory = TempDir::new();
         let path = directory.join("swapfile");
@@ -922,6 +1017,168 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
         assert_eq!(metadata.len(), 2 * MIB);
         assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
         assert_eq!(*commands.mkswap_calls.borrow(), vec![path]);
+        assert!(commands.swapon_calls.borrow().is_empty());
+    }
+
+    /// Runs the real mkswap, but first moves the created file away and leaves a symlink to
+    /// `victim` under its name, the swap an attacker would race in after the file is closed.
+    struct SymlinkSwappingCommands {
+        target: PathBuf,
+        moved_to: PathBuf,
+        victim: PathBuf,
+    }
+
+    impl SwapCommands for SymlinkSwappingCommands {
+        fn mkswap(&self, device: &Path) -> Result<()> {
+            fs::rename(&self.target, &self.moved_to)?;
+            std::os::unix::fs::symlink(&self.victim, &self.target)?;
+            SystemCommands.mkswap(device)
+        }
+
+        fn swapon(&self, _path: &Path, _priority: i16) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    fn has_magic_at(path: &Path) -> bool {
+        has_swap_magic(&mut File::open(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn mkswap_formats_the_created_file_even_if_its_name_now_points_elsewhere() {
+        let directory = TempDir::new();
+        let victim = directory.join("victim");
+        fs::write(&victim, vec![b'x'; 2 * 1024 * 1024]).unwrap();
+        let commands = SymlinkSwappingCommands {
+            target: directory.join("swapfile"),
+            moved_to: directory.join("created"),
+            victim: victim.clone(),
+        };
+        let request = CreateSwapRequest {
+            path: commands.target.clone(),
+            size_bytes: MIB,
+            priority: SwapPriority::try_from(-1).unwrap(),
+            plan: CREATE_ONLY,
+        };
+        let mut events = Vec::new();
+
+        run_steps(
+            &commands,
+            request,
+            &CancellationToken::new(),
+            &mut |progress| events.push(progress),
+        );
+
+        assert_eq!(
+            StepRun { events }.last_status(StepId::Mkswap),
+            Some(StepStatus::Done)
+        );
+        assert!(has_magic_at(&directory.join("created")));
+        assert!(fs::read(&victim).unwrap().iter().all(|byte| *byte == b'x'));
+    }
+
+    #[test]
+    fn real_mkswap_writes_the_swap_signature_into_the_new_file() {
+        let directory = TempDir::new();
+        let path = directory.join("swapfile");
+        let request = CreateSwapRequest {
+            path: path.clone(),
+            size_bytes: MIB,
+            priority: SwapPriority::try_from(-1).unwrap(),
+            plan: CREATE_ONLY,
+        };
+        let mut events = Vec::new();
+
+        run_steps(
+            &SystemCommands,
+            request,
+            &CancellationToken::new(),
+            &mut |progress| events.push(progress),
+        );
+
+        assert_eq!(
+            StepRun { events }.last_status(StepId::Mkswap),
+            Some(StepStatus::Done)
+        );
+        assert!(has_magic_at(&path));
+    }
+
+    /// Cancels as soon as `trigger` is reported done, the way the bridge would mid-run.
+    fn run_cancelling_after(
+        commands: &FakeCommands,
+        path: &Path,
+        plan: CreateSwapPlan,
+        trigger: StepId,
+    ) -> StepRun {
+        let cancel = CancellationToken::new();
+        let mut events = Vec::new();
+        let request = CreateSwapRequest {
+            path: path.to_path_buf(),
+            size_bytes: MIB,
+            priority: SwapPriority::try_from(-1).unwrap(),
+            plan,
+        };
+        run_steps(commands, request, &cancel, &mut |progress| {
+            if matches!(
+                &progress,
+                CreateSwapProgress::StepUpdate { step, status: StepStatus::Done } if *step == trigger
+            ) {
+                cancel.cancel();
+            }
+            events.push(progress);
+        });
+        StepRun { events }
+    }
+
+    const CANCELLED: &str = "cancelled: swaptop is shutting down";
+
+    #[test]
+    fn cancel_before_mkswap_removes_the_file_and_runs_no_further_step() {
+        let directory = TempDir::new();
+        let path = directory.join("swapfile");
+        let commands = FakeCommands::succeeding();
+
+        let run = run_cancelling_after(&commands, &path, CREATE_AND_ACTIVATE, StepId::Permissions);
+
+        assert_eq!(
+            run.last_status(StepId::Mkswap),
+            Some(StepStatus::Error(CANCELLED.to_string()))
+        );
+        assert_eq!(run.last_status(StepId::Swapon), None);
+        assert!(!path.exists());
+        assert!(commands.mkswap_calls.borrow().is_empty());
+        assert!(commands.swapon_calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn cancel_before_the_disk_space_check_creates_nothing() {
+        let directory = TempDir::new();
+        let path = directory.join("swapfile");
+        let commands = FakeCommands::succeeding();
+
+        let run = run_cancelling_after(&commands, &path, CREATE_ONLY, StepId::TargetFile);
+
+        assert_eq!(
+            run.last_status(StepId::DiskSpace),
+            Some(StepStatus::Error(CANCELLED.to_string()))
+        );
+        assert_eq!(run.last_status(StepId::Allocate), None);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn cancel_after_mkswap_keeps_the_valid_swap_file_and_skips_swapon() {
+        let directory = TempDir::new();
+        let path = directory.join("swapfile");
+        let commands = FakeCommands::succeeding();
+
+        let run = run_cancelling_after(&commands, &path, CREATE_AND_ACTIVATE, StepId::Mkswap);
+
+        assert_eq!(
+            run.last_status(StepId::Swapon),
+            Some(StepStatus::Error(CANCELLED.to_string()))
+        );
+        assert!(path.exists());
         assert!(commands.swapon_calls.borrow().is_empty());
     }
 

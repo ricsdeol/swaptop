@@ -25,7 +25,6 @@ mod ui;
 
 use actions::Action;
 use app::AppState;
-use commands::PlatformCommand;
 use platform::MemSnapshot;
 use platform_bridge::{BridgeClosed, PlatformBridge};
 
@@ -58,9 +57,10 @@ async fn main() -> Result<()> {
     let bridge = PlatformBridge::spawn_with_backend(backend, action_tx);
 
     let result = run(&mut terminal, state, &bridge, shutdown, action_rx).await;
-    let _ = bridge.send(PlatformCommand::Shutdown);
     let restored = tui::restore();
     drop(terminal_guard);
+    // Joins any create-swap job (bounded), so its partial file is gone before the process exits.
+    bridge.shutdown();
     result?;
     Ok(restored?)
 }

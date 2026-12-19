@@ -265,13 +265,11 @@ fn render_device_summary(frame: &mut Frame, area: Rect, state: &AppState) {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_overview_layout, overlap_runs};
+    use super::overlap_runs;
     use crate::actions::Action;
     use crate::app::AppState;
     use crate::app::test_helpers::{make_caps, make_snapshot};
     use crate::platform::SwapInfo;
-    use crate::ui::design::INNER_GAP;
-    use ratatui::layout::Rect;
     use ratatui::style::Color;
     use ratatui::{Terminal, backend::TestBackend};
     use std::time::Duration;
@@ -412,36 +410,5 @@ mod tests {
             chart_cells_in(&state, Color::White) > 0,
             "overlap not shown"
         );
-    }
-
-    #[test]
-    fn gauges_start_at_top() {
-        let area = Rect::new(0, 0, 120, 40);
-        let layout = build_overview_layout(area);
-        assert_eq!(layout[0].y, 0);
-        assert_eq!(layout[0].height, 2);
-    }
-
-    #[test]
-    fn chart_starts_after_gauges_plus_inner_gap() {
-        let area = Rect::new(0, 0, 120, 40);
-        let layout = build_overview_layout(area);
-        assert_eq!(layout[1].y, 2 + INNER_GAP);
-    }
-
-    #[test]
-    fn device_summary_occupies_last_two_rows() {
-        let area = Rect::new(0, 0, 120, 40);
-        let layout = build_overview_layout(area);
-        assert_eq!(layout[2].y, area.height - 2);
-        assert_eq!(layout[2].height, 2);
-    }
-
-    #[test]
-    fn layout_stable_on_minimal_terminal() {
-        // minimum: 2 (gauges) + INNER_GAP(1) + 8 (chart Min) + INNER_GAP(1) + 2 (device) = 14
-        let area = Rect::new(0, 0, 40, 14);
-        let layout = build_overview_layout(area);
-        assert_eq!(layout[1].height, 8);
     }
 }

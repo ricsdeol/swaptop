@@ -23,6 +23,7 @@ pub fn list_path_completions(partial: &str) -> Vec<String> {
     };
     let mut completions: Vec<String> = entries
         .filter_map(|entry| entry.ok())
+        // Non-UTF-8 names are skipped: the path field is a String and could not hold them.
         .filter(|entry| {
             entry
                 .file_name()

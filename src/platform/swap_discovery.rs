@@ -78,13 +78,11 @@ pub(crate) fn discover_inactive_swap_files(
             if active_paths.contains(&path) {
                 continue;
             }
-            let name = match path.file_name().and_then(|name| name.to_str()) {
-                Some(name) => name,
-                None => continue,
-            };
+            // Patterns are ASCII, so the lossy name matches the same; the device keeps `path`.
+            let name = entry.file_name().to_string_lossy().into_owned();
             if patterns
                 .iter()
-                .any(|pattern| matches_pattern(name, pattern))
+                .any(|pattern| matches_pattern(&name, pattern))
                 && let Some(device) = probe_swap_file(&path)
             {
                 devices.push(device);
@@ -304,6 +302,23 @@ mod tests {
         let found = discover(&HashSet::new(), &directory);
 
         assert!(found.iter().any(|device| device.path == path));
+    }
+
+    #[test]
+    fn discover_finds_a_swap_file_whose_name_is_not_utf8_and_keeps_its_path() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let directory = TempDir::new();
+        let path = directory.path().join(OsStr::from_bytes(b"swap\xff"));
+        std::fs::write(&path, swap_header()).unwrap();
+
+        let found: Vec<PathBuf> = discover(&HashSet::new(), &directory)
+            .into_iter()
+            .map(|device| device.path)
+            .collect();
+
+        assert_eq!(found, vec![path]);
     }
 
     #[test]

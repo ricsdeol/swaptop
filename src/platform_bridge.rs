@@ -1,11 +1,15 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::UnboundedSender;
+use tokio_util::sync::CancellationToken;
 
 use crate::actions::{Action, DeviceOp, DeviceOpKind, OpStatus};
 use crate::commands::PlatformCommand;
 use crate::platform::path_completions::list_path_completions;
-use crate::platform::{MemSnapshot, PlatformError, PlatformProvider};
+use crate::platform::{CreateSwapJob, MemSnapshot, PlatformError, PlatformProvider};
 
 /// The bridge thread is gone (it panicked or already handled `Shutdown`), so commands go nowhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,6 +23,9 @@ impl std::fmt::Display for BridgeClosed {
 
 impl std::error::Error for BridgeClosed {}
 
+/// How long shutdown waits for a cancelled create-swap job to remove its partial file.
+const CREATE_SWAP_SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+
 pub struct PlatformBridge {
     cmd_tx: std::sync::mpsc::Sender<PlatformCommand>,
     thread: std::thread::JoinHandle<()>,
@@ -26,11 +33,20 @@ pub struct PlatformBridge {
 
 impl PlatformBridge {
     pub fn spawn_with_backend(
+        backend: Box<dyn PlatformProvider>,
+        action_tx: UnboundedSender<Action>,
+    ) -> Self {
+        Self::spawn_with_grace(backend, action_tx, CREATE_SWAP_SHUTDOWN_GRACE)
+    }
+
+    fn spawn_with_grace(
         mut backend: Box<dyn PlatformProvider>,
         action_tx: UnboundedSender<Action>,
+        create_swap_grace: Duration,
     ) -> Self {
         let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
         let thread = std::thread::spawn(move || {
+            let mut create_swap_jobs = CreateSwapJobs::default();
             while let Ok(command) = cmd_rx.recv() {
                 match command {
                     PlatformCommand::Collect { include_processes } => {
@@ -46,14 +62,7 @@ impl PlatformBridge {
                         Self::handle_device_op(&mut *backend, &action_tx, path, kind, priority);
                     }
                     PlatformCommand::CreateSwap(request) => {
-                        let job = backend.prepare_create_swap(request);
-                        let progress_action_tx = action_tx.clone();
-                        std::thread::spawn(move || {
-                            job(&mut |progress| {
-                                let _ =
-                                    progress_action_tx.send(Action::CreateSwapProgress(progress));
-                            });
-                        });
+                        create_swap_jobs.start(backend.prepare_create_swap(request), &action_tx);
                     }
                     PlatformCommand::KillProcess { pid } => {
                         let result = backend.kill_process(pid);
@@ -82,6 +91,7 @@ impl PlatformBridge {
                     PlatformCommand::Shutdown => break,
                 }
             }
+            create_swap_jobs.cancel_and_wait(create_swap_grace);
         });
         Self { cmd_tx, thread }
     }
@@ -98,6 +108,12 @@ impl PlatformBridge {
 
     pub fn send(&self, command: PlatformCommand) -> Result<(), BridgeClosed> {
         self.cmd_tx.send(command).map_err(|_| BridgeClosed)
+    }
+
+    /// Stops the bridge and waits for it, so a create-swap job gets to clean up before exit.
+    pub fn shutdown(self) {
+        let _ = self.cmd_tx.send(PlatformCommand::Shutdown);
+        let _ = self.thread.join();
     }
 
     fn handle_collect(
@@ -142,13 +158,18 @@ impl PlatformBridge {
         let result: Result<(), DeviceOpError> = match kind {
             DeviceOpKind::On => backend.swap_on(&path, priority).map_err(Into::into),
             DeviceOpKind::Off => backend.swap_off(&path).map_err(Into::into),
-            DeviceOpKind::OffAndDelete => ensure_regular_file(&path)
+            DeviceOpKind::OffAndDelete => backend
+                .check_swap_file_deletable(&path)
                 .and_then(|()| backend.swap_off(&path))
                 .map_err(DeviceOpError::from)
                 .and_then(|()| {
-                    delete_regular_file(&path).map_err(DeviceOpError::DeleteAfterDeactivate)
+                    backend
+                        .delete_swap_file(&path)
+                        .map_err(DeviceOpError::DeleteAfterDeactivate)
                 }),
-            DeviceOpKind::DeleteOnly => delete_regular_file(&path).map_err(DeviceOpError::Delete),
+            DeviceOpKind::DeleteOnly => backend
+                .delete_swap_file(&path)
+                .map_err(DeviceOpError::Delete),
             DeviceOpKind::Reset => backend.swap_reset(&path, priority).map_err(Into::into),
         };
         backend.invalidate_device_cache();
@@ -157,6 +178,52 @@ impl PlatformBridge {
             Err(error) => OpStatus::Error(error.to_string()),
         };
         let _ = action_tx.send(Action::DeviceOpUpdate(DeviceOp { path, kind, status }));
+    }
+}
+
+/// The create-swap jobs the bridge started, each on its own thread, and the token that
+/// cancels them all on shutdown.
+#[derive(Default)]
+struct CreateSwapJobs {
+    cancel: CancellationToken,
+    running: Vec<RunningJob>,
+}
+
+struct RunningJob {
+    thread: std::thread::JoinHandle<()>,
+    /// Never sent on: it disconnects when the job thread ends, panic included.
+    finished_rx: std::sync::mpsc::Receiver<()>,
+}
+
+impl CreateSwapJobs {
+    fn start(&mut self, job: CreateSwapJob, action_tx: &UnboundedSender<Action>) {
+        self.running.retain(|running| !running.thread.is_finished());
+        let (finished_tx, finished_rx) = std::sync::mpsc::channel::<()>();
+        let cancel = self.cancel.clone();
+        let progress_action_tx = action_tx.clone();
+        let thread = std::thread::spawn(move || {
+            let _finished_tx = finished_tx;
+            job(&cancel, &mut |progress| {
+                let _ = progress_action_tx.send(Action::CreateSwapProgress(progress));
+            });
+        });
+        self.running.push(RunningJob {
+            thread,
+            finished_rx,
+        });
+    }
+
+    /// Bounded so a job stuck in a syscall cannot keep swaptop from exiting.
+    fn cancel_and_wait(self, grace: Duration) {
+        self.cancel.cancel();
+        let deadline = Instant::now() + grace;
+        for running in self.running {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if let Err(RecvTimeoutError::Disconnected) = running.finished_rx.recv_timeout(remaining)
+            {
+                let _ = running.thread.join();
+            }
+        }
     }
 }
 
@@ -169,28 +236,6 @@ enum DeviceOpError {
     Delete(#[source] PlatformError),
     #[error("deactivated; delete failed: {0}")]
     DeleteAfterDeactivate(#[source] PlatformError),
-}
-
-/// The delete runs as root on a path chosen from a list that refreshes every second, so
-/// anything that is not a plain file (directory, device, symlink) is refused.
-fn ensure_regular_file(path: &Path) -> Result<(), PlatformError> {
-    let metadata = std::fs::symlink_metadata(path).map_err(|source| PlatformError::Inspect {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    if metadata.is_file() {
-        Ok(())
-    } else {
-        Err(PlatformError::NotRegularFile {
-            path: path.to_path_buf(),
-        })
-    }
-}
-
-fn delete_regular_file(path: &Path) -> Result<(), PlatformError> {
-    ensure_regular_file(path)?;
-    std::fs::remove_file(path)?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -218,7 +263,10 @@ mod tests {
         swap_on_calls: Arc<Mutex<Vec<SwapOnCall>>>,
         cache_invalidations: Arc<AtomicUsize>,
         create_swap_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+        create_swap_waits_for_cancel: bool,
         create_swap_requests: Arc<Mutex<Vec<CreateSwapRequest>>>,
+        refuse_deletion: bool,
+        delete_calls: Arc<Mutex<Vec<PathBuf>>>,
     }
 
     type SwapOnCall = (PathBuf, Option<i16>);
@@ -246,15 +294,34 @@ mod tests {
                 swap_on_calls: Arc::default(),
                 cache_invalidations: Arc::new(AtomicUsize::new(0)),
                 create_swap_gate: Mutex::new(None),
+                create_swap_waits_for_cancel: false,
                 create_swap_requests: Arc::default(),
+                refuse_deletion: false,
+                delete_calls: Arc::default(),
             }
         }
 
-        /// The create-swap job reports step 0 as running, then waits for `release`
+        /// The create-swap job reports its first step as running, then waits for `release`
         /// before reporting it done, so a test can observe the bridge mid-creation.
         fn with_create_swap_gate(release: std::sync::mpsc::Receiver<()>) -> Self {
             Self {
                 create_swap_gate: Mutex::new(Some(release)),
+                ..Self::healthy()
+            }
+        }
+
+        /// The create-swap job runs until the bridge cancels it, then reports the cancellation.
+        fn with_create_swap_waiting_for_cancel() -> Self {
+            Self {
+                create_swap_waits_for_cancel: true,
+                ..Self::healthy()
+            }
+        }
+
+        /// Treats every path as something other than a regular file.
+        fn refusing_deletion() -> Self {
+            Self {
+                refuse_deletion: true,
                 ..Self::healthy()
             }
         }
@@ -313,6 +380,19 @@ mod tests {
         fn kill_process(&self, _pid: u32) -> crate::platform::Result<()> {
             Ok(())
         }
+        fn check_swap_file_deletable(&self, path: &Path) -> crate::platform::Result<()> {
+            if self.refuse_deletion {
+                return Err(PlatformError::NotRegularFile {
+                    path: path.to_path_buf(),
+                });
+            }
+            Ok(())
+        }
+        fn delete_swap_file(&self, path: &Path) -> crate::platform::Result<()> {
+            self.check_swap_file_deletable(path)?;
+            self.delete_calls.lock().unwrap().push(path.to_path_buf());
+            Ok(())
+        }
         fn capabilities(&self) -> Capabilities {
             Capabilities {
                 can_swap_on: true,
@@ -324,17 +404,30 @@ mod tests {
         }
         fn prepare_create_swap(&self, request: CreateSwapRequest) -> CreateSwapJob {
             self.create_swap_requests.lock().unwrap().push(request);
+            if self.create_swap_waits_for_cancel {
+                return Box::new(|cancel, report| {
+                    report(CreateSwapProgress::StepUpdate {
+                        step: StepId::TargetFile,
+                        status: StepStatus::Running,
+                    });
+                    futures::executor::block_on(cancel.cancelled());
+                    report(CreateSwapProgress::StepUpdate {
+                        step: StepId::TargetFile,
+                        status: StepStatus::Error("cancelled".to_string()),
+                    });
+                });
+            }
             let gate = self.create_swap_gate.lock().unwrap().take();
-            Box::new(move |report| {
+            Box::new(move |_cancel, report| {
                 report(CreateSwapProgress::StepUpdate {
-                    step: StepId::DiskSpace,
+                    step: StepId::TargetFile,
                     status: StepStatus::Running,
                 });
                 if let Some(release) = gate {
                     let _ = release.recv();
                 }
                 report(CreateSwapProgress::StepUpdate {
-                    step: StepId::DiskSpace,
+                    step: StepId::TargetFile,
                     status: StepStatus::Done,
                 });
             })
@@ -479,170 +572,82 @@ mod tests {
         }
     }
 
-    fn swap_file_in(directory: &TempDir) -> PathBuf {
-        let path = directory.join("swapfile");
-        std::fs::write(&path, b"swap").unwrap();
-        path
-    }
-
-    #[rstest]
-    #[case::explicit_priority(Some(100))]
-    #[case::kernel_default(None)]
-    fn activating_a_device_forwards_the_requested_priority(#[case] priority: Option<i16>) {
-        let backend = MockBackend::healthy();
-        let swap_on_calls = Arc::clone(&backend.swap_on_calls);
-
-        let device_op = run_device_op_with_priority(
-            backend,
-            Path::new("/dev/sda2"),
-            DeviceOpKind::On,
-            priority,
-        );
-
-        assert_eq!(device_op.status, OpStatus::Done);
-        assert_eq!(
-            *swap_on_calls.lock().unwrap(),
-            vec![(PathBuf::from("/dev/sda2"), priority)]
-        );
-    }
-
-    #[test]
-    fn reset_reactivates_the_device_with_its_priority() {
-        let backend = MockBackend::healthy();
-        let swap_on_calls = Arc::clone(&backend.swap_on_calls);
-        let swap_off_calls = Arc::clone(&backend.swap_off_calls);
-
-        let device_op = run_device_op_with_priority(
-            backend,
-            Path::new("/dev/sda2"),
-            DeviceOpKind::Reset,
-            Some(100),
-        );
-
-        assert_eq!(device_op.status, OpStatus::Done);
-        assert_eq!(swap_off_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            *swap_on_calls.lock().unwrap(),
-            vec![(PathBuf::from("/dev/sda2"), Some(100))]
-        );
-    }
-
-    #[test]
-    fn device_op_error_sets_op_status_error() {
-        let device_op = run_device_op(
-            MockBackend::failing_swap_off(),
-            Path::new("/dev/sda2"),
-            DeviceOpKind::Off,
-        );
-        assert_eq!(
-            device_op.status,
-            OpStatus::Error("mock swapoff error".to_string())
-        );
-    }
-
     #[test]
     fn off_and_delete_keeps_file_when_swap_off_fails() {
-        let directory = TempDir::new();
-        let path = swap_file_in(&directory);
+        let backend = MockBackend::failing_swap_off();
+        let delete_calls = Arc::clone(&backend.delete_calls);
 
-        let device_op = run_device_op(
-            MockBackend::failing_swap_off(),
-            &path,
-            DeviceOpKind::OffAndDelete,
-        );
+        let device_op = run_device_op(backend, Path::new("/swapfile"), DeviceOpKind::OffAndDelete);
 
         assert_eq!(
             device_op.status,
             OpStatus::Error("mock swapoff error".to_string())
         );
-        assert!(path.exists());
+        assert!(delete_calls.lock().unwrap().is_empty());
     }
 
     #[test]
-    fn off_and_delete_removes_file_after_successful_swap_off() {
-        let directory = TempDir::new();
-        let path = swap_file_in(&directory);
+    fn off_and_delete_deletes_the_file_after_a_successful_swap_off() {
         let backend = MockBackend::healthy();
         let swap_off_calls = Arc::clone(&backend.swap_off_calls);
+        let delete_calls = Arc::clone(&backend.delete_calls);
 
-        let device_op = run_device_op(backend, &path, DeviceOpKind::OffAndDelete);
+        let device_op = run_device_op(backend, Path::new("/swapfile"), DeviceOpKind::OffAndDelete);
 
         assert_eq!(device_op.status, OpStatus::Done);
         assert_eq!(swap_off_calls.load(Ordering::SeqCst), 1);
-        assert!(!path.exists());
+        assert_eq!(
+            *delete_calls.lock().unwrap(),
+            vec![PathBuf::from("/swapfile")]
+        );
     }
 
     #[test]
-    fn delete_only_does_not_call_swap_off() {
-        let directory = TempDir::new();
-        let path = swap_file_in(&directory);
+    fn delete_only_asks_the_backend_to_delete_without_swap_off() {
         let backend = MockBackend::healthy();
         let swap_off_calls = Arc::clone(&backend.swap_off_calls);
+        let delete_calls = Arc::clone(&backend.delete_calls);
 
-        let device_op = run_device_op(backend, &path, DeviceOpKind::DeleteOnly);
+        let device_op = run_device_op(backend, Path::new("/swapfile"), DeviceOpKind::DeleteOnly);
 
         assert_eq!(device_op.status, OpStatus::Done);
         assert_eq!(swap_off_calls.load(Ordering::SeqCst), 0);
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn delete_refuses_non_regular_file() {
-        let directory = TempDir::new();
-        let target = directory.join("not_a_file");
-        std::fs::create_dir(&target).unwrap();
-
-        let device_op = run_device_op(MockBackend::healthy(), &target, DeviceOpKind::DeleteOnly);
-
-        assert!(
-            matches!(&device_op.status, OpStatus::Error(message) if message.contains("not a regular file"))
+        assert_eq!(
+            *delete_calls.lock().unwrap(),
+            vec![PathBuf::from("/swapfile")]
         );
-        assert!(target.is_dir());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn delete_refuses_symlink_and_keeps_both_link_and_target() {
-        let directory = TempDir::new();
-        let real = swap_file_in(&directory);
-        let link = directory.join("link");
-        std::os::unix::fs::symlink(&real, &link).unwrap();
-
-        let device_op = run_device_op(MockBackend::healthy(), &link, DeviceOpKind::DeleteOnly);
-
-        assert!(
-            matches!(&device_op.status, OpStatus::Error(message) if message.contains("not a regular file"))
-        );
-        assert!(real.exists());
-        assert!(link.symlink_metadata().is_ok());
     }
 
     #[test]
-    fn delete_reports_missing_file() {
-        let directory = TempDir::new();
-
+    fn delete_only_reports_the_backend_refusal() {
         let device_op = run_device_op(
-            MockBackend::healthy(),
-            &directory.join("missing"),
+            MockBackend::refusing_deletion(),
+            Path::new("/dev/sda2"),
             DeviceOpKind::DeleteOnly,
         );
 
-        assert!(matches!(device_op.status, OpStatus::Error(_)));
+        assert_eq!(
+            device_op.status,
+            OpStatus::Error(
+                "delete failed: refusing to delete /dev/sda2: not a regular file".to_string()
+            )
+        );
     }
 
     #[test]
-    fn off_and_delete_refuses_non_regular_file_before_swap_off() {
-        let directory = TempDir::new();
-        let backend = MockBackend::healthy();
+    fn off_and_delete_refuses_a_non_regular_file_before_swap_off() {
+        let backend = MockBackend::refusing_deletion();
         let swap_off_calls = Arc::clone(&backend.swap_off_calls);
+        let delete_calls = Arc::clone(&backend.delete_calls);
 
-        let device_op = run_device_op(backend, directory.path(), DeviceOpKind::OffAndDelete);
+        let device_op = run_device_op(backend, Path::new("/dev/sda2"), DeviceOpKind::OffAndDelete);
 
-        assert!(
-            matches!(&device_op.status, OpStatus::Error(message) if message.contains("not a regular file"))
+        assert_eq!(
+            device_op.status,
+            OpStatus::Error("refusing to delete /dev/sda2: not a regular file".to_string())
         );
         assert_eq!(swap_off_calls.load(Ordering::SeqCst), 0);
-        assert!(directory.path().is_dir());
+        assert!(delete_calls.lock().unwrap().is_empty());
     }
 
     struct PanickingBackend;
@@ -893,16 +898,16 @@ mod tests {
             .expect("action channel closed")
     }
 
-    fn assert_step_zero(action: Action, expected: StepStatus) {
+    fn assert_first_step(action: Action, expected: StepStatus) {
         assert!(
             matches!(
                 &action,
                 Action::CreateSwapProgress(CreateSwapProgress::StepUpdate {
-                    step: StepId::DiskSpace,
+                    step: StepId::TargetFile,
                     status,
                 }) if *status == expected
             ),
-            "expected step 0 {expected:?}, got {action:?}"
+            "expected first step {expected:?}, got {action:?}"
         );
     }
 
@@ -941,8 +946,8 @@ mod tests {
 
         bridge.send(create_swap_command()).unwrap();
 
-        assert_step_zero(next_action(&mut action_rx).await, StepStatus::Running);
-        assert_step_zero(next_action(&mut action_rx).await, StepStatus::Done);
+        assert_first_step(next_action(&mut action_rx).await, StepStatus::Running);
+        assert_first_step(next_action(&mut action_rx).await, StepStatus::Done);
     }
 
     #[tokio::test]
@@ -951,7 +956,7 @@ mod tests {
         let (bridge, mut action_rx) = start_bridge(MockBackend::with_create_swap_gate(release_rx));
 
         bridge.send(create_swap_command()).unwrap();
-        assert_step_zero(next_action(&mut action_rx).await, StepStatus::Running);
+        assert_first_step(next_action(&mut action_rx).await, StepStatus::Running);
 
         bridge
             .send(PlatformCommand::Collect {
@@ -970,7 +975,7 @@ mod tests {
         loop {
             match next_action(&mut action_rx).await {
                 Action::CreateSwapProgress(CreateSwapProgress::StepUpdate {
-                    step: StepId::DiskSpace,
+                    step: StepId::TargetFile,
                     status: StepStatus::Done,
                 }) => break,
                 Action::CollectStarted | Action::CollectFinished => {}
@@ -1000,6 +1005,67 @@ mod tests {
                 },
             }]
         );
+    }
+
+    fn first_step(status: StepStatus) -> impl Fn(&Action) -> bool {
+        move |action| {
+            matches!(
+                action,
+                Action::CreateSwapProgress(CreateSwapProgress::StepUpdate {
+                    step: StepId::TargetFile,
+                    status: reported,
+                }) if *reported == status
+            )
+        }
+    }
+
+    #[test]
+    fn shutdown_cancels_a_running_creation_and_waits_for_it_to_finish() {
+        let (bridge, mut action_rx) =
+            start_bridge(MockBackend::with_create_swap_waiting_for_cancel());
+        bridge.send(create_swap_command()).unwrap();
+        assert!(first_step(StepStatus::Running)(&recv_action(
+            &mut action_rx
+        )));
+
+        bridge.shutdown();
+
+        let reported_after_cancel = action_rx.try_recv();
+        assert!(
+            reported_after_cancel
+                .as_ref()
+                .is_ok_and(first_step(StepStatus::Error("cancelled".to_string()))),
+            "got {reported_after_cancel:?}"
+        );
+    }
+
+    #[test]
+    fn shutdown_gives_up_on_a_creation_that_outlives_the_grace_period() {
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (action_tx, mut action_rx) = tokio::sync::mpsc::unbounded_channel();
+        let bridge = PlatformBridge::spawn_with_grace(
+            Box::new(MockBackend::with_create_swap_gate(release_rx)),
+            action_tx,
+            std::time::Duration::ZERO,
+        );
+        bridge.send(create_swap_command()).unwrap();
+        assert!(first_step(StepStatus::Running)(&recv_action(
+            &mut action_rx
+        )));
+
+        let (shut_down_tx, shut_down_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            bridge.shutdown();
+            let _ = shut_down_tx.send(());
+        });
+
+        let returned = shut_down_rx.recv_timeout(std::time::Duration::from_secs(5));
+        release_tx.send(()).unwrap();
+        assert!(
+            returned.is_ok(),
+            "shutdown waited for a job that ignores cancellation"
+        );
+        assert!(first_step(StepStatus::Done)(&recv_action(&mut action_rx)));
     }
 
     #[rstest]

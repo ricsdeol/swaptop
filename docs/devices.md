@@ -77,13 +77,23 @@ default, up to `32767`) and "activate after creation".
 | `Enter` on Submit | Validate and start |
 | `Esc` | Close the popup, or the wizard |
 
-The steps run one by one with live status: disk space, target check, filesystem,
+The steps run one by one with live status: target check, disk space, filesystem,
 create and allocate, permissions, `mkswap`, `swapon`. The file is created
-exclusively with mode `0600` and never through a symlink. A failure while
-allocating, setting permissions or running `mkswap` removes the file created by
-this run; a `swapon` failure leaves the finished swap file in place, ready to
-activate later. If the path already holds a swap file,
-the wizard offers to activate it instead of overwriting.
+exclusively with mode `0600` and never through a symlink, and `mkswap` formats it
+through swaptop's open descriptor (`/proc/<pid>/fd/<fd>`), so renaming the path
+to a symlink meanwhile cannot redirect it. A failure while allocating, setting
+permissions or running `mkswap` removes the file created by this run; a `swapon`
+failure leaves the finished swap file in place, ready to activate later. If the
+path already holds a swap file, the wizard offers to activate it instead of
+overwriting, even when the disk has no room for a new file of that size.
+
+While the steps run, `Esc` does nothing; once every step is done it closes the
+wizard, and after a failed step it returns to the form. No key quits
+mid-creation (not even `Ctrl+C`), but a SIGINT, SIGTERM or SIGHUP cancels the
+job: it stops before the next step (or the next zero-fill block), removes the
+file this run created, and shows the cancellation on the current step. swaptop waits at most 2 seconds for that
+cleanup before exiting. A cancel after `mkswap` keeps the finished swap file and
+skips `swapon`.
 
 ## Platform notes
 

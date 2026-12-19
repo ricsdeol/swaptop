@@ -4,6 +4,8 @@ mod proc_reader;
 mod swap_syscalls;
 
 use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -57,7 +59,7 @@ impl PlatformProvider for LinuxBackend {
     }
 
     fn swap_devices(&mut self) -> Result<Vec<SwapDevice>> {
-        let content = std::fs::read_to_string("/proc/swaps")?;
+        let content = std::fs::read("/proc/swaps")?;
         let mut devices = parse_proc_swaps(&content);
 
         let active_paths: std::collections::HashSet<PathBuf> = devices
@@ -102,6 +104,16 @@ impl PlatformProvider for LinuxBackend {
         kill(target, Signal::SIGTERM).map_err(|errno| PlatformError::Kill(errno.into()))
     }
 
+    fn check_swap_file_deletable(&self, path: &Path) -> Result<()> {
+        ensure_regular_file(path)
+    }
+
+    fn delete_swap_file(&self, path: &Path) -> Result<()> {
+        ensure_regular_file(path)?;
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             can_swap_on: true,
@@ -115,9 +127,25 @@ impl PlatformProvider for LinuxBackend {
 
     fn prepare_create_swap(&self, request: CreateSwapRequest) -> CreateSwapJob {
         let devices_changed = self.inactive_devices.invalidation_flag();
-        Box::new(move |report| {
-            create_swap::run_create_swap_steps(request, report);
+        Box::new(move |cancel, report| {
+            create_swap::run_create_swap_steps(request, cancel, report);
             devices_changed.store(true, Ordering::Release);
+        })
+    }
+}
+
+/// The delete runs as root on a path chosen from a list that refreshes every second, so
+/// anything that is not a plain file (directory, device, symlink) is refused.
+fn ensure_regular_file(path: &Path) -> Result<()> {
+    let metadata = std::fs::symlink_metadata(path).map_err(|source| PlatformError::Inspect {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if metadata.is_file() {
+        Ok(())
+    } else {
+        Err(PlatformError::NotRegularFile {
+            path: path.to_path_buf(),
         })
     }
 }
@@ -156,40 +184,73 @@ fn discover_inactive_devices(active_paths: &HashSet<PathBuf>) -> Vec<SwapDevice>
 ///
 /// Exposed as `pub(crate)` so it can be unit-tested without touching the
 /// filesystem or requiring a real `LinuxBackend`.
-pub(crate) fn parse_proc_swaps(content: &str) -> Vec<SwapDevice> {
+pub(crate) fn parse_proc_swaps(content: &[u8]) -> Vec<SwapDevice> {
     content
-        .lines()
+        .split(|byte| *byte == b'\n')
         .skip(1)
         .filter_map(parse_swap_line)
         .collect()
 }
 
-fn parse_swap_line(line: &str) -> Option<SwapDevice> {
-    let mut parts = line.split_whitespace();
-    let raw_path = parts.next()?;
-    let type_str = parts.next()?;
-    let total = kilobytes_to_bytes(parts.next()?)?;
-    let used = kilobytes_to_bytes(parts.next()?)?;
-    let priority = parts.next()?.parse::<i16>().ok()?;
+/// The path is raw bytes with the kernel's octal escapes; the other fields are ASCII.
+fn parse_swap_line(line: &[u8]) -> Option<SwapDevice> {
+    let mut parts = line
+        .split(|byte| byte.is_ascii_whitespace())
+        .filter(|field| !field.is_empty());
+    let raw_path = decode_octal_escapes(parts.next()?);
+    let mut text_field = || std::str::from_utf8(parts.next()?).ok();
+    let type_field = text_field()?;
+    let total = kilobytes_to_bytes(text_field()?)?;
+    let used = kilobytes_to_bytes(text_field()?)?;
+    let priority = text_field()?.parse::<i16>().ok()?;
 
-    let path = PathBuf::from(raw_path);
-    let kind = if raw_path.contains("zram") {
+    let kind = if raw_path.windows(4).any(|window| window == b"zram") {
         SwapKind::Zram
     } else {
-        match type_str {
+        match type_field {
             "partition" => SwapKind::Partition,
             _ => SwapKind::File,
         }
     };
 
     Some(SwapDevice {
-        path,
+        path: PathBuf::from(OsStr::from_bytes(&raw_path)),
         total,
         used,
         priority,
         kind,
         active: true,
     })
+}
+
+/// The kernel writes space, tab, newline and backslash in `/proc/swaps` paths as `\ooo`.
+/// Anything that is not three octal digits fitting a byte stays as written.
+fn decode_octal_escapes(field: &[u8]) -> Vec<u8> {
+    let mut decoded = Vec::with_capacity(field.len());
+    let mut rest = field;
+    while let Some((&first, tail)) = rest.split_first() {
+        let escaped = (first == b'\\')
+            .then(|| tail.get(..3).and_then(octal_byte))
+            .flatten();
+        match escaped {
+            Some(byte) => {
+                decoded.push(byte);
+                rest = &tail[3..];
+            }
+            None => {
+                decoded.push(first);
+                rest = tail;
+            }
+        }
+    }
+    decoded
+}
+
+fn octal_byte(digits: &[u8]) -> Option<u8> {
+    if !digits.iter().all(|digit| (b'0'..=b'7').contains(digit)) {
+        return None;
+    }
+    u8::from_str_radix(std::str::from_utf8(digits).ok()?, 8).ok()
 }
 
 /// A size the kernel could never report (beyond `u64` bytes) drops the whole line.
@@ -320,7 +381,7 @@ mod tests {
         let directory = TempDir::new();
         let backend = LinuxBackend::new().unwrap();
         let devices_changed = backend.inactive_devices.invalidation_flag();
-        // The parent directory does not exist, so the job stops at step 0, before any command.
+        // The parent directory does not exist, so the job stops at the disk space check, before any command.
         let job = backend.prepare_create_swap(CreateSwapRequest {
             path: directory.join("missing_parent").join("swapfile"),
             size_bytes: 4096,
@@ -331,28 +392,115 @@ mod tests {
         });
         assert!(!devices_changed.load(Ordering::Acquire));
 
-        job(&mut |_progress| {});
+        job(
+            &tokio_util::sync::CancellationToken::new(),
+            &mut |_progress| {},
+        );
 
         assert!(devices_changed.load(Ordering::Acquire));
+    }
+
+    fn backend() -> LinuxBackend {
+        LinuxBackend::new().unwrap()
+    }
+
+    #[test]
+    fn delete_swap_file_removes_a_regular_file() {
+        let directory = TempDir::new();
+        let path = directory.join("swapfile");
+        std::fs::write(&path, b"swap").unwrap();
+
+        backend().delete_swap_file(&path).unwrap();
+
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn delete_swap_file_refuses_a_directory() {
+        let directory = TempDir::new();
+        let target = directory.join("not_a_file");
+        std::fs::create_dir(&target).unwrap();
+
+        let error = backend().delete_swap_file(&target).unwrap_err();
+
+        assert!(
+            matches!(error, PlatformError::NotRegularFile { .. }),
+            "{error:?}"
+        );
+        assert!(target.is_dir());
+    }
+
+    #[test]
+    fn delete_swap_file_refuses_a_symlink_and_keeps_both_link_and_target() {
+        let directory = TempDir::new();
+        let real = directory.join("swapfile");
+        std::fs::write(&real, b"swap").unwrap();
+        let link = directory.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        let error = backend().delete_swap_file(&link).unwrap_err();
+
+        assert!(
+            matches!(error, PlatformError::NotRegularFile { .. }),
+            "{error:?}"
+        );
+        assert!(real.exists());
+        assert!(link.symlink_metadata().is_ok());
+    }
+
+    #[test]
+    fn delete_swap_file_reports_a_missing_file() {
+        let directory = TempDir::new();
+
+        let error = backend()
+            .delete_swap_file(&directory.join("missing"))
+            .unwrap_err();
+
+        assert!(matches!(error, PlatformError::Inspect { .. }), "{error:?}");
+    }
+
+    #[test]
+    fn check_swap_file_deletable_accepts_a_regular_file_and_keeps_it() {
+        let directory = TempDir::new();
+        let path = directory.join("swapfile");
+        std::fs::write(&path, b"swap").unwrap();
+
+        backend().check_swap_file_deletable(&path).unwrap();
+
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn check_swap_file_deletable_refuses_a_directory() {
+        let directory = TempDir::new();
+
+        let error = backend()
+            .check_swap_file_deletable(directory.path())
+            .unwrap_err();
+
+        assert!(
+            matches!(error, PlatformError::NotRegularFile { .. }),
+            "{error:?}"
+        );
     }
 
     const HEADER: &str = "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n";
 
     #[test]
     fn parse_returns_empty_for_header_only() {
-        let devices = parse_proc_swaps(HEADER);
+        let devices = parse_proc_swaps(HEADER.as_bytes());
         assert!(devices.is_empty());
     }
 
     #[test]
     fn parse_returns_empty_for_blank_content() {
-        assert!(parse_proc_swaps("").is_empty());
+        assert!(parse_proc_swaps(b"").is_empty());
     }
 
     #[test]
     fn parse_detects_partition_kind() {
         let content = format!("{HEADER}/dev/sda2\t\tpartition\t4194300\t102400\t-1\n");
-        let devices = parse_proc_swaps(&content);
+        let devices = parse_proc_swaps(content.as_bytes());
         assert_eq!(devices.len(), 1);
         assert!(matches!(devices[0].kind, SwapKind::Partition));
         assert_eq!(devices[0].priority, -1);
@@ -361,7 +509,7 @@ mod tests {
     #[test]
     fn parse_converts_kilobytes_to_bytes() {
         let content = format!("{HEADER}/swapfile\t\tfile\t2097152\t512000\t0\n");
-        let devices = parse_proc_swaps(&content);
+        let devices = parse_proc_swaps(content.as_bytes());
         assert_eq!(devices[0].total, 2_097_152 * 1024);
         assert_eq!(devices[0].used, 512_000 * 1024);
     }
@@ -369,7 +517,7 @@ mod tests {
     #[test]
     fn parse_detects_zram_kind() {
         let content = format!("{HEADER}/dev/zram0\t\tpartition\t524284\t0\t100\n");
-        let devices = parse_proc_swaps(&content);
+        let devices = parse_proc_swaps(content.as_bytes());
         assert_eq!(devices.len(), 1);
         assert!(matches!(devices[0].kind, SwapKind::Zram));
     }
@@ -377,14 +525,14 @@ mod tests {
     #[test]
     fn parse_detects_file_kind() {
         let content = format!("{HEADER}/swapfile\t\tfile\t1048572\t0\t0\n");
-        let devices = parse_proc_swaps(&content);
+        let devices = parse_proc_swaps(content.as_bytes());
         assert!(matches!(devices[0].kind, SwapKind::File));
     }
 
     #[test]
     fn parse_skips_malformed_lines() {
         let content = format!("{HEADER}bad line here\n");
-        assert!(parse_proc_swaps(&content).is_empty());
+        assert!(parse_proc_swaps(content.as_bytes()).is_empty());
     }
 
     #[test]
@@ -395,7 +543,7 @@ mod tests {
              /swapfile\t\tfile\t2097152\t0\t0\n\
              /dev/zram0\t\tpartition\t524284\t200000\t100\n"
         );
-        let devices = parse_proc_swaps(&content);
+        let devices = parse_proc_swaps(content.as_bytes());
         assert_eq!(devices.len(), 3);
     }
 
@@ -403,16 +551,57 @@ mod tests {
     #[case::total(format!("/swapfile file {} 0 -1", u64::MAX / 1024 + 1))]
     #[case::used(format!("/swapfile file 4 {} -1", u64::MAX / 1024 + 1))]
     fn parse_drops_a_line_whose_size_overflows_bytes(#[case] line: String) {
-        assert!(parse_proc_swaps(&format!("{HEADER}{line}\n")).is_empty());
+        assert!(parse_proc_swaps(format!("{HEADER}{line}\n").as_bytes()).is_empty());
     }
 
     #[test]
     fn parse_keeps_the_largest_size_that_fits_in_bytes() {
         let content = format!("{HEADER}/swapfile file {} 0 -1\n", u64::MAX / 1024);
         assert_eq!(
-            parse_proc_swaps(&content)[0].total,
+            parse_proc_swaps(content.as_bytes())[0].total,
             18_446_744_073_709_550_592
         );
+    }
+
+    fn parsed_path(line: &[u8]) -> PathBuf {
+        let mut content = HEADER.as_bytes().to_vec();
+        content.extend_from_slice(line);
+        content.push(b'\n');
+        let devices = parse_proc_swaps(&content);
+        assert_eq!(devices.len(), 1, "line not parsed: {line:?}");
+        devices[0].path.clone()
+    }
+
+    #[rstest]
+    #[case::space(b"/swap\\040file file 1024 0 -1", "/swap file")]
+    #[case::tab(b"/swap\\011file file 1024 0 -1", "/swap\tfile")]
+    #[case::newline(b"/swap\\012file file 1024 0 -1", "/swap\nfile")]
+    #[case::backslash(b"/swap\\134file file 1024 0 -1", "/swap\\file")]
+    #[case::digits_beyond_octal(b"/swap\\089 file 1024 0 -1", "/swap\\089")]
+    #[case::value_beyond_a_byte(b"/swap\\777 file 1024 0 -1", "/swap\\777")]
+    #[case::truncated_escape(b"/swap\\04 file 1024 0 -1", "/swap\\04")]
+    fn parse_decodes_the_octal_escapes_of_the_kernel(#[case] line: &[u8], #[case] expected: &str) {
+        assert_eq!(parsed_path(line), PathBuf::from(expected));
+    }
+
+    #[test]
+    fn parse_keeps_a_path_that_is_not_utf8_byte_for_byte() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let path = parsed_path(b"/swap\xff\xfe file 1024 0 -1");
+
+        assert_eq!(path.as_os_str().as_bytes(), b"/swap\xff\xfe");
+    }
+
+    #[test]
+    fn parse_keeps_the_other_lines_around_a_path_that_is_not_utf8() {
+        let mut content = HEADER.as_bytes().to_vec();
+        content.extend_from_slice(b"/swap\xff file 1024 0 -1\n/dev/sda2 partition 2048 0 -2\n");
+
+        let devices = parse_proc_swaps(&content);
+
+        assert_eq!(devices.len(), 2);
+        assert_eq!(devices[1].path, PathBuf::from("/dev/sda2"));
     }
 
     mod proptests {
@@ -421,12 +610,32 @@ mod tests {
 
         proptest! {
             #[test]
+            fn arbitrary_bytes_never_panic(lines in prop::collection::vec(any::<u8>(), 0..512)) {
+                let mut content = HEADER.as_bytes().to_vec();
+                content.extend_from_slice(&lines);
+                let _ = parse_proc_swaps(&content);
+            }
+
+            #[test]
+            fn arbitrary_escapes_in_the_path_never_panic(
+                path in prop::collection::vec(
+                    prop_oneof![Just(b'\\'), b'0'..=b'9', any::<u8>()],
+                    0..64,
+                ),
+            ) {
+                let mut content = HEADER.as_bytes().to_vec();
+                content.extend_from_slice(&path);
+                content.extend_from_slice(b" file 1024 0 -1\n");
+                let _ = parse_proc_swaps(&content);
+            }
+
+            #[test]
             fn any_size_in_kilobytes_never_panics(
                 total_kb in any::<u64>(),
                 used_kb in any::<u64>(),
             ) {
                 let content = format!("{HEADER}/swapfile file {total_kb} {used_kb} -1\n");
-                let devices = parse_proc_swaps(&content);
+                let devices = parse_proc_swaps(content.as_bytes());
                 let fits = total_kb <= u64::MAX / 1024 && used_kb <= u64::MAX / 1024;
                 prop_assert_eq!(devices.len(), usize::from(fits));
             }
@@ -440,14 +649,14 @@ mod tests {
                 let used_kb = used_kb.min(total_kb);
                 let line = format!("/dev/sda2\t\tpartition\t{total_kb}\t{used_kb}\t{priority}\n");
                 let content = format!("{HEADER}{line}");
-                let devices = parse_proc_swaps(&content);
+                let devices = parse_proc_swaps(content.as_bytes());
                 prop_assert_eq!(devices.len(), 1);
             }
 
             #[test]
             fn malformed_lines_never_panic(line in ".*") {
                 let content = format!("{HEADER}{line}\n");
-                let _ = parse_proc_swaps(&content);
+                let _ = parse_proc_swaps(content.as_bytes());
             }
 
             #[test]
@@ -458,7 +667,7 @@ mod tests {
                 let used_kb = used_kb.min(total_kb);
                 let line = format!("/dev/sda2\t\tpartition\t{total_kb}\t{used_kb}\t-1\n");
                 let content = format!("{HEADER}{line}");
-                let devices = parse_proc_swaps(&content);
+                let devices = parse_proc_swaps(content.as_bytes());
                 prop_assert_eq!(devices.len(), 1);
                 prop_assert_eq!(devices[0].total, total_kb * 1024);
                 prop_assert_eq!(devices[0].used,  used_kb  * 1024);

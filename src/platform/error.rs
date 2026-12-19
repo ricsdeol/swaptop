@@ -54,6 +54,8 @@ pub enum PlatformError {
     MkswapNotFound,
     #[error("mkswap failed: {0}")]
     Mkswap(#[source] CommandError),
+    #[error("cancelled: swaptop is shutting down")]
+    Cancelled,
 }
 
 /// An external program that could not run or exited with a failure status.

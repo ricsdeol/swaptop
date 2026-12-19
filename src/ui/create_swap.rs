@@ -4,7 +4,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
-use crate::create_swap::{CreateSwapField, CreateSwapModal, CreateSwapMode};
+use crate::create_swap::{CreateSwapField, CreateSwapModal, CreateSwapMode, CreationOutcome};
 use crate::platform::StepStatus;
 use crate::ui::design;
 
@@ -218,23 +218,24 @@ fn render_progress(
         })
         .collect();
 
-    let has_error = steps
-        .iter()
-        .any(|step| matches!(step.status, StepStatus::Error(_)));
-    let footer = if has_error {
-        Line::from(Span::styled("  Esc return to form", design::dim()))
-    } else {
-        Line::from(Span::styled(
-            "  Esc cancel (before file write)",
-            design::dim(),
-        ))
-    };
+    let footer = Line::from(Span::styled(
+        progress_footer(CreationOutcome::of(steps)),
+        design::dim(),
+    ));
 
     let mut full = lines;
     full.push(Line::from(""));
     full.push(footer);
 
     frame.render_widget(Paragraph::new(full), inner);
+}
+
+fn progress_footer(outcome: CreationOutcome) -> &'static str {
+    match outcome {
+        CreationOutcome::Running => "  Creating the swap file...",
+        CreationOutcome::Failed => "  Esc return to form",
+        CreationOutcome::Succeeded => "  Esc close",
+    }
 }
 
 fn render_confirm_activate(frame: &mut Frame, area: Rect, path: &std::path::Path, size_bytes: u64) {
@@ -391,6 +392,17 @@ mod tests {
         #[case] expected: &str,
     ) {
         assert_eq!(truncate_tail(path, max_chars), expected);
+    }
+
+    #[rstest]
+    #[case::running(CreationOutcome::Running, "  Creating the swap file...")]
+    #[case::failed(CreationOutcome::Failed, "  Esc return to form")]
+    #[case::succeeded(CreationOutcome::Succeeded, "  Esc close")]
+    fn progress_footer_offers_esc_only_once_the_creation_ended(
+        #[case] outcome: CreationOutcome,
+        #[case] expected: &str,
+    ) {
+        assert_eq!(progress_footer(outcome), expected);
     }
 
     proptest! {

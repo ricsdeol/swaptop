@@ -209,7 +209,7 @@ flowchart LR
         LX["LinuxBackend"]
         DISC["swap_discovery.rs<br/>pattern-matched inactive files"]
         SOD["SwapDevice<br/>path · total · used<br/>priority · kind · active"]
-        OPS["swap_on / swap_off<br/>swap_reset"]
+        OPS["swap_on / swap_off<br/>swap_reset<br/>check_swap_file_deletable · delete_swap_file"]
     end
 
     DEV --> HDR
@@ -297,7 +297,7 @@ flowchart LR
     LX -.->|"implements"| PF
 
     subgraph Bridge
-        BRIDGE["platform_bridge.rs<br/>one thread per CreateSwapJob"]
+        BRIDGE["platform_bridge.rs<br/>one thread per CreateSwapJob<br/>cancelled and joined, at most 2s, on Shutdown"]
     end
 ```
 
@@ -312,8 +312,9 @@ flowchart LR
 | `Esc` (completions showing) | `CreateSwapClearCompletions`, keeps the wizard open | `app/create_swap.rs` |
 | `Space` on Unit / Activate | `CreateSwapToggleUnit` / `CreateSwapToggleActivate` | `app/create_swap.rs` |
 | `Enter` on Submit | `CreateSwapSubmit` → reducer valida e devolve `PlatformCommand::CreateSwap(CreateSwapRequest)` | `app/create_swap.rs` → bridge → `linux/create_swap.rs` |
-| `Esc` | `CloseCreateSwap` | `app/create_swap.rs` |
+| `Esc` (form, activate-only prompt, or progress after every step succeeded) | `CloseCreateSwap` | `app/create_swap.rs` |
 | `Esc` (progress with a failed step) | `CreateSwapReturnToForm` | `app/create_swap.rs` |
+| `Esc` (progress while the creation runs) | nothing: `input.rs` emits no action and the reducer ignores `CloseCreateSwap` (`CreationOutcome::Running`) | `create_swap.rs` |
 
 ---
 
@@ -322,11 +323,11 @@ flowchart LR
 ```mermaid
 graph TD
     FACT["platform/factory.rs<br/>detect"]
-    TRAIT["PlatformProvider trait<br/>system_ram · system_swap<br/>swap_devices · process_list<br/>swap_on · swap_off · swap_reset<br/>prepare_create_swap · kill_process<br/>capabilities"]
+    TRAIT["PlatformProvider trait<br/>system_ram · system_swap<br/>swap_devices · process_list<br/>swap_on · swap_off · swap_reset<br/>check_swap_file_deletable · delete_swap_file<br/>prepare_create_swap · kill_process<br/>capabilities"]
 
     LINUX["LinuxBackend<br/>sysinfo · /proc · nix"]
     LINMOD["proc_reader.rs<br/>per-process VmSwap"]
-    LINCOL["create_swap.rs<br/>create 0600 · allocate · mkswap · swapon"]
+    LINCOL["create_swap.rs<br/>target check · disk space · create 0600<br/>allocate · mkswap on the open fd · swapon<br/>checks the cancel token between steps"]
     LINDISC["swap_discovery.rs<br/>pattern-matched inactive swap files"]
 
     MACOS["MacosBackend<br/>stub · Unsupported"]

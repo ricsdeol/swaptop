@@ -2,14 +2,13 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::actions::{Action, DeviceOpKind, PendingDeviceOp, SortColumn};
 use crate::app::{AppState, ConfirmOffDelete, Overlay, Tab};
-use crate::create_swap::{CreateSwapField, CreateSwapMode};
-use crate::platform::StepStatus;
+use crate::create_swap::{CreateSwapField, CreateSwapMode, CreationOutcome};
 use crate::platform::SwapKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CreateSwapModeKind {
     Form,
-    Progress,
+    Progress(CreationOutcome),
     ConfirmActivateOnly,
 }
 
@@ -24,7 +23,6 @@ pub struct CreateSwapContext {
     pub focused_field: Option<CreateSwapField>,
     pub path_value: String,
     pub completions_showing: bool,
-    pub has_error_step: bool,
 }
 
 /// What the open overlay needs to resolve keys, mirroring `app::Overlay` without its UI state.
@@ -60,19 +58,16 @@ impl KeyContext {
             Overlay::ConfirmDeviceOp(pending) => OverlayContext::ConfirmDeviceOp(pending.clone()),
             Overlay::ConfirmOffDelete(confirm) => OverlayContext::ConfirmOffDelete(confirm.clone()),
             Overlay::CreateSwap(modal) => {
-                let (mode, focused_field, has_error_step) = match &modal.mode {
+                let (mode, focused_field) = match &modal.mode {
                     CreateSwapMode::Form { focused_field } => {
-                        (CreateSwapModeKind::Form, Some(*focused_field), false)
+                        (CreateSwapModeKind::Form, Some(*focused_field))
                     }
                     CreateSwapMode::Progress { steps, .. } => (
-                        CreateSwapModeKind::Progress,
+                        CreateSwapModeKind::Progress(CreationOutcome::of(steps)),
                         None,
-                        steps
-                            .iter()
-                            .any(|step| matches!(step.status, StepStatus::Error(_))),
                     ),
                     CreateSwapMode::ConfirmActivateOnly { .. } => {
-                        (CreateSwapModeKind::ConfirmActivateOnly, None, false)
+                        (CreateSwapModeKind::ConfirmActivateOnly, None)
                     }
                 };
                 OverlayContext::CreateSwap(CreateSwapContext {
@@ -80,7 +75,6 @@ impl KeyContext {
                     focused_field,
                     path_value: modal.path_input.value().to_string(),
                     completions_showing: !modal.completions.is_empty(),
-                    has_error_step,
                 })
             }
             Overlay::ProcessDetail { pid, confirm_kill } => OverlayContext::ProcessDetail {
@@ -105,7 +99,7 @@ pub fn resolve_key(key: KeyEvent, key_context: &KeyContext) -> Option<Action> {
     let creating_swap = matches!(
         &key_context.overlay,
         OverlayContext::CreateSwap(CreateSwapContext {
-            mode: CreateSwapModeKind::Progress,
+            mode: CreateSwapModeKind::Progress(_),
             ..
         })
     );
@@ -275,14 +269,9 @@ fn handle_create_swap_key(key: KeyEvent, create_swap: &CreateSwapContext) -> Opt
 
             handle_form_key(key, focused)
         }
-        CreateSwapModeKind::Progress => match key.code {
-            KeyCode::Esc => {
-                if create_swap.has_error_step {
-                    Some(Action::CreateSwapReturnToForm)
-                } else {
-                    Some(Action::CloseCreateSwap)
-                }
-            }
+        CreateSwapModeKind::Progress(outcome) => match (key.code, outcome) {
+            (KeyCode::Esc, CreationOutcome::Failed) => Some(Action::CreateSwapReturnToForm),
+            (KeyCode::Esc, CreationOutcome::Succeeded) => Some(Action::CloseCreateSwap),
             _ => None,
         },
         CreateSwapModeKind::ConfirmActivateOnly => match key.code {
@@ -722,14 +711,58 @@ mod tests {
         let key_context = context(
             Tab::Devices,
             OverlayContext::CreateSwap(CreateSwapContext {
-                mode: CreateSwapModeKind::Progress,
+                mode: CreateSwapModeKind::Progress(CreationOutcome::Running),
                 focused_field: None,
                 path_value: String::new(),
                 completions_showing: false,
-                has_error_step: false,
             }),
         );
         assert!(resolve_key(ctrl('c'), &key_context).is_none());
+    }
+
+    fn progress_context(outcome: CreationOutcome) -> KeyContext {
+        context(
+            Tab::Devices,
+            OverlayContext::CreateSwap(CreateSwapContext {
+                mode: CreateSwapModeKind::Progress(outcome),
+                focused_field: None,
+                path_value: String::new(),
+                completions_showing: false,
+            }),
+        )
+    }
+
+    #[test]
+    fn esc_does_not_close_the_wizard_while_the_creation_runs() {
+        let action = resolve_key(
+            key(KeyCode::Esc),
+            &progress_context(CreationOutcome::Running),
+        );
+        assert!(action.is_none(), "got {action:?}");
+    }
+
+    #[test]
+    fn esc_closes_the_wizard_after_a_successful_creation() {
+        let action = resolve_key(
+            key(KeyCode::Esc),
+            &progress_context(CreationOutcome::Succeeded),
+        );
+        assert!(
+            matches!(action, Some(Action::CloseCreateSwap)),
+            "got {action:?}"
+        );
+    }
+
+    #[test]
+    fn esc_returns_to_the_form_after_a_failed_step() {
+        let action = resolve_key(
+            key(KeyCode::Esc),
+            &progress_context(CreationOutcome::Failed),
+        );
+        assert!(
+            matches!(action, Some(Action::CreateSwapReturnToForm)),
+            "got {action:?}"
+        );
     }
 
     fn form_context(focused_field: CreateSwapField, path_value: &str) -> KeyContext {
@@ -740,7 +773,6 @@ mod tests {
                 focused_field: Some(focused_field),
                 path_value: path_value.to_string(),
                 completions_showing: false,
-                has_error_step: false,
             }),
         )
     }

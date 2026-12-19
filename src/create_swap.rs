@@ -97,6 +97,29 @@ pub struct CreateSwapStep {
     pub status: StepStatus,
 }
 
+/// Where a creation stands, read from its steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CreationOutcome {
+    Running,
+    Failed,
+    Succeeded,
+}
+
+impl CreationOutcome {
+    pub fn of(steps: &[CreateSwapStep]) -> Self {
+        if steps
+            .iter()
+            .any(|step| matches!(step.status, StepStatus::Error(_)))
+        {
+            Self::Failed
+        } else if steps.iter().all(|step| step.status == StepStatus::Done) {
+            Self::Succeeded
+        } else {
+            Self::Running
+        }
+    }
+}
+
 /// Full modal state stored in `AppState`.
 ///
 /// Not `Clone` — contains `tui_input::Input` state that should never be
@@ -183,6 +206,47 @@ mod tests {
             CreateSwapField::Submit.prev(),
             CreateSwapField::ActivateAfter
         );
+    }
+
+    fn steps_with(statuses: &[StepStatus]) -> Vec<CreateSwapStep> {
+        StepId::ALL
+            .into_iter()
+            .zip(statuses.iter().cloned())
+            .map(|(id, status)| CreateSwapStep { id, status })
+            .collect()
+    }
+
+    #[rstest::rstest]
+    #[case::just_submitted(
+        &[StepStatus::Pending, StepStatus::Pending, StepStatus::Pending, StepStatus::Pending,
+          StepStatus::Pending, StepStatus::Pending, StepStatus::Pending],
+        CreationOutcome::Running
+    )]
+    #[case::midway(
+        &[StepStatus::Done, StepStatus::Done, StepStatus::Running, StepStatus::Pending,
+          StepStatus::Pending, StepStatus::Pending, StepStatus::Pending],
+        CreationOutcome::Running
+    )]
+    #[case::waiting_for_swapon(
+        &[StepStatus::Done, StepStatus::Done, StepStatus::Done, StepStatus::Done,
+          StepStatus::Done, StepStatus::Done, StepStatus::Pending],
+        CreationOutcome::Running
+    )]
+    #[case::failed(
+        &[StepStatus::Done, StepStatus::Error("no space".to_string()), StepStatus::Pending,
+          StepStatus::Pending, StepStatus::Pending, StepStatus::Pending, StepStatus::Pending],
+        CreationOutcome::Failed
+    )]
+    #[case::every_step_done(
+        &[StepStatus::Done, StepStatus::Done, StepStatus::Done, StepStatus::Done,
+          StepStatus::Done, StepStatus::Done, StepStatus::Done],
+        CreationOutcome::Succeeded
+    )]
+    fn creation_outcome_follows_the_steps(
+        #[case] statuses: &[StepStatus],
+        #[case] expected: CreationOutcome,
+    ) {
+        assert_eq!(CreationOutcome::of(&steps_with(statuses)), expected);
     }
 
     #[test]

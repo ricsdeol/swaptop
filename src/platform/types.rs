@@ -92,8 +92,8 @@ pub enum StepStatus {
 /// The steps of a swap-file creation, in the order the backend runs them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepId {
-    DiskSpace,
     TargetFile,
+    DiskSpace,
     Filesystem,
     Allocate,
     Permissions,
@@ -103,8 +103,8 @@ pub enum StepId {
 
 impl StepId {
     pub const ALL: [StepId; 7] = [
-        Self::DiskSpace,
         Self::TargetFile,
+        Self::DiskSpace,
         Self::Filesystem,
         Self::Allocate,
         Self::Permissions,
@@ -241,8 +241,8 @@ mod tests {
         assert_eq!(
             labels,
             vec![
-                "Check disk space",
                 "Check target file",
+                "Check disk space",
                 "Detect filesystem",
                 "Create & allocate file",
                 "Set permissions (0600)",

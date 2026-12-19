@@ -45,7 +45,8 @@ sudo ./target/release/swaptop   # unlocks device control and swap file creation
 | `Ctrl+C` | Quit, from anywhere except while a swap file is being created |
 
 While a modal is open (filter, confirmation, wizard, process detail) it owns the
-keyboard: `q`, `Tab` and the digits do nothing until it closes.
+keyboard: `Tab` and the digits do nothing until it closes, and `q` does nothing
+either, except in the process detail, where it closes the detail.
 
 Tab-specific keys are in [Processes](docs/processes-screen.md) and
 [Devices](docs/devices.md).

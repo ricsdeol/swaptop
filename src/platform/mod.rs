@@ -18,6 +18,8 @@ pub use types::*;
 
 use std::path::Path;
 
+use tokio_util::sync::CancellationToken;
+
 /// Swap control and signalling other users' processes need root; the UI warns up front.
 pub fn running_as_root() -> bool {
     #[cfg(unix)]
@@ -26,7 +28,9 @@ pub fn running_as_root() -> bool {
     return false;
 }
 
-pub type CreateSwapJob = Box<dyn FnOnce(&mut dyn FnMut(CreateSwapProgress)) + Send>;
+/// Checks `cancel` between steps and stops, removing what it created, once it is set.
+pub type CreateSwapJob =
+    Box<dyn FnOnce(&CancellationToken, &mut dyn FnMut(CreateSwapProgress)) + Send>;
 
 pub trait PlatformProvider: Send + Sync {
     fn system_swap(&mut self) -> Result<SwapInfo>;
@@ -42,15 +46,26 @@ pub trait PlatformProvider: Send + Sync {
         self.swap_on(device, priority)
     }
     fn kill_process(&self, pid: u32) -> Result<()>;
+    /// Refuses anything but a regular file, before a swapoff that would precede its deletion.
+    fn check_swap_file_deletable(&self, _path: &Path) -> Result<()> {
+        Err(PlatformError::Unsupported(
+            "deleting swap files is not supported on this platform",
+        ))
+    }
+    fn delete_swap_file(&self, _path: &Path) -> Result<()> {
+        Err(PlatformError::Unsupported(
+            "deleting swap files is not supported on this platform",
+        ))
+    }
     fn capabilities(&self) -> Capabilities;
     /// Drops any cached device discovery so the next `swap_devices` sees the current system.
     fn invalidate_device_cache(&self) {}
     /// Builds the self-contained work of one swap-file creation. The bridge runs it on its own
     /// thread, so the backend never learns about the channel that carries the progress.
     fn prepare_create_swap(&self, _request: CreateSwapRequest) -> CreateSwapJob {
-        Box::new(|report| {
+        Box::new(|_cancel, report| {
             report(CreateSwapProgress::StepUpdate {
-                step: StepId::DiskSpace,
+                step: StepId::TargetFile,
                 status: StepStatus::Error(
                     PlatformError::Unsupported(
                         "creating swap files is not supported on this platform",
