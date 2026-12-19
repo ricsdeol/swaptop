@@ -5,52 +5,57 @@
 ```mermaid
 graph TD
     subgraph Input["Input Layer"]
-        KB[Keyboard Events<br/>crossterm::event]
+        KB["Keyboard Events<br/>crossterm::event"]
     end
 
     subgraph Core["Core / Orchestration"]
-        MAIN[main.rs<br/>tokio::select! loop]
-        INPUT[input.rs<br/>resolve_key → Option&lt;Action&gt;]
-        ACTION[actions.rs<br/>Action enum]
+        MAIN["main.rs<br/>tokio::select! loop"]
+        INPUT["input.rs<br/>resolve_key → Option&lt;Action&gt;"]
+        ACTION["actions.rs<br/>Action enum"]
     end
 
     subgraph App["App Layer — Reducer"]
-        APPMOD[app/mod.rs<br/>AppState struct]
-        APPSNAP[app/snapshot.rs<br/>apply_snapshot]
-        APPDEV[app/devices.rs<br/>device nav + confirmations]
-        APPPROC[app/processes.rs<br/>table nav, sort, filter]
-        APPCREATE[app/create_swap.rs<br/>wizard modal handlers]
+        APPMOD["app/mod.rs<br/>AppState struct"]
+        APPSNAP["app/snapshot.rs<br/>apply_snapshot"]
+        APPDEV["app/devices.rs<br/>device nav + confirmations"]
+        APPPROC["app/processes.rs<br/>table nav, sort, filter"]
+        APPCREATE["app/create_swap.rs<br/>wizard modal handlers"]
     end
 
     subgraph UI["UI Layer — Read-only"]
-        UIMOD[ui/mod.rs<br/>render dispatcher]
-        UIOVER[ui/overview.rs]
-        UIPROC[ui/processes.rs]
-        UIDEV[ui/devices.rs]
-        UICREATE[ui/create_swap.rs]
-        UISTATUS[ui/statusbar.rs]
-        UIPD[ui/process_detail.rs]
-        DESIGN[ui/design.rs<br/>tokens / constants]
+        UIMOD["ui/mod.rs<br/>render dispatcher"]
+        UIOVER["ui/overview.rs"]
+        UIPROC["ui/processes.rs"]
+        UIDEV["ui/devices.rs"]
+        UICREATE["ui/create_swap.rs"]
+        UISTATUS["ui/statusbar.rs"]
+        UIPD["ui/process_detail.rs"]
+        DESIGN["ui/design.rs<br/>tokens / constants"]
     end
 
     subgraph Bridge["Platform Bridge"]
-        BRIDGE[platform_bridge.rs<br/>std::thread]
+        BRIDGE["platform_bridge.rs<br/>std::thread"]
+        CMDS["commands.rs<br/>PlatformCommand"]
     end
 
     subgraph Platform["Platform Layer"]
-        PFMOD[platform/mod.rs<br/>PlatformProvider trait]
-        PFTYPES[platform/types.rs<br/>SwapInfo · SwapDevice<br/>ProcessRow · MemSnapshot]
-        PFFACT[platform/factory.rs<br/>detect() → Box&lt;dyn PlatformProvider&gt;]
-        PFDISC[platform/swap_discovery.rs]
+        PFMOD["platform/mod.rs<br/>PlatformProvider trait"]
+        PFTYPES["platform/types.rs<br/>SwapInfo · SwapDevice<br/>ProcessRow · MemSnapshot"]
+        PFFACT["platform/factory.rs<br/>detect() → Box&lt;dyn PlatformProvider&gt;"]
+        PFDISC["platform/swap_discovery.rs<br/>is_swap_header · inactive files"]
+        PFERR["platform/error.rs<br/>PlatformError"]
+        PFCOMP["platform/path_completions.rs"]
     end
 
     subgraph OS["OS Backends"]
-        LINUX[platform/linux/mod.rs<br/>LinuxBackend]
-        LINPROC[platform/linux/proc_reader.rs<br/>smaps / /proc]
-        LINCOL[platform/linux/create_swap.rs<br/>step runner]
-        MACOS[platform/macos.rs<br/>MacosBackend]
-        BSD[platform/bsd.rs<br/>BsdBackend]
-        WIN[platform/windows.rs<br/>WindowsBackend]
+        LINUX["platform/linux/mod.rs<br/>LinuxBackend"]
+        LINPROC["platform/linux/proc_reader.rs<br/>/proc/pid/status · VmSwap"]
+        LINCOL["platform/linux/create_swap.rs<br/>step runner"]
+        LINSYS["platform/linux/swap_syscalls.rs<br/>swapon · swapoff"]
+        LINCACHE["platform/linux/inactive_cache.rs<br/>15s cache"]
+        MACOS["platform/macos.rs<br/>MacosBackend"]
+        BSD["platform/bsd.rs<br/>BsdBackend"]
+        WIN["platform/windows.rs<br/>WindowsBackend"]
     end
 
     KB --> MAIN
@@ -58,6 +63,8 @@ graph TD
     INPUT --> ACTION
     ACTION --> MAIN
     MAIN -->|"handle_action()"| APPMOD
+    APPMOD -->|"Option of PlatformCommand"| CMDS
+    CMDS --> MAIN
     APPMOD --> APPSNAP
     APPMOD --> APPDEV
     APPMOD --> APPPROC
@@ -65,6 +72,8 @@ graph TD
     MAIN -->|"PlatformCommand"| BRIDGE
     BRIDGE -->|"Action"| MAIN
     BRIDGE --> PFMOD
+    BRIDGE --> PFCOMP
+    PFMOD --> PFERR
     PFFACT --> PFMOD
     PFMOD --> LINUX
     PFMOD --> MACOS
@@ -73,6 +82,9 @@ graph TD
     LINUX --> LINPROC
     LINUX --> LINCOL
     LINUX --> PFDISC
+    LINUX --> LINSYS
+    LINUX --> LINCACHE
+    LINCOL --> LINSYS
     PFMOD --> PFTYPES
     UIMOD --> UIOVER
     UIMOD --> UIPROC
@@ -102,9 +114,12 @@ sequenceDiagram
     main->>input: resolve_key(event, &KeyContext)
     input-->>main: Option<Action>
     main->>app: handle_action(Action)
+    app-->>main: Option<PlatformCommand>
 
-    Note over main,bridge: I/O actions trigger PlatformCommand
-    main->>bridge: PlatformCommand::Collect
+    Note over main,bridge: o reducer decide o efeito, o main só repassa
+    main->>app: handle_action(Tick) a cada 1s
+    app-->>main: Some(Collect { include_processes })
+    main->>bridge: PlatformCommand::Collect { include_processes }
     bridge->>platform: system_ram / system_swap / swap_devices / process_list
     platform-->>bridge: data
     bridge->>main: Action::UpdateSnapshot(MemSnapshot)
@@ -123,25 +138,25 @@ sequenceDiagram
 ```mermaid
 flowchart LR
     subgraph UI
-        OVER[ui/overview.rs]
-        G[render_gauges<br/>RAM gauge · Swap gauge]
-        C[render_chart<br/>Memory History chart]
-        D[render_device_summary]
+        OVER["ui/overview.rs"]
+        G["render_gauges<br/>RAM gauge · Swap gauge"]
+        C["render_chart<br/>Memory History chart"]
+        D["render_device_summary"]
     end
 
     subgraph State
-        AS[AppState]
-        RAM[ram_history<br/>VecDeque&lt;Instant·u64&gt;]
-        SWAP[swap_history<br/>VecDeque&lt;Instant·u64&gt;]
-        CUR[current: MemSnapshot<br/>ram.percent · swap.percent]
-        DEVS[devices: Vec&lt;SwapDevice&gt;]
+        AS["AppState"]
+        RAM["ram_history<br/>VecDeque&lt;Instant·u64&gt;"]
+        SWAP["swap_history<br/>VecDeque&lt;Instant·u64&gt;"]
+        CUR["current: MemSnapshot<br/>ram.percent · swap.percent"]
+        DEVS["devices: Vec&lt;SwapDevice&gt;"]
     end
 
     subgraph Platform
-        PF[PlatformProvider]
-        LX[LinuxBackend<br/>system_ram / system_swap<br/>swap_devices]
-        SI[SwapInfo<br/>total · used · percent]
-        SD[SwapDevice<br/>path · total · used · kind]
+        PF["PlatformProvider"]
+        LX["LinuxBackend<br/>system_ram / system_swap<br/>swap_devices"]
+        SI["SwapInfo<br/>total · used · percent"]
+        SD["SwapDevice<br/>path · total · used · kind"]
     end
 
     OVER --> G
@@ -177,28 +192,28 @@ flowchart LR
 ```mermaid
 flowchart LR
     subgraph UI
-        PROC[ui/processes.rs]
-        TBL[render_table<br/>PID · Name · User · RSS · Swap · CPU]
-        FLT[render_filter_bar]
-        FOOT[render_footer<br/>sort hint · row count]
-        DET[ui/process_detail.rs<br/>overlay modal]
+        PROC["ui/processes.rs"]
+        TBL["render_table<br/>PID · Name · User · RSS · Swap · CPU"]
+        FLT["render_filter_bar"]
+        FOOT["render_footer<br/>sort hint · row count"]
+        DET["ui/process_detail.rs<br/>overlay modal"]
     end
 
     subgraph State
-        AS[AppState]
-        PROCS[processes: Vec&lt;ProcessRow&gt;]
-        FILT[filter_text · filter_mode]
-        SORT[sort_col · sort_dir]
-        SEL[selected_row]
-        DETAIL[selected_process_detail: Option&lt;u32&gt;]
-        PHIST[process_history: HashMap&lt;u32, ProcessHistory&gt;]
+        AS["AppState"]
+        PROCS["processes: Vec&lt;ProcessRow&gt;"]
+        FILT["filter_text · Overlay::Filter"]
+        SORT["sort_col · sort_dir"]
+        SEL["selected_row"]
+        DETAIL["Overlay::ProcessDetail { pid, confirm_kill }"]
+        PHIST["process_history: HashMap&lt;u32, ProcessHistory&gt;"]
     end
 
     subgraph Platform
-        PF[PlatformProvider]
-        LX[LinuxBackend]
-        PR[proc_reader.rs<br/>smaps · /proc/&lt;pid&gt;/status]
-        ROW[ProcessRow<br/>pid · name · user<br/>rss · swap · cpu_pct · threads]
+        PF["PlatformProvider"]
+        LX["LinuxBackend"]
+        PR["proc_reader.rs<br/>/proc/&lt;pid&gt;/status · VmSwap"]
+        ROW["ProcessRow<br/>pid · name · user<br/>rss · swap · cpu_pct · threads"]
     end
 
     PROC --> TBL
@@ -235,32 +250,32 @@ flowchart LR
 ```mermaid
 flowchart LR
     subgraph UI
-        DEV[ui/devices.rs]
-        HDR[render_header]
-        TBL[render_table<br/>Path · Type · Total · Used · Pri · Active]
-        FOOT[render_footer]
-        MOD[render_modal<br/>ConfirmOp dialog]
-        DELMOD[render_off_delete_modal]
-        CSMOD[ui/create_swap.rs<br/>overlay wizard]
+        DEV["ui/devices.rs"]
+        HDR["render_header"]
+        TBL["render_table<br/>Path · Type · Total · Used · Pri · Active"]
+        FOOT["render_footer"]
+        MOD["render_confirm<br/>ConfirmOp dialog"]
+        DELMOD["render_off_delete_confirm"]
+        CSMOD["ui/create_swap.rs<br/>overlay wizard"]
     end
 
     subgraph State
-        AS[AppState]
-        DEVS[devices: Vec&lt;SwapDevice&gt;]
-        SEL[selected_dev: usize]
-        CONF[confirm_action: Option&lt;DeviceOpKind&gt;]
-        CONFOD[confirm_off_delete]
-        DEVOP[device_op: Option&lt;DeviceOp&gt;]
-        CSMODAL[create_swap_modal: Option&lt;CreateSwapModal&gt;]
-        ROOT[is_root: bool]
+        AS["AppState"]
+        DEVS["devices: Vec&lt;SwapDevice&gt;"]
+        SEL["selected_dev: usize"]
+        CONF["Overlay::ConfirmDeviceOp(PendingDeviceOp)"]
+        CONFOD["Overlay::ConfirmOffDelete"]
+        DEVOP["device_op: Option&lt;RunningDeviceOp&gt;"]
+        CSMODAL["Overlay::CreateSwap(Box&lt;CreateSwapModal&gt;)"]
+        ROOT["is_root: bool"]
     end
 
     subgraph Platform
-        PF[PlatformProvider]
-        LX[LinuxBackend]
-        DISC[swap_discovery.rs<br/>pattern-matched inactive files]
-        SOD[SwapDevice<br/>path · total · used<br/>priority · kind · active]
-        OPS[swap_on / swap_off<br/>swap_reset]
+        PF["PlatformProvider"]
+        LX["LinuxBackend"]
+        DISC["swap_discovery.rs<br/>pattern-matched inactive files"]
+        SOD["SwapDevice<br/>path · total · used<br/>priority · kind · active"]
+        OPS["swap_on / swap_off<br/>swap_reset"]
     end
 
     DEV --> HDR
@@ -300,32 +315,32 @@ flowchart LR
 ```mermaid
 flowchart LR
     subgraph UI
-        CS[ui/create_swap.rs]
-        FORM[render_form<br/>Path · Size · Unit · Priority<br/>ActivateAfter · Submit]
-        PROG[render_progress<br/>step list + status icons]
-        CONFIRM[render_confirm_activate_only]
+        CS["ui/create_swap.rs"]
+        FORM["render_form<br/>Path · Size · Unit · Priority<br/>ActivateAfter · Submit"]
+        PROG["render_progress<br/>step list + status icons"]
+        CONFIRM["render_confirm_activate_only"]
     end
 
     subgraph State
-        AS[AppState]
-        MODAL[create_swap_modal: Option&lt;CreateSwapModal&gt;]
-        MODE[CreateSwapMode<br/>Form · Progress · ConfirmActivateOnly]
-        STEPS[Vec&lt;CreateSwapStep&gt;<br/>name · status: StepStatus]
+        AS["AppState"]
+        MODAL["Overlay::CreateSwap(Box&lt;CreateSwapModal&gt;)"]
+        MODE["CreateSwapMode<br/>Form · Progress · ConfirmActivateOnly"]
+        STEPS["Vec&lt;CreateSwapStep&gt;<br/>name · status: StepStatus"]
     end
 
     subgraph WizardTypes["create_swap.rs (types)"]
-        CWM[CreateSwapModal<br/>path · size · unit · priority<br/>activate_after]
-        CSF[CreateSwapField<br/>focusable fields enum]
-        SU[SizeUnit — GiB · MiB]
-        CSS[CreateSwapStep<br/>label · StepStatus]
+        CWM["CreateSwapModal<br/>path · size · unit · priority<br/>activate_after"]
+        CSF["CreateSwapField<br/>focusable fields enum"]
+        SU["SizeUnit — GiB · MiB"]
+        CSS["CreateSwapStep<br/>StepId · StepStatus"]
     end
 
     subgraph Platform
-        PF[PlatformProvider]
-        LX[LinuxBackend]
-        CSR[linux/create_swap.rs<br/>step runner thread]
-        PROG2[CreateSwapProgress<br/>step index · StepStatus]
-        SS[StepStatus<br/>Pending · Running<br/>Ok · Err]
+        PF["PlatformProvider"]
+        LX["LinuxBackend"]
+        CSR["linux/create_swap.rs<br/>step runner thread"]
+        PROG2["CreateSwapProgress<br/>StepId · StepStatus"]
+        SS["StepStatus<br/>Pending · Running<br/>Done · Error"]
     end
 
     CS --> FORM
@@ -339,13 +354,13 @@ flowchart LR
     STEPS --> CSS
     CSS --> SS
     LX --> CSR
-    CSR -->|"Receiver&lt;CreateSwapProgress&gt;"| BRIDGE
+    CSR -->|"CreateSwapJob callback"| BRIDGE
     BRIDGE -->|"Action::CreateSwapProgress"| AS
     AS --> MODAL
     LX -.->|"implements"| PF
 
     subgraph Bridge
-        BRIDGE[platform_bridge.rs<br/>spawn thread per CreateSwap cmd]
+        BRIDGE["platform_bridge.rs<br/>one thread per CreateSwapJob"]
     end
 ```
 
@@ -356,7 +371,7 @@ flowchart LR
 | chars | `CreateSwapInputEvent` | `app/create_swap.rs` |
 | `u` | `CreateSwapToggleUnit` | `app/create_swap.rs` |
 | `Space` | `CreateSwapToggleActivate` | `app/create_swap.rs` |
-| `Enter` on Submit | `PlatformCommand::CreateSwap` | bridge → `linux/create_swap.rs` |
+| `Enter` on Submit | `CreateSwapSubmit` → reducer valida e devolve `PlatformCommand::CreateSwap(CreateSwapRequest)` | `app/create_swap.rs` → bridge → `linux/create_swap.rs` |
 | `Esc` | `CloseCreateSwap` | `app/create_swap.rs` |
 | `b` (on progress) | `CreateSwapReturnToForm` | `app/create_swap.rs` |
 
@@ -366,22 +381,22 @@ flowchart LR
 
 ```mermaid
 graph TD
-    FACT[platform/factory.rs<br/>detect]
-    TRAIT[PlatformProvider trait<br/>system_ram · system_swap<br/>swap_devices · process_list<br/>swap_on · swap_off · swap_reset<br/>create_swap_file · kill_process<br/>capabilities]
+    FACT["platform/factory.rs<br/>detect"]
+    TRAIT["PlatformProvider trait<br/>system_ram · system_swap<br/>swap_devices · process_list<br/>swap_on · swap_off · swap_reset<br/>prepare_create_swap · kill_process<br/>capabilities"]
 
-    LINUX[LinuxBackend<br/>sysinfo · /proc · nix · smaps]
-    LINMOD[proc_reader.rs<br/>smaps · per-process swap]
-    LINCOL[create_swap.rs<br/>fallocate · mkswap · swapon]
-    LINDISC[swap_discovery.rs<br/>pattern-matched inactive swap files]
+    LINUX["LinuxBackend<br/>sysinfo · /proc · nix"]
+    LINMOD["proc_reader.rs<br/>per-process VmSwap"]
+    LINCOL["create_swap.rs<br/>create 0600 · allocate · mkswap · swapon"]
+    LINDISC["swap_discovery.rs<br/>pattern-matched inactive swap files"]
 
-    MACOS[MacosBackend<br/>vm_stat · sysctl]
-    BSD[BsdBackend<br/>kvm · swapctl]
-    WIN[WindowsBackend<br/>GlobalMemoryStatusEx]
+    MACOS["MacosBackend<br/>vm_stat · sysctl"]
+    BSD["BsdBackend<br/>kvm · swapctl"]
+    WIN["WindowsBackend<br/>GlobalMemoryStatusEx"]
 
-    FACT -->|"#[cfg(linux)]"| LINUX
-    FACT -->|"#[cfg(macos)]"| MACOS
-    FACT -->|"#[cfg(freebsd/openbsd)]"| BSD
-    FACT -->|"#[cfg(windows)]"| WIN
+    FACT -->|"cfg linux"| LINUX
+    FACT -->|"cfg macos"| MACOS
+    FACT -->|"cfg freebsd / openbsd"| BSD
+    FACT -->|"cfg windows"| WIN
 
     LINUX -.->|"implements"| TRAIT
     MACOS -.->|"implements"| TRAIT

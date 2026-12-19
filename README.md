@@ -35,7 +35,7 @@ and the keybinding status bar at the bottom.*
 | ✅ | `swapon` / `swapoff` device management (requires root) |
 | ✅ | Confirmation modal for destructive device operations |
 | ✅ | Process detail view with 15-minute RAM/swap history charts and kill action (`SIGTERM`) |
-| ✅ | Create swap file wizard (`fallocate → chmod → mkswap → swapon`) |
+| ✅ | Create swap file wizard (exclusive 0600 create → allocate → mkswap → swapon) |
 
 ---
 
@@ -219,7 +219,7 @@ src/
 ├── create_swap.rs      # Wizard state types (CreateSwapModal, CreateSwapField, SizeUnit)
 ├── tui.rs              # Terminal init / restore helpers
 ├── platform/
-│   ├── mod.rs          # PlatformProvider trait (system_ram, swap_on, create_swap_file, ...)
+│   ├── mod.rs          # PlatformProvider trait (system_ram, swap_on, prepare_create_swap, ...)
 │   ├── types.rs        # SwapInfo, SwapDevice, ProcessRow, MemSnapshot, StepStatus
 │   ├── factory.rs      # detect() → Box<dyn PlatformProvider> (cfg-gated per OS)
 │   ├── linux/          # LinuxBackend: sysinfo + /proc + nix + create_swap step runner
@@ -258,8 +258,8 @@ sequenceDiagram
     B->>M: Action::UpdateSnapshot(MemSnapshot)
     B->>M: Action::CollectFinished
 
-    M->>B: PlatformCommand::DeviceOp { path, kind }
-    B->>P: swap_on(&path) / swap_off(&path)
+    M->>B: PlatformCommand::DeviceOp { path, kind, priority }
+    B->>P: swap_on(&path, priority) / swap_off(&path)
     P-->>B: Result‹()›
     B->>M: Action::DeviceOpUpdate(DeviceOp)
 
@@ -269,23 +269,23 @@ sequenceDiagram
     B->>M: Action::KillProcessResult { pid, success, msg }
 
     M->>B: PlatformCommand::CreateSwap { path, size, … }
-    B->>P: create_swap_file(path, size, …)
-    P-->>B: Receiver‹CreateSwapProgress›
-    Note over B: spawns sub-thread to relay progress
+    B->>P: prepare_create_swap(path, size, …)
+    P-->>B: CreateSwapJob
+    Note over B: runs the job on one dedicated thread
     B->>M: Action::CreateSwapProgress (per step)
 ```
 
 ### Input handling
 
 Key events are resolved by `input::resolve_key()`, a pure function that receives
-a `KeyContext` snapshot (extracted via a single lock in `main.rs`). Resolution is
-layered:
+a `KeyContext` snapshot built from `AppState` in `main.rs`. Resolution:
 
 1. **`Ctrl+C`** — quits from any mode, except while a swap file is being created
-2. **Filter mode** — captures all printable characters and `Backspace` / `Esc` / `Enter`
-3. **Modals** — the create swap wizard and the process detail view own the keyboard
-4. **Global keys** — `q`, `Tab`, `Shift+Tab`, `1`–`3`
-5. **Tab-specific keys** — only fire when the matching tab is active
+2. **Overlay** — when one is open (filter mode, a device confirmation, the create swap
+   wizard or the process detail view), it owns the keyboard: `q`, `Tab` and the digits
+   do nothing until it closes
+3. **Global keys** — `q`, `Tab`, `Shift+Tab`, `1`–`3`
+4. **Tab-specific keys** — only fire when the matching tab is active
 
 ### Platform abstraction
 
@@ -301,8 +301,8 @@ layered:
 | Process termination | `nix::sys::signal::kill` (`SIGTERM`) |
 
 > `/proc/PID/smaps` parsing is expensive and is only triggered when the
-> Processes tab is active, via a `processes_active` atomic flag checked by
-> the bridge's collect handler.
+> Processes tab is active: the reducer sets `include_processes` on the
+> `Collect` command it returns for each tick.
 
 ### State (`AppState`)
 
@@ -313,20 +313,17 @@ layered:
 | `ram_history` / `swap_history` | Ring-buffer of `(Instant, bytes)`, capped at `max_history` (3 600 points) |
 | `processes` | Sorted `Vec<ProcessRow>`; `visible_processes()` applies the filter |
 | `sort_col` / `sort_dir` | Current sort state (default: Swap ▾) |
-| `filter_text` / `filter_mode` | Live process name filter |
+| `filter_text` | Live process name filter, kept after the filter mode closes |
+| `overlay` | The one modal or exclusive mode that owns the keyboard: `None`, `Filter`, `ConfirmDeviceOp`, `ConfirmOffDelete`, `CreateSwap`, `ProcessDetail { pid, confirm_kill }` |
 | `selected_row` | Highlighted row index in the process table |
 | `devices` | Active `Vec<SwapDevice>` |
 | `selected_dev` | Highlighted device index |
-| `device_op` | In-flight or completed device operation |
-| `confirm_action` | Pending `DeviceOpKind` awaiting user confirmation |
+| `device_op` | In-flight or completed device operation, with the `Instant` it started |
 | `capabilities` | Platform feature flags |
 | `error_msg` | Displayed in the status bar; auto-cleared after 5 s |
 | `collect_in_progress` | `true` while bridge is collecting system data |
 | `last_collect_completed` | Timestamp of last snapshot — stale detection (>3 s) |
-| `device_op_started` | Timestamp when current device operation began |
 | `process_history` | Per-PID RSS / swap ring-buffers, capped at 900 points (15 min); exited PIDs are evicted |
-| `selected_process_detail` | PID shown in the detail view, if open |
-| `process_detail_confirm_kill` | `true` while the termination prompt is shown |
 
 ---
 
@@ -364,7 +361,7 @@ cargo test
 | Async runtime | `tokio` 1 | `tokio::select!` multiplexing tick / frame / input |
 | System info | `sysinfo` 0.40 | RAM and swap totals |
 | Linux syscalls | `nix` 0.32 | `swapon()`, `swapoff()`, `kill()` |
-| Error handling | `color-eyre` 0.6 | Ergonomic error reporting |
+| Error handling | `thiserror` 2 + `color-eyre` 0.6 | Typed `PlatformError` in `platform/`; `color-eyre` only in `main` |
 | Byte formatting | `human_bytes` 0.4 | "2.3 GB", "512 MB" |
 | Text input | `tui-input` 0.15 | Path field in the create swap wizard |
 
