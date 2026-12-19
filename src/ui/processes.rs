@@ -9,7 +9,6 @@ use ratatui::{
 
 use crate::actions::{SortColumn, SortDir};
 use crate::app::AppState;
-use crate::platform::ProcessRow;
 
 pub fn render(f: &mut Frame, area: Rect, state: &AppState) {
     let layout = build_layout(area, state.filter_mode);
@@ -74,7 +73,9 @@ fn render_footer(f: &mut Frame, area: Rect, state: &AppState) {
             key_span("s"),
             desc_span(" sort  "),
             key_span("/"),
-            desc_span(" filter"),
+            desc_span(" filter  "),
+            key_span("Enter"),
+            desc_span(" details"),
         ])
     };
 
@@ -106,22 +107,7 @@ fn render_platform_banner(f: &mut Frame, area: Rect) {
 fn render_table(f: &mut Frame, area: Rect, state: &AppState) {
     let has_per_process = state.capabilities.has_per_process;
 
-    // Build filtered list
-    let lower = state.filter_text.to_lowercase();
-    let visible: Vec<&ProcessRow> = if lower.is_empty() {
-        state.processes.iter().collect()
-    } else {
-        state
-            .processes
-            .iter()
-            .filter(|p| {
-                p.name.to_lowercase().contains(&lower)
-                    || p.exe_path
-                        .as_ref()
-                        .is_some_and(|e| e.to_lowercase().contains(&lower))
-            })
-            .collect()
-    };
+    let visible = state.visible_processes();
 
     if visible.is_empty() {
         let p = Paragraph::new("  No processes found").style(Style::default().fg(Color::DarkGray));

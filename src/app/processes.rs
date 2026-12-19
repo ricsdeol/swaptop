@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use crate::actions::{SortColumn, SortDir};
 use crate::app::AppState;
 
@@ -57,6 +59,50 @@ impl AppState {
 
     pub(crate) fn handle_exit_filter_mode(&mut self) {
         self.filter_mode = false;
+    }
+
+    pub(crate) fn handle_open_selected_process_detail(&mut self) {
+        let Some(pid) = self
+            .visible_processes()
+            .get(self.selected_row)
+            .map(|p| p.pid)
+        else {
+            return;
+        };
+        self.selected_process_detail = Some(pid);
+        self.process_detail_confirm_kill = false;
+    }
+
+    pub(crate) fn handle_close_process_detail(&mut self) {
+        self.selected_process_detail = None;
+        self.process_detail_confirm_kill = false;
+    }
+
+    pub(crate) fn handle_confirm_kill_process(&mut self) {
+        self.process_detail_confirm_kill = true;
+    }
+
+    pub(crate) fn handle_cancel_kill_process(&mut self) {
+        self.process_detail_confirm_kill = false;
+    }
+
+    pub(crate) fn handle_kill_process_result(
+        &mut self,
+        pid: u32,
+        success: bool,
+        msg: Option<String>,
+    ) {
+        if !success {
+            let text = msg.unwrap_or_else(|| format!("Failed to kill PID {pid}"));
+            self.error_msg = Some((text, Instant::now()));
+        }
+        if self.selected_process_detail != Some(pid) {
+            return;
+        }
+        self.process_detail_confirm_kill = false;
+        if success {
+            self.selected_process_detail = None;
+        }
     }
 }
 
@@ -204,5 +250,119 @@ mod tests {
         state.handle_action(Action::UpdateSnapshot(snap));
         state.filter_text = "/opt/firefox".to_string();
         assert_eq!(state.filtered_len(), 1);
+    }
+
+    #[test]
+    fn open_selected_process_detail_uses_selected_row() {
+        let mut state = AppState::new(make_caps());
+        let mut snap = make_snapshot();
+        snap.processes = vec![make_process(10, "a", 0), make_process(42, "b", 100)];
+        state.handle_action(Action::UpdateSnapshot(snap));
+        state.process_detail_confirm_kill = true;
+        state.selected_row = 1;
+        state.handle_action(Action::OpenSelectedProcessDetail);
+        assert_eq!(state.selected_process_detail, Some(10));
+        assert!(!state.process_detail_confirm_kill);
+    }
+
+    #[test]
+    fn open_selected_process_detail_respects_filter() {
+        let mut state = AppState::new(make_caps());
+        let mut snap = make_snapshot();
+        snap.processes = vec![make_process(10, "bash", 0), make_process(42, "firefox", 0)];
+        state.handle_action(Action::UpdateSnapshot(snap));
+        state.filter_text = "fire".into();
+        state.selected_row = 0;
+        state.handle_action(Action::OpenSelectedProcessDetail);
+        assert_eq!(state.selected_process_detail, Some(42));
+    }
+
+    #[test]
+    fn open_selected_process_detail_with_no_processes_does_nothing() {
+        let mut state = AppState::new(make_caps());
+        state.handle_action(Action::OpenSelectedProcessDetail);
+        assert!(state.selected_process_detail.is_none());
+    }
+
+    #[test]
+    fn close_process_detail_clears_pid_and_confirm_kill() {
+        let mut state = AppState::new(make_caps());
+        state.selected_process_detail = Some(42);
+        state.process_detail_confirm_kill = true;
+        state.handle_action(Action::CloseProcessDetail);
+        assert!(state.selected_process_detail.is_none());
+        assert!(!state.process_detail_confirm_kill);
+    }
+
+    #[test]
+    fn close_process_detail_when_not_confirming_clears_only_pid() {
+        let mut state = AppState::new(make_caps());
+        state.selected_process_detail = Some(42);
+        state.process_detail_confirm_kill = false;
+        state.handle_action(Action::CloseProcessDetail);
+        assert!(state.selected_process_detail.is_none());
+        assert!(!state.process_detail_confirm_kill);
+    }
+
+    #[test]
+    fn confirm_kill_process_sets_flag() {
+        let mut state = AppState::new(make_caps());
+        state.selected_process_detail = Some(42);
+        state.handle_action(Action::ConfirmKillProcess);
+        assert!(state.process_detail_confirm_kill);
+    }
+
+    #[test]
+    fn cancel_kill_process_keeps_modal_open() {
+        let mut state = AppState::new(make_caps());
+        state.selected_process_detail = Some(42);
+        state.process_detail_confirm_kill = true;
+        state.handle_action(Action::CancelKillProcess);
+        assert_eq!(state.selected_process_detail, Some(42));
+        assert!(!state.process_detail_confirm_kill);
+    }
+
+    #[test]
+    fn kill_process_result_for_other_pid_keeps_current_modal() {
+        let mut state = AppState::new(make_caps());
+        state.selected_process_detail = Some(7);
+        state.process_detail_confirm_kill = true;
+        state.handle_action(Action::KillProcessResult {
+            pid: 42,
+            success: true,
+            msg: None,
+        });
+        assert_eq!(state.selected_process_detail, Some(7));
+        assert!(state.process_detail_confirm_kill);
+    }
+
+    #[test]
+    fn kill_process_result_success_closes_modal() {
+        let mut state = AppState::new(make_caps());
+        state.selected_process_detail = Some(42);
+        state.process_detail_confirm_kill = true;
+        state.handle_action(Action::KillProcessResult {
+            pid: 42,
+            success: true,
+            msg: None,
+        });
+        assert!(state.selected_process_detail.is_none());
+        assert!(!state.process_detail_confirm_kill);
+        assert!(state.error_msg.is_none());
+    }
+
+    #[test]
+    fn kill_process_result_failure_keeps_modal_and_sets_error() {
+        let mut state = AppState::new(make_caps());
+        state.selected_process_detail = Some(42);
+        state.process_detail_confirm_kill = true;
+        state.handle_action(Action::KillProcessResult {
+            pid: 42,
+            success: false,
+            msg: Some("Permission denied".into()),
+        });
+        assert_eq!(state.selected_process_detail, Some(42));
+        assert!(!state.process_detail_confirm_kill);
+        assert!(state.error_msg.is_some());
     }
 }

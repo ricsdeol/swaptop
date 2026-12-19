@@ -59,7 +59,10 @@ pub enum Action {
     DeviceDown,
     RequestConfirm(DeviceOpKind),
     CancelConfirm,
-    ExecuteDeviceOp { path: PathBuf, kind: DeviceOpKind },
+    ExecuteDeviceOp {
+        path: PathBuf,
+        kind: DeviceOpKind,
+    },
     DeviceOpUpdate(DeviceOp),
     NavigateUp,
     NavigateDown,
@@ -75,7 +78,9 @@ pub enum Action {
     CreateSwapInputEvent(crossterm::event::Event),
     CreateSwapToggleUnit,
     CreateSwapToggleActivate,
-    CreateSwapSubmit { activate_only: bool },
+    CreateSwapSubmit {
+        activate_only: bool,
+    },
     CreateSwapProgress(CreateSwapProgress),
     CreateSwapSetCompletions(Vec<String>),
     CreateSwapCompletionMove(i16),
@@ -84,6 +89,18 @@ pub enum Action {
     RequestConfirmOffDelete,
     ToggleConfirmDeleteFile,
     CancelConfirmOffDelete,
+    OpenSelectedProcessDetail,
+    CloseProcessDetail,
+    ConfirmKillProcess,
+    CancelKillProcess,
+    KillProcess {
+        pid: u32,
+    },
+    KillProcessResult {
+        pid: u32,
+        success: bool,
+        msg: Option<String>,
+    },
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────

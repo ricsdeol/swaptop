@@ -24,13 +24,11 @@ pub struct LinuxBackend {
 }
 
 impl LinuxBackend {
-    pub fn new() -> Self {
-        let mut sys = System::new_all();
-        sys.refresh_all();
-        Self {
-            sys,
+    pub fn new() -> Result<Self> {
+        Ok(Self {
+            sys: System::new()?,
             proc_reader: ProcReader::new(),
-        }
+        })
     }
 }
 
@@ -118,6 +116,13 @@ impl PlatformProvider for LinuxBackend {
         // appropriate here. The PlatformProvider trait is synchronous by design.
         std::thread::sleep(std::time::Duration::from_millis(100));
         self.swap_on(device)
+    }
+
+    fn kill_process(&self, pid: u32) -> color_eyre::Result<()> {
+        use nix::sys::signal::{Signal, kill};
+        use nix::unistd::Pid;
+        kill(Pid::from_raw(pid as i32), Signal::SIGTERM)
+            .map_err(|e| color_eyre::eyre::eyre!("kill failed: {e}"))
     }
 
     fn capabilities(&self) -> Capabilities {

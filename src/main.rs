@@ -29,7 +29,7 @@ use platform_bridge::{PlatformBridge, PlatformCommand};
 async fn main() -> Result<()> {
     color_eyre::install()?;
 
-    let mut backend = platform::factory::detect();
+    let mut backend = platform::factory::detect()?;
     let caps = backend.capabilities();
     let state = Arc::new(Mutex::new(AppState::new(caps)));
     let processes_active = Arc::new(AtomicBool::new(false));
@@ -122,6 +122,14 @@ async fn run(
                     };
 
                     let action = input::resolve_key(key, &ctx);
+
+                    let action = match action {
+                        Some(Action::KillProcess { pid }) => {
+                            bridge.send(PlatformCommand::KillProcess { pid });
+                            None
+                        }
+                        other => other,
+                    };
 
                     // Extract info before consuming action
                     let device_op_cmd = if let Some(Action::ExecuteDeviceOp { ref path, ref kind }) = action {

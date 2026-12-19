@@ -34,7 +34,7 @@ and the keybinding status bar at the bottom.*
 | ✅ | Live process filter with inline text input |
 | ✅ | `swapon` / `swapoff` device management (requires root) |
 | ✅ | Confirmation modal for destructive device operations |
-| 🔜 | Process detail view with history chart and kill action |
+| ✅ | Process detail view with 15-minute RAM/swap history charts and kill action (`SIGTERM`) |
 | ✅ | Create swap file wizard (`fallocate → chmod → mkswap → swapon`) |
 
 ---
@@ -42,11 +42,10 @@ and the keybinding status bar at the bottom.*
 ## Requirements
 
 - **Linux** (primary target — all features available)
-- Rust toolchain ≥ 1.85 (edition 2024)
+- Rust toolchain ≥ 1.95 (edition 2024)
 - Root privileges for swap control operations (`swapon`, `swapoff`, create swap)
 
-> macOS is partially supported (global swap totals + swap file list via glob).
-> `swapon`/`swapoff`/per-process swap are unavailable on macOS due to OS restrictions.
+> macOS, BSD and Windows support is planned. Only Linux is supported today.
 
 ---
 
@@ -104,9 +103,26 @@ sudo ./swaptop
 | `/` | Enter filter mode — type to filter by process name |
 | `Enter` / `Esc` | Exit filter mode |
 | `Backspace` | Delete last character in filter |
+| `Enter` | Open the detail view for the selected process |
 
 > Sorting toggles direction (descending ▾ / ascending ▲) when the same column
 > is selected twice in a row.
+
+#### Process detail view
+
+Shows PID, name, user, thread count, state and executable path, plus RAM and
+swap history charts for the last 15 minutes and the live RSS / swap footer.
+
+| Key | Action |
+|-----|--------|
+| `k` | Ask to terminate the process |
+| `y` | Confirm — sends `SIGTERM` (the view closes on success) |
+| `n` / `Esc` | Cancel the termination prompt |
+| `Esc` / `q` | Close the detail view |
+
+> History is recorded once per second while the Processes tab is active and is
+> dropped as soon as a process exits. Sending `SIGTERM` to another user's process
+> requires root.
 
 #### Devices tab
 
@@ -182,7 +198,7 @@ flowchart TB
     ACTION_RX -->|"Action"| REDUCER["AppState::handle_action()"]
     EVENTS -->|"Action"| REDUCER
     TICK -->|"PlatformCommand"| BRIDGE["PlatformBridge thread"]
-    EVENTS -.->|"DeviceOp / CreateSwap"| BRIDGE
+    EVENTS -.->|"DeviceOp / CreateSwap / KillProcess"| BRIDGE
     BRIDGE -->|"Action"| ACTION_RX
 ```
 
@@ -195,7 +211,7 @@ src/
 │   ├── mod.rs          # AppState + handle_action() dispatcher
 │   ├── snapshot.rs     # UpdateSnapshot orchestrator
 │   ├── devices.rs      # Device ops + confirmation modals
-│   ├── processes.rs    # Sortable/filterable process table state
+│   ├── processes.rs    # Process table state + detail modal / kill handlers
 │   └── create_swap.rs  # Wizard form state handlers
 ├── actions.rs          # Action enum + DeviceOpKind, OpStatus, SortColumn
 ├── platform_bridge.rs  # Dedicated thread: owns PlatformProvider, processes commands
@@ -207,13 +223,15 @@ src/
 │   ├── types.rs        # SwapInfo, SwapDevice, ProcessRow, MemSnapshot, StepStatus
 │   ├── factory.rs      # detect() → Box<dyn PlatformProvider> (cfg-gated per OS)
 │   ├── linux/          # LinuxBackend: sysinfo + /proc + nix + create_swap step runner
-│   ├── macos.rs        # Stub — global totals + glob swapfile discovery
+│   ├── swap_discovery.rs # Finds inactive swap files by filename pattern + swap header
+│   ├── macos.rs        # Stub — global totals + swapfile discovery
 │   ├── bsd.rs          # Stub — future
 │   └── windows.rs      # Stub — future
 └── ui/
     ├── mod.rs           # Top-level render(), tab bar, tab dispatch
     ├── overview.rs      # RAM/Swap gauges + history chart + device summary
     ├── processes.rs     # Sortable/filterable process table
+    ├── process_detail.rs # Process detail modal: metadata, history charts, kill prompt
     ├── devices.rs       # Swap device table + confirm modals + elapsed time
     ├── create_swap.rs   # Wizard form UI (modal, inputs, progress display)
     ├── statusbar.rs     # Key hints, error banners, collect spinner, stale indicator
@@ -245,6 +263,11 @@ sequenceDiagram
     P-->>B: Result‹()›
     B->>M: Action::DeviceOpUpdate(DeviceOp)
 
+    M->>B: PlatformCommand::KillProcess { pid }
+    B->>P: kill_process(pid)
+    P-->>B: Result‹()›
+    B->>M: Action::KillProcessResult { pid, success, msg }
+
     M->>B: PlatformCommand::CreateSwap { path, size, … }
     B->>P: create_swap_file(path, size, …)
     P-->>B: Receiver‹CreateSwapProgress›
@@ -258,9 +281,11 @@ Key events are resolved by `input::resolve_key()`, a pure function that receives
 a `KeyContext` snapshot (extracted via a single lock in `main.rs`). Resolution is
 layered:
 
-1. **Filter mode** — captures all printable characters and `Backspace` / `Esc` / `Enter`
-2. **Global keys** — `q`, `Ctrl+C`, `Tab`, `Shift+Tab`, `1`–`3`
-3. **Tab-specific keys** — only fire when the matching tab is active
+1. **`Ctrl+C`** — quits from any mode, except while a swap file is being created
+2. **Filter mode** — captures all printable characters and `Backspace` / `Esc` / `Enter`
+3. **Modals** — the create swap wizard and the process detail view own the keyboard
+4. **Global keys** — `q`, `Tab`, `Shift+Tab`, `1`–`3`
+5. **Tab-specific keys** — only fire when the matching tab is active
 
 ### Platform abstraction
 
@@ -272,6 +297,8 @@ layered:
 | Active swap devices | `/proc/swaps` |
 | Per-process swap | `/proc/PID/smaps` (`VmSwap:` field) |
 | Device control | `nix::mount::swapon` / `swapoff` |
+| Process threads / state | `/proc/PID/stat` |
+| Process termination | `nix::sys::signal::kill` (`SIGTERM`) |
 
 > `/proc/PID/smaps` parsing is expensive and is only triggered when the
 > Processes tab is active, via a `processes_active` atomic flag checked by
@@ -284,7 +311,7 @@ layered:
 | `active_tab` | Currently visible tab |
 | `current` | Latest `MemSnapshot` |
 | `ram_history` / `swap_history` | Ring-buffer of `(Instant, bytes)`, capped at `max_history` (3 600 points) |
-| `processes` | Sorted + filtered `Vec<ProcessRow>` |
+| `processes` | Sorted `Vec<ProcessRow>`; `visible_processes()` applies the filter |
 | `sort_col` / `sort_dir` | Current sort state (default: Swap ▾) |
 | `filter_text` / `filter_mode` | Live process name filter |
 | `selected_row` | Highlighted row index in the process table |
@@ -297,6 +324,9 @@ layered:
 | `collect_in_progress` | `true` while bridge is collecting system data |
 | `last_collect_completed` | Timestamp of last snapshot — stale detection (>3 s) |
 | `device_op_started` | Timestamp when current device operation began |
+| `process_history` | Per-PID RSS / swap ring-buffers, capped at 900 points (15 min); exited PIDs are evicted |
+| `selected_process_detail` | PID shown in the detail view, if open |
+| `process_detail_confirm_kill` | `true` while the termination prompt is shown |
 
 ---
 
@@ -308,9 +338,10 @@ cargo build --release        # optimised release build
 cargo run                    # run (Linux recommended for full functionality)
 cargo test                   # run all tests
 cargo clippy -- -D warnings  # lint (must pass clean)
+cargo fmt --check            # formatting
 ```
 
-> All three commands must pass with **zero warnings** before any commit.
+> All of them must pass with **zero warnings** before any commit.
 
 ### Running tests
 
@@ -328,14 +359,14 @@ cargo test
 
 | Layer | Crate | Purpose |
 |-------|-------|---------|
-| TUI | `ratatui` 0.29 | Widgets: Chart, Gauge, Table — immediate-mode rendering |
-| Terminal | `crossterm` 0.28 | Cross-platform terminal + async event stream |
+| TUI | `ratatui` 0.30 | Widgets: Chart, Gauge, Table — immediate-mode rendering |
+| Terminal | `crossterm` 0.29 | Cross-platform terminal + async event stream |
 | Async runtime | `tokio` 1 | `tokio::select!` multiplexing tick / frame / input |
-| System info | `sysinfo` 0.32 | RAM, swap totals, process list |
-| Linux syscalls | `nix` 0.29 | `swapon()`, `swapoff()`, `kill()` |
+| System info | `sysinfo` 0.40 | RAM and swap totals |
+| Linux syscalls | `nix` 0.32 | `swapon()`, `swapoff()`, `kill()` |
 | Error handling | `color-eyre` 0.6 | Ergonomic error reporting |
 | Byte formatting | `human_bytes` 0.4 | "2.3 GB", "512 MB" |
-| macOS discovery | `glob` 0.3 | `/private/var/vm/swapfile*` enumeration |
+| Text input | `tui-input` 0.15 | Path field in the create swap wizard |
 
 ---
 
@@ -343,14 +374,14 @@ cargo test
 
 | Feature | Linux | macOS | BSD | Windows |
 |---------|-------|-------|-----|---------|
-| Global RAM / Swap totals | ✅ | ✅ | 🔜 | 🔜 |
-| Active swap device list | ✅ | ✅ | 🔜 | 🔜 |
-| Per-process swap usage | ✅ | ❌ | 🔜 | 🔜 |
-| `swapon` / `swapoff` | ✅ | ❌ | 🔜 | 🔜 |
-| Create swap file | ✅ | ❌ | 🔜 | 🔜 |
+| Global RAM / Swap totals | ✅ | 🔜 | 🔜 | 🔜 |
+| Active swap device list | ✅ | 🔜 | 🔜 | 🔜 |
+| Per-process swap usage | ✅ | 🔜 | 🔜 | 🔜 |
+| `swapon` / `swapoff` | ✅ | 🔜 | 🔜 | 🔜 |
+| Create swap file | ✅ | 🔜 | 🔜 | 🔜 |
 
-> macOS swap is managed by `dynamic_pager`; programmatic control is not available
-> without disabling SIP.
+> On macOS, swap is managed by `dynamic_pager`, so `swapon` / `swapoff` and swap
+> file creation may remain unavailable there without disabling SIP.
 
 ---
 

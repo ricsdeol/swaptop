@@ -27,6 +27,7 @@ pub trait PlatformProvider: Send + Sync {
         self.swap_off(device)?;
         self.swap_on(device)
     }
+    fn kill_process(&self, pid: u32) -> Result<()>;
     fn capabilities(&self) -> Capabilities;
     fn create_swap_file(
         &self,

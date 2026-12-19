@@ -38,6 +38,11 @@ pub struct CreateSwapContext {
     pub has_error_step: bool,
 }
 
+pub struct ProcessDetailContext {
+    pub pid: u32,
+    pub show_kill_confirm: bool,
+}
+
 pub struct KeyContext {
     pub active_tab: Tab,
     pub filter_mode: bool,
@@ -45,6 +50,7 @@ pub struct KeyContext {
     pub is_root: bool,
     pub device: DeviceContext,
     pub create_swap: Option<CreateSwapContext>,
+    pub process_detail: Option<ProcessDetailContext>,
 }
 
 impl KeyContext {
@@ -93,6 +99,11 @@ impl KeyContext {
             }
         });
 
+        let process_detail = s.selected_process_detail.map(|pid| ProcessDetailContext {
+            pid,
+            show_kill_confirm: s.process_detail_confirm_kill,
+        });
+
         Self {
             active_tab: s.active_tab.clone(),
             filter_mode: s.filter_mode,
@@ -100,11 +111,23 @@ impl KeyContext {
             is_root: s.is_root,
             device,
             create_swap,
+            process_detail,
         }
     }
 }
 
 pub fn resolve_key(key: KeyEvent, ctx: &KeyContext) -> Option<Action> {
+    let creating_swap = ctx
+        .create_swap
+        .as_ref()
+        .is_some_and(|cs| matches!(cs.mode, CreateSwapModeKind::Progress));
+    if key.code == KeyCode::Char('c')
+        && key.modifiers.contains(KeyModifiers::CONTROL)
+        && !creating_swap
+    {
+        return Some(Action::Quit);
+    }
+
     if ctx.filter_mode {
         return match key.code {
             KeyCode::Esc | KeyCode::Enter => Some(Action::ExitFilterMode),
@@ -118,11 +141,22 @@ pub fn resolve_key(key: KeyEvent, ctx: &KeyContext) -> Option<Action> {
         return handle_create_swap_key(key, cs);
     }
 
+    if let Some(ref detail) = ctx.process_detail {
+        return match key.code {
+            KeyCode::Esc | KeyCode::Char('n') if detail.show_kill_confirm => {
+                Some(Action::CancelKillProcess)
+            }
+            KeyCode::Esc | KeyCode::Char('q') => Some(Action::CloseProcessDetail),
+            KeyCode::Char('k') if !detail.show_kill_confirm => Some(Action::ConfirmKillProcess),
+            KeyCode::Char('y') if detail.show_kill_confirm => {
+                Some(Action::KillProcess { pid: detail.pid })
+            }
+            _ => None,
+        };
+    }
+
     match key.code {
         KeyCode::Char('q') | KeyCode::Char('Q') => return Some(Action::Quit),
-        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            return Some(Action::Quit);
-        }
         KeyCode::Tab => return Some(Action::NextTab),
         KeyCode::BackTab => return Some(Action::PrevTab),
         KeyCode::Char('1') => return Some(Action::SelectTab(1)),
@@ -139,6 +173,7 @@ pub fn resolve_key(key: KeyEvent, ctx: &KeyContext) -> Option<Action> {
                 return Some(Action::SortBy(next_sort_column(&ctx.sort_col)));
             }
             KeyCode::Char('/') => return Some(Action::EnterFilterMode),
+            KeyCode::Enter => return Some(Action::OpenSelectedProcessDetail),
             _ => {}
         },
         Tab::Devices => {
@@ -435,6 +470,7 @@ mod tests {
                     confirm_off_delete: None,
                 },
                 create_swap: None,
+                process_detail: None,
             },
         )
     }
@@ -627,6 +663,7 @@ mod tests {
                 }),
             },
             create_swap: None,
+            process_detail: None,
         }
     }
 
@@ -668,6 +705,113 @@ mod tests {
             matches!(action, Some(Action::CancelConfirmOffDelete)),
             "expected CancelConfirmOffDelete, got {action:?}"
         );
+    }
+
+    fn make_detail_ctx(pid: u32, confirm: bool) -> KeyContext {
+        KeyContext {
+            active_tab: Tab::Processes,
+            filter_mode: false,
+            sort_col: SortColumn::Swap,
+            is_root: false,
+            device: default_device(),
+            create_swap: None,
+            process_detail: Some(ProcessDetailContext {
+                pid,
+                show_kill_confirm: confirm,
+            }),
+        }
+    }
+
+    #[test]
+    fn enter_opens_detail_on_processes_tab() {
+        let ctx = KeyContext {
+            active_tab: Tab::Processes,
+            filter_mode: false,
+            sort_col: SortColumn::Swap,
+            is_root: false,
+            device: default_device(),
+            create_swap: None,
+            process_detail: None,
+        };
+        let action = resolve_key(key(KeyCode::Enter), &ctx);
+        assert!(matches!(action, Some(Action::OpenSelectedProcessDetail)));
+    }
+
+    #[test]
+    fn esc_closes_detail_when_no_confirm() {
+        let ctx = make_detail_ctx(42, false);
+        let action = resolve_key(key(KeyCode::Esc), &ctx);
+        assert!(matches!(action, Some(Action::CloseProcessDetail)));
+    }
+
+    #[test]
+    fn esc_cancels_confirm_when_active() {
+        let ctx = make_detail_ctx(42, true);
+        let action = resolve_key(key(KeyCode::Esc), &ctx);
+        assert!(matches!(action, Some(Action::CancelKillProcess)));
+    }
+
+    #[test]
+    fn ctrl_c_quits_from_detail_modal() {
+        let ctx = make_detail_ctx(42, false);
+        assert!(matches!(resolve_key(ctrl('c'), &ctx), Some(Action::Quit)));
+    }
+
+    #[test]
+    fn ctrl_c_does_not_quit_while_swap_file_is_being_created() {
+        let mut ctx = make_detail_ctx(42, false);
+        ctx.process_detail = None;
+        ctx.create_swap = Some(CreateSwapContext {
+            mode: CreateSwapModeKind::Progress,
+            focused_field: None,
+            path_value: String::new(),
+            completions_showing: false,
+            has_error_step: false,
+        });
+        assert!(resolve_key(ctrl('c'), &ctx).is_none());
+    }
+
+    #[test]
+    fn ctrl_c_quits_from_filter_mode() {
+        let mut ctx = make_detail_ctx(42, false);
+        ctx.process_detail = None;
+        ctx.filter_mode = true;
+        assert!(matches!(resolve_key(ctrl('c'), &ctx), Some(Action::Quit)));
+    }
+
+    #[test]
+    fn q_closes_detail() {
+        let ctx = make_detail_ctx(42, false);
+        let action = resolve_key(key(KeyCode::Char('q')), &ctx);
+        assert!(matches!(action, Some(Action::CloseProcessDetail)));
+    }
+
+    #[test]
+    fn k_triggers_confirm_kill() {
+        let ctx = make_detail_ctx(42, false);
+        let action = resolve_key(key(KeyCode::Char('k')), &ctx);
+        assert!(matches!(action, Some(Action::ConfirmKillProcess)));
+    }
+
+    #[test]
+    fn y_confirms_kill_when_confirming() {
+        let ctx = make_detail_ctx(42, true);
+        let action = resolve_key(key(KeyCode::Char('y')), &ctx);
+        assert!(matches!(action, Some(Action::KillProcess { pid: 42 })));
+    }
+
+    #[test]
+    fn n_cancels_kill_confirm() {
+        let ctx = make_detail_ctx(42, true);
+        let action = resolve_key(key(KeyCode::Char('n')), &ctx);
+        assert!(matches!(action, Some(Action::CancelKillProcess)));
+    }
+
+    #[test]
+    fn other_keys_ignored_in_detail_mode() {
+        let ctx = make_detail_ctx(42, false);
+        let action = resolve_key(key(KeyCode::Char('x')), &ctx);
+        assert!(action.is_none());
     }
 
     #[test]
