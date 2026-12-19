@@ -2,7 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::time::Instant;
 
-use crate::actions::{Action, DeviceOp, PendingDeviceOp, SortColumn, SortDirection};
+use crate::actions::{Action, DeviceOp, DeviceOpRequest, SortColumn, SortDirection};
 use crate::commands::PlatformCommand;
 use crate::create_swap::CreateSwapModal;
 use crate::platform::{Capabilities, ProcessRow, SwapDevice, SwapInfo};
@@ -30,7 +30,7 @@ pub enum Overlay {
     #[default]
     None,
     Filter,
-    ConfirmDeviceOp(PendingDeviceOp),
+    ConfirmDeviceOp(DeviceOpRequest),
     ConfirmOffDelete(ConfirmOffDelete),
     CreateSwap(Box<CreateSwapModal>),
     ProcessDetail {
@@ -247,11 +247,9 @@ impl AppState {
         self.needs_redraw = true;
         match action {
             Action::Tick => return self.handle_tick(),
-            Action::ExecuteDeviceOp {
-                path,
-                kind,
-                priority,
-            } => return Some(self.handle_execute_device_op(path, kind, priority)),
+            Action::ExecuteDeviceOp(request) => {
+                return Some(self.handle_execute_device_op(request));
+            }
             Action::CreateSwapSubmit => return self.handle_create_swap_submit(),
             Action::KillProcess { pid } => return Some(PlatformCommand::KillProcess { pid }),
             Action::RequestPathCompletions(partial) => {
@@ -316,12 +314,8 @@ impl AppState {
             Action::CloseProcessDetail => self.handle_close_process_detail(),
             Action::ConfirmKillProcess => self.handle_confirm_kill_process(),
             Action::CancelKillProcess => self.handle_cancel_kill_process(),
-            Action::KillProcessResult {
-                pid,
-                success,
-                message,
-            } => {
-                self.handle_kill_process_result(pid, success, message);
+            Action::KillProcessResult { pid, result } => {
+                self.handle_kill_process_result(pid, result);
             }
         }
         None
@@ -559,11 +553,11 @@ mod tests {
     #[case::next_tab(Action::NextTab)]
     #[case::filter_char(Action::FilterChar('x'))]
     #[case::error(Action::SetError("boom".to_string()))]
-    #[case::device_op(Action::ExecuteDeviceOp {
+    #[case::device_op(Action::ExecuteDeviceOp(DeviceOpRequest {
         path: "/swapfile".into(),
         kind: crate::actions::DeviceOpKind::On,
         priority: None,
-    })]
+    }))]
     #[case::kill(Action::KillProcess { pid: 4242 })]
     #[case::create_swap_submit(Action::CreateSwapSubmit)]
     fn every_action_asks_for_a_frame(#[case] action: Action) {
@@ -611,7 +605,7 @@ mod tests {
     #[case::next_tab(Action::NextTab)]
     #[case::collect_finished(Action::CollectFinished)]
     #[case::open_create_swap(Action::OpenCreateSwap)]
-    #[case::kill_result(Action::KillProcessResult { pid: 1, success: true, message: None })]
+    #[case::kill_result(Action::KillProcessResult { pid: 1, result: Ok(()) })]
     fn state_only_actions_request_no_platform_work(#[case] action: Action) {
         let mut state = AppState::new(make_caps(), false);
         assert_eq!(state.handle_action(action), None);

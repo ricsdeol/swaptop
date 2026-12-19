@@ -1,6 +1,6 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::actions::{Action, DeviceOpKind, PendingDeviceOp, SortColumn};
+use crate::actions::{Action, DeviceOpKind, DeviceOpRequest, SortColumn};
 use crate::app::{AppState, ConfirmOffDelete, Overlay, Tab};
 use crate::create_swap::{CreateSwapField, CreateSwapMode, CreationOutcome};
 use crate::platform::SwapKind;
@@ -12,10 +12,26 @@ pub enum CreateSwapModeKind {
     ConfirmActivateOnly,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwapActivity {
+    Active,
+    Inactive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectedDevice {
+    pub activity: SwapActivity,
+    pub is_file: bool,
+}
+
+impl SelectedDevice {
+    fn is_active(self) -> bool {
+        self.activity == SwapActivity::Active
+    }
+}
+
 pub struct DeviceContext {
-    pub has_devices: bool,
-    pub selected_active: Option<bool>,
-    pub selected_is_file: Option<bool>,
+    pub selected: Option<SelectedDevice>,
 }
 
 pub struct CreateSwapContext {
@@ -29,7 +45,7 @@ pub struct CreateSwapContext {
 pub enum OverlayContext {
     None,
     Filter,
-    ConfirmDeviceOp(PendingDeviceOp),
+    ConfirmDeviceOp(DeviceOpRequest),
     ConfirmOffDelete(ConfirmOffDelete),
     CreateSwap(CreateSwapContext),
     ProcessDetail { pid: u32, confirm_kill: bool },
@@ -45,11 +61,18 @@ pub struct KeyContext {
 
 impl KeyContext {
     pub fn from_state(state: &AppState) -> Self {
-        let selected_device = state.devices.get(state.selected_device);
         let device = DeviceContext {
-            has_devices: !state.devices.is_empty(),
-            selected_active: selected_device.map(|device| device.active),
-            selected_is_file: selected_device.map(|device| device.kind == SwapKind::File),
+            selected: state
+                .devices
+                .get(state.selected_device)
+                .map(|device| SelectedDevice {
+                    activity: if device.active {
+                        SwapActivity::Active
+                    } else {
+                        SwapActivity::Inactive
+                    },
+                    is_file: device.kind == SwapKind::File,
+                }),
         };
 
         let overlay = match &state.overlay {
@@ -176,24 +199,20 @@ fn confirm_off_delete_key(code: KeyCode, confirm: &ConfirmOffDelete) -> Option<A
                 (true, false) => DeviceOpKind::DeleteOnly,
                 (true, true) => DeviceOpKind::OffAndDelete,
             };
-            Some(Action::ExecuteDeviceOp {
+            Some(Action::ExecuteDeviceOp(DeviceOpRequest {
                 path: confirm.path.clone(),
                 kind,
                 priority: None,
-            })
+            }))
         }
         KeyCode::Esc => Some(Action::CancelConfirmOffDelete),
         _ => None,
     }
 }
 
-fn confirm_device_op_key(code: KeyCode, pending: &PendingDeviceOp) -> Option<Action> {
+fn confirm_device_op_key(code: KeyCode, pending: &DeviceOpRequest) -> Option<Action> {
     match code {
-        KeyCode::Char('c') | KeyCode::Enter => Some(Action::ExecuteDeviceOp {
-            path: pending.path.clone(),
-            kind: pending.kind,
-            priority: pending.priority,
-        }),
+        KeyCode::Char('c') | KeyCode::Enter => Some(Action::ExecuteDeviceOp(pending.clone())),
         KeyCode::Esc => Some(Action::CancelConfirm),
         _ => None,
     }
@@ -206,10 +225,10 @@ fn handle_devices_key(code: KeyCode, device: &DeviceContext, is_root: bool) -> O
     match code {
         KeyCode::Char('j') | KeyCode::Down => Some(Action::DeviceDown),
         KeyCode::Char('k') | KeyCode::Up => Some(Action::DeviceUp),
-        KeyCode::Char('r') if device.has_devices => {
+        KeyCode::Char('r') if device.selected.is_some() => {
             if !is_root {
                 requires_root()
-            } else if device.selected_active == Some(true) {
+            } else if device.selected.is_some_and(SelectedDevice::is_active) {
                 Some(Action::RequestConfirm(DeviceOpKind::Reset))
             } else {
                 Some(Action::SetError(
@@ -217,19 +236,19 @@ fn handle_devices_key(code: KeyCode, device: &DeviceContext, is_root: bool) -> O
                 ))
             }
         }
-        KeyCode::Char('a') if device.has_devices => {
+        KeyCode::Char('a') if device.selected.is_some() => {
             if !is_root {
                 requires_root()
-            } else if device.selected_active == Some(true) {
+            } else if device.selected.is_some_and(SelectedDevice::is_active) {
                 Some(Action::SetError("Swap is already active".to_string()))
             } else {
                 Some(Action::RequestConfirm(DeviceOpKind::On))
             }
         }
-        KeyCode::Char('d') if device.has_devices => {
+        KeyCode::Char('d') if device.selected.is_some() => {
             if !is_root {
                 requires_root()
-            } else if device.selected_is_file == Some(true) {
+            } else if device.selected.is_some_and(|selected| selected.is_file) {
                 Some(Action::RequestConfirmOffDelete)
             } else {
                 Some(Action::RequestConfirm(DeviceOpKind::Off))
@@ -333,11 +352,7 @@ mod tests {
     }
 
     fn no_device() -> DeviceContext {
-        DeviceContext {
-            has_devices: false,
-            selected_active: None,
-            selected_is_file: None,
-        }
+        DeviceContext { selected: None }
     }
 
     fn context(tab: Tab, overlay: OverlayContext) -> KeyContext {
@@ -477,7 +492,7 @@ mod tests {
         assert!(
             matches!(
                 action,
-                Some(Action::ExecuteDeviceOp { ref path, ref kind, .. })
+                Some(Action::ExecuteDeviceOp(DeviceOpRequest { ref path, ref kind, .. }))
                     if path == std::path::Path::new("/dev/sda2") && *kind == DeviceOpKind::Off
             ),
             "expected ExecuteDeviceOp on /dev/sda2, got {action:?}"
@@ -498,10 +513,10 @@ mod tests {
         assert!(
             matches!(
                 action,
-                Some(Action::ExecuteDeviceOp {
+                Some(Action::ExecuteDeviceOp(DeviceOpRequest {
                     priority: Some(100),
                     ..
-                })
+                }))
             ),
             "expected ExecuteDeviceOp with priority 100, got {action:?}"
         );
@@ -522,7 +537,7 @@ mod tests {
         assert!(
             matches!(
                 action,
-                Some(Action::ExecuteDeviceOp { ref path, .. })
+                Some(Action::ExecuteDeviceOp(DeviceOpRequest { ref path, .. }))
                     if path == std::path::Path::new("/dev/sda2")
             ),
             "expected ExecuteDeviceOp on /dev/sda2, got {action:?}"
@@ -546,6 +561,65 @@ mod tests {
             matches!(action, Some(Action::RequestConfirm(DeviceOpKind::On))),
             "got {action:?}"
         );
+    }
+
+    fn root_on_selected_device(active: bool, kind: SwapKind, key_char: char) -> Option<Action> {
+        let mut state = devices_tab_with_one_device(true);
+        state.devices[0].active = active;
+        state.devices[0].kind = kind;
+        resolve_key(
+            key(KeyCode::Char(key_char)),
+            &KeyContext::from_state(&state),
+        )
+    }
+
+    #[test]
+    fn reset_is_offered_only_for_an_active_device() {
+        let active = root_on_selected_device(true, SwapKind::Partition, 'r');
+        let inactive = root_on_selected_device(false, SwapKind::Partition, 'r');
+
+        assert!(matches!(
+            active,
+            Some(Action::RequestConfirm(DeviceOpKind::Reset))
+        ));
+        assert!(
+            matches!(&inactive, Some(Action::SetError(message)) if message == "Swap is not active — activate it first")
+        );
+    }
+
+    #[test]
+    fn activating_an_active_device_is_refused() {
+        let action = root_on_selected_device(true, SwapKind::Partition, 'a');
+
+        assert!(
+            matches!(&action, Some(Action::SetError(message)) if message == "Swap is already active")
+        );
+    }
+
+    #[test]
+    fn deactivating_a_swap_file_asks_whether_to_delete_it() {
+        let file = root_on_selected_device(true, SwapKind::File, 'd');
+        let partition = root_on_selected_device(true, SwapKind::Partition, 'd');
+
+        assert!(matches!(file, Some(Action::RequestConfirmOffDelete)));
+        assert!(matches!(
+            partition,
+            Some(Action::RequestConfirm(DeviceOpKind::Off))
+        ));
+    }
+
+    #[test]
+    fn device_keys_do_nothing_without_devices() {
+        let mut state = AppState::new(crate::app::test_helpers::make_caps(), true);
+        state.active_tab = Tab::Devices;
+
+        for key_char in ['r', 'a', 'd'] {
+            let action = resolve_key(
+                key(KeyCode::Char(key_char)),
+                &KeyContext::from_state(&state),
+            );
+            assert!(action.is_none(), "{key_char}: {action:?}");
+        }
     }
 
     #[test]
@@ -600,7 +674,7 @@ mod tests {
         let key_context = make_off_delete_key_context(false, true);
         let action = resolve_key(key(KeyCode::Char('c')), &key_context);
         assert!(
-            matches!(action, Some(Action::ExecuteDeviceOp { ref kind, .. }) if *kind == DeviceOpKind::DeleteOnly),
+            matches!(action, Some(Action::ExecuteDeviceOp(DeviceOpRequest { ref kind, .. })) if *kind == DeviceOpKind::DeleteOnly),
             "expected DeleteOnly, got {action:?}"
         );
     }
@@ -610,7 +684,7 @@ mod tests {
         let key_context = make_off_delete_key_context(true, true);
         let action = resolve_key(key(KeyCode::Char('c')), &key_context);
         assert!(
-            matches!(action, Some(Action::ExecuteDeviceOp { ref kind, .. }) if *kind == DeviceOpKind::OffAndDelete),
+            matches!(action, Some(Action::ExecuteDeviceOp(DeviceOpRequest { ref kind, .. })) if *kind == DeviceOpKind::OffAndDelete),
             "expected OffAndDelete, got {action:?}"
         );
     }
@@ -620,7 +694,7 @@ mod tests {
         let key_context = make_off_delete_key_context(true, false);
         let action = resolve_key(key(KeyCode::Char('c')), &key_context);
         assert!(
-            matches!(action, Some(Action::ExecuteDeviceOp { ref kind, .. }) if *kind == DeviceOpKind::Off),
+            matches!(action, Some(Action::ExecuteDeviceOp(DeviceOpRequest { ref kind, .. })) if *kind == DeviceOpKind::Off),
             "expected Off, got {action:?}"
         );
     }

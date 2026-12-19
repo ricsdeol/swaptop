@@ -25,10 +25,32 @@ const MKSWAP_CANDIDATES: &[&str] = &[
     "/bin/mkswap",
 ];
 
-/// Parse `/proc/mounts` content and return the filesystem type covering `target`.
+/// The filesystem under the swap file; its type alone decides how the file is allocated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Filesystem {
+    Named(String),
+    Unknown,
+}
+
+impl Filesystem {
+    /// Decides between preallocating and writing zeros.
+    pub fn allocator(&self) -> Allocator {
+        // btrfs needs zero fill and a user-set `chattr +C`: docs/adr/0001-btrfs-swap-files-are-zero-filled.md
+        match self {
+            Self::Named(name)
+                if matches!(name.as_str(), "ext2" | "ext3" | "ext4" | "xfs" | "f2fs") =>
+            {
+                Allocator::Fallocate
+            }
+            _ => Allocator::ZeroFill,
+        }
+    }
+}
+
+/// Parse `/proc/mounts` content and return the filesystem covering `target`.
 ///
 /// Picks the longest mount-point prefix that is a parent of `target`.
-pub fn detect_fs_type(mounts_content: &str, target: &std::path::Path) -> Option<String> {
+pub fn detect_filesystem(mounts_content: &str, target: &std::path::Path) -> Filesystem {
     let target_str = target.to_string_lossy();
     let mut best: Option<(usize, String)> = None;
     for line in mounts_content.lines() {
@@ -53,16 +75,9 @@ pub fn detect_fs_type(mounts_content: &str, target: &std::path::Path) -> Option<
             }
         }
     }
-    best.map(|(_, fs_type)| fs_type)
-}
-
-/// Given the filesystem type, decide between preallocating and writing zeros.
-pub fn allocator_for_fs(fs_type: &str) -> Allocator {
-    // btrfs needs zero fill and a user-set `chattr +C`: docs/adr/0001-btrfs-swap-files-are-zero-filled.md
-    match fs_type {
-        "ext2" | "ext3" | "ext4" | "xfs" | "f2fs" => Allocator::Fallocate,
-        _ => Allocator::ZeroFill,
-    }
+    best.map_or(Filesystem::Unknown, |(_, fs_type)| {
+        Filesystem::Named(fs_type)
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,11 +212,11 @@ fn run_steps(
     if !begin_step(report, cancel, StepId::Filesystem) {
         return;
     }
-    let fs_type = match fs::read_to_string("/proc/mounts") {
-        Ok(content) => detect_fs_type(&content, &path).unwrap_or_else(|| "unknown".to_string()),
-        Err(_) => "unknown".to_string(),
-    };
-    let allocator = allocator_for_fs(&fs_type);
+    let allocator = match fs::read_to_string("/proc/mounts") {
+        Ok(content) => detect_filesystem(&content, &path),
+        Err(_) => Filesystem::Unknown,
+    }
+    .allocator();
     report_step(report, StepId::Filesystem, StepStatus::Done);
 
     // Exclusive, 0600 and no symlink at creation; allocation goes through the same fd.
@@ -438,42 +453,55 @@ mod tests {
     use rstest::rstest;
     use std::cell::RefCell;
 
+    fn named(name: &str) -> Filesystem {
+        Filesystem::Named(name.to_string())
+    }
+
     #[test]
-    fn detect_fs_type_matches_root_mount() {
+    fn detect_filesystem_is_unknown_without_a_covering_mount() {
+        assert_eq!(
+            detect_filesystem("", Path::new("/swapfile")),
+            Filesystem::Unknown
+        );
+    }
+
+    #[test]
+    fn detect_filesystem_matches_root_mount() {
         let mounts = "\
 /dev/sda1 / ext4 rw 0 0
 proc /proc proc rw 0 0
 tmpfs /tmp tmpfs rw 0 0
 ";
-        let fs_type = detect_fs_type(mounts, std::path::Path::new("/swapfile"));
-        assert_eq!(fs_type.as_deref(), Some("ext4"));
+        let filesystem = detect_filesystem(mounts, std::path::Path::new("/swapfile"));
+        assert_eq!(filesystem, named("ext4"));
     }
 
     #[test]
-    fn detect_fs_type_prefers_longest_match() {
+    fn detect_filesystem_prefers_longest_match() {
         let mounts = "\
 /dev/sda1 / ext4 rw 0 0
 tmpfs /home/user/ramdisk tmpfs rw 0 0
 ";
-        let fs_type = detect_fs_type(mounts, std::path::Path::new("/home/user/ramdisk/swapfile"));
-        assert_eq!(fs_type.as_deref(), Some("tmpfs"));
+        let filesystem =
+            detect_filesystem(mounts, std::path::Path::new("/home/user/ramdisk/swapfile"));
+        assert_eq!(filesystem, named("tmpfs"));
     }
 
     #[test]
-    fn detect_fs_type_ignores_unrelated_mount_point() {
+    fn detect_filesystem_ignores_unrelated_mount_point() {
         let mounts = "/dev/sda1 / ext4 rw 0 0\ntmpfs /tmp tmpfs rw 0 0\n";
-        let fs_type = detect_fs_type(mounts, std::path::Path::new("/var/swapfile"));
-        assert_eq!(fs_type.as_deref(), Some("ext4"));
+        let filesystem = detect_filesystem(mounts, std::path::Path::new("/var/swapfile"));
+        assert_eq!(filesystem, named("ext4"));
     }
 
     #[test]
-    fn detect_fs_type_does_not_match_a_sibling_sharing_the_mount_prefix() {
+    fn detect_filesystem_does_not_match_a_sibling_sharing_the_mount_prefix() {
         let mounts = "/dev/sda1 / ext4 rw 0 0\ntmpfs /tmp tmpfs rw 0 0\n";
-        let fs_type = detect_fs_type(mounts, Path::new("/tmpfoo/swapfile"));
-        assert_eq!(fs_type.as_deref(), Some("ext4"));
+        let filesystem = detect_filesystem(mounts, Path::new("/tmpfoo/swapfile"));
+        assert_eq!(filesystem, named("ext4"));
     }
 
-    mod detect_fs_type_properties {
+    mod detect_filesystem_properties {
         use super::*;
         use proptest::prelude::*;
 
@@ -498,7 +526,7 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
                     .iter()
                     .map(|(mount_point, fs_type)| format!("dev {mount_point} {fs_type} rw 0 0\n"))
                     .collect();
-                if let Some(fs_type) = detect_fs_type(&content, Path::new(&target)) {
+                if let Filesystem::Named(fs_type) = detect_filesystem(&content, Path::new(&target)) {
                     prop_assert!(mounts.iter().any(|(_, listed)| *listed == fs_type));
                 }
             }
@@ -510,12 +538,12 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
             ) {
                 let content = format!("tmpfs {mount_point} tmpfs rw 0 0\n");
                 let sibling = format!("{mount_point}{suffix}/swapfile");
-                prop_assert_eq!(detect_fs_type(&content, Path::new(&sibling)), None);
+                prop_assert_eq!(detect_filesystem(&content, Path::new(&sibling)), Filesystem::Unknown);
             }
 
             #[test]
             fn never_panics_on_arbitrary_mounts(content in ".*", target in ".*") {
-                let _ = detect_fs_type(&content, Path::new(&target));
+                let _ = detect_filesystem(&content, Path::new(&target));
             }
         }
     }
@@ -525,11 +553,16 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
     #[case::xfs("xfs", Allocator::Fallocate)]
     #[case::tmpfs("tmpfs", Allocator::ZeroFill)]
     #[case::ramfs("ramfs", Allocator::ZeroFill)]
-    #[case::unknown("whatever", Allocator::ZeroFill)]
+    #[case::unlisted("whatever", Allocator::ZeroFill)]
     // fallocate on btrfs creates prealloc extents that swapon rejects.
     #[case::btrfs("btrfs", Allocator::ZeroFill)]
-    fn allocator_for_fs_chooses_by_filesystem(#[case] fs_type: &str, #[case] expected: Allocator) {
-        assert_eq!(allocator_for_fs(fs_type), expected);
+    fn allocator_follows_the_filesystem_name(#[case] fs_type: &str, #[case] expected: Allocator) {
+        assert_eq!(named(fs_type).allocator(), expected);
+    }
+
+    #[test]
+    fn unknown_filesystem_is_zero_filled() {
+        assert_eq!(Filesystem::Unknown.allocator(), Allocator::ZeroFill);
     }
 
     const MIB: u64 = 1024 * 1024;

@@ -102,7 +102,7 @@ fn render_tabbar(frame: &mut Frame, area: Rect, state: &AppState) {
 mod render_tests {
     use super::*;
     use crate::actions::Action;
-    use crate::actions::{DeviceOpKind, PendingDeviceOp};
+    use crate::actions::{DeviceOpKind, DeviceOpRequest};
     use crate::app::ConfirmOffDelete;
     use crate::app::test_helpers::{make_caps, make_device, make_process, make_snapshot};
     use crate::create_swap::{
@@ -148,7 +148,7 @@ mod render_tests {
         match scenario {
             Scenario::NoOverlay => Overlay::None,
             Scenario::Filter => Overlay::Filter,
-            Scenario::ConfirmDeviceOp => Overlay::ConfirmDeviceOp(PendingDeviceOp {
+            Scenario::ConfirmDeviceOp => Overlay::ConfirmDeviceOp(DeviceOpRequest {
                 path: "/dev/sda2".into(),
                 kind: DeviceOpKind::Off,
                 priority: Some(-1),

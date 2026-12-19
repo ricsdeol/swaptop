@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use crate::actions::{DeviceOp, DeviceOpKind, OpStatus, PendingDeviceOp};
+use crate::actions::{DeviceOp, DeviceOpKind, DeviceOpRequest, OpStatus};
 use crate::app::{AppState, ConfirmOffDelete, Overlay, RunningDeviceOp};
 use crate::commands::PlatformCommand;
 
@@ -23,7 +23,7 @@ impl AppState {
 
     pub(crate) fn handle_request_confirm(&mut self, kind: DeviceOpKind) {
         if let Some(device) = self.devices.get(self.selected_device) {
-            let pending = PendingDeviceOp {
+            let pending = DeviceOpRequest {
                 path: device.path.clone(),
                 kind,
                 priority: device.active.then_some(device.priority),
@@ -36,12 +36,7 @@ impl AppState {
         self.close_overlay_if(|overlay| matches!(overlay, Overlay::ConfirmDeviceOp(_)));
     }
 
-    pub(crate) fn handle_execute_device_op(
-        &mut self,
-        path: std::path::PathBuf,
-        kind: DeviceOpKind,
-        priority: Option<i16>,
-    ) -> PlatformCommand {
+    pub(crate) fn handle_execute_device_op(&mut self, request: DeviceOpRequest) -> PlatformCommand {
         self.close_overlay_if(|overlay| {
             matches!(
                 overlay,
@@ -50,17 +45,13 @@ impl AppState {
         });
         self.device_op = Some(RunningDeviceOp {
             operation: DeviceOp {
-                path: path.clone(),
-                kind,
+                path: request.path.clone(),
+                kind: request.kind,
                 status: OpStatus::Running,
             },
             started: Instant::now(),
         });
-        PlatformCommand::DeviceOp {
-            path,
-            kind,
-            priority,
-        }
+        PlatformCommand::DeviceOp(request)
     }
 
     /// Keeps the start of the running operation, so the elapsed time survives its updates.
@@ -108,7 +99,7 @@ mod tests {
     use crate::platform::{MemSnapshot, SwapDevice, SwapKind};
     use std::path::PathBuf;
 
-    fn pending_device_op(state: &AppState) -> Option<&PendingDeviceOp> {
+    fn pending_device_op(state: &AppState) -> Option<&DeviceOpRequest> {
         match &state.overlay {
             Overlay::ConfirmDeviceOp(pending) => Some(pending),
             _ => None,
@@ -125,11 +116,11 @@ mod tests {
     #[test]
     fn device_op_update_keeps_the_start_of_the_running_operation() {
         let mut state = AppState::new(make_caps(), false);
-        state.handle_action(Action::ExecuteDeviceOp {
+        state.handle_action(Action::ExecuteDeviceOp(DeviceOpRequest {
             path: "/dev/sda2".into(),
             kind: DeviceOpKind::Off,
             priority: None,
-        });
+        }));
         let started = state.device_op.as_ref().unwrap().started;
 
         state.handle_action(Action::DeviceOpUpdate(DeviceOp {
@@ -150,11 +141,11 @@ mod tests {
             active: true,
         });
 
-        state.handle_action(Action::ExecuteDeviceOp {
+        state.handle_action(Action::ExecuteDeviceOp(DeviceOpRequest {
             path: "/swapfile".into(),
             kind: DeviceOpKind::OffAndDelete,
             priority: None,
-        });
+        }));
 
         assert!(matches!(state.overlay, Overlay::None));
     }
@@ -188,7 +179,7 @@ mod tests {
         state.handle_action(Action::RequestConfirm(DeviceOpKind::Off));
         assert_eq!(
             pending_device_op(&state),
-            Some(&PendingDeviceOp {
+            Some(&DeviceOpRequest {
                 path: PathBuf::from("/swapfile"),
                 kind: DeviceOpKind::Off,
                 priority: Some(-1),
@@ -245,7 +236,7 @@ mod tests {
     #[test]
     fn cancel_confirm_clears_confirm_action() {
         let mut state = AppState::new(make_caps(), false);
-        state.overlay = Overlay::ConfirmDeviceOp(PendingDeviceOp {
+        state.overlay = Overlay::ConfirmDeviceOp(DeviceOpRequest {
             path: "/dev/sda2".into(),
             kind: DeviceOpKind::On,
             priority: None,
@@ -257,23 +248,23 @@ mod tests {
     #[test]
     fn execute_device_op_sets_running_and_clears_confirm() {
         let mut state = AppState::new(make_caps(), false);
-        state.overlay = Overlay::ConfirmDeviceOp(PendingDeviceOp {
+        state.overlay = Overlay::ConfirmDeviceOp(DeviceOpRequest {
             path: "/dev/sda2".into(),
             kind: DeviceOpKind::Off,
             priority: None,
         });
-        let command = state.handle_action(Action::ExecuteDeviceOp {
+        let command = state.handle_action(Action::ExecuteDeviceOp(DeviceOpRequest {
             path: "/dev/sda2".into(),
             kind: DeviceOpKind::Off,
             priority: None,
-        });
+        }));
         assert_eq!(
             command,
-            Some(PlatformCommand::DeviceOp {
+            Some(PlatformCommand::DeviceOp(DeviceOpRequest {
                 path: "/dev/sda2".into(),
                 kind: DeviceOpKind::Off,
                 priority: None,
-            })
+            }))
         );
         assert!(pending_device_op(&state).is_none());
         let running = state.device_op.as_ref().unwrap();
@@ -284,18 +275,18 @@ mod tests {
     #[test]
     fn execute_device_op_forwards_the_kernel_assigned_priority() {
         let mut state = AppState::new(make_caps(), false);
-        let command = state.handle_action(Action::ExecuteDeviceOp {
+        let command = state.handle_action(Action::ExecuteDeviceOp(DeviceOpRequest {
             path: "/swapfile".into(),
             kind: DeviceOpKind::Reset,
             priority: Some(-3),
-        });
+        }));
         assert_eq!(
             command,
-            Some(PlatformCommand::DeviceOp {
+            Some(PlatformCommand::DeviceOp(DeviceOpRequest {
                 path: "/swapfile".into(),
                 kind: DeviceOpKind::Reset,
                 priority: Some(-3),
-            })
+            }))
         );
     }
 

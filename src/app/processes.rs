@@ -88,15 +88,10 @@ impl AppState {
         }
     }
 
-    pub(crate) fn handle_kill_process_result(
-        &mut self,
-        pid: u32,
-        success: bool,
-        message: Option<String>,
-    ) {
-        if !success {
-            let text = message.unwrap_or_else(|| format!("Failed to kill PID {pid}"));
-            self.set_error(text);
+    pub(crate) fn handle_kill_process_result(&mut self, pid: u32, result: Result<(), String>) {
+        let killed = result.is_ok();
+        if let Err(message) = result {
+            self.set_error(message);
         }
         let Overlay::ProcessDetail {
             pid: open_pid,
@@ -109,7 +104,7 @@ impl AppState {
             return;
         }
         *confirm_kill = false;
-        if success {
+        if killed {
             self.overlay = Overlay::None;
         }
     }
@@ -418,8 +413,7 @@ mod tests {
         let mut state = state_with_detail(7, true);
         state.handle_action(Action::KillProcessResult {
             pid: 42,
-            success: true,
-            message: None,
+            result: Ok(()),
         });
         assert_eq!(detail(&state), Some((7, true)));
     }
@@ -429,8 +423,7 @@ mod tests {
         let mut state = state_with_detail(42, true);
         state.handle_action(Action::KillProcessResult {
             pid: 42,
-            success: true,
-            message: None,
+            result: Ok(()),
         });
         assert!(matches!(state.overlay, Overlay::None));
         assert!(state.error_message.is_none());
@@ -441,8 +434,7 @@ mod tests {
         let mut state = state_with_detail(42, true);
         state.handle_action(Action::KillProcessResult {
             pid: 42,
-            success: false,
-            message: Some("Permission denied".into()),
+            result: Err("Permission denied".into()),
         });
         assert_eq!(detail(&state), Some((42, false)));
         assert!(state.error_message.is_some());
@@ -453,8 +445,7 @@ mod tests {
         let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::KillProcessResult {
             pid: 42,
-            success: false,
-            message: Some("Permission denied".into()),
+            result: Err("Permission denied".into()),
         });
         assert!(matches!(state.overlay, Overlay::None));
         assert!(

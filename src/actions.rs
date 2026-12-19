@@ -37,9 +37,10 @@ impl DeviceOpKind {
     }
 }
 
-/// Operation awaiting confirmation, bound to the device it was requested for.
+/// An operation on one device: held by the confirmation modal until the user agrees, then
+/// carried by the action and the platform command that run it.
 #[derive(Debug, Clone, PartialEq)]
-pub struct PendingDeviceOp {
+pub struct DeviceOpRequest {
     pub path: PathBuf,
     pub kind: DeviceOpKind,
     /// Priority to restore when the operation re-activates the device; `None` keeps the kernel default.
@@ -93,11 +94,7 @@ pub enum Action {
     DeviceDown,
     RequestConfirm(DeviceOpKind),
     CancelConfirm,
-    ExecuteDeviceOp {
-        path: PathBuf,
-        kind: DeviceOpKind,
-        priority: Option<i16>,
-    },
+    ExecuteDeviceOp(DeviceOpRequest),
     DeviceOpUpdate(DeviceOp),
     NavigateUp,
     NavigateDown,
@@ -134,8 +131,7 @@ pub enum Action {
     },
     KillProcessResult {
         pid: u32,
-        success: bool,
-        message: Option<String>,
+        result: Result<(), String>,
     },
 }
 

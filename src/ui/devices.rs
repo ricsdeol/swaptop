@@ -5,7 +5,7 @@ use ratatui::{
     widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState},
 };
 
-use crate::actions::{OpStatus, PendingDeviceOp};
+use crate::actions::{DeviceOpRequest, OpStatus};
 use crate::app::{AppState, ConfirmOffDelete};
 use crate::ui::design;
 
@@ -152,7 +152,7 @@ const CONFIRM_HEIGHT: u16 = 7;
 const OFF_DELETE_MIN_WIDTH: u16 = 48;
 const OFF_DELETE_HEIGHT: u16 = 9;
 
-pub fn render_confirm(frame: &mut Frame, area: Rect, pending: &PendingDeviceOp) {
+pub fn render_confirm(frame: &mut Frame, area: Rect, pending: &DeviceOpRequest) {
     let modal_rect = design::centered_rect(
         area,
         design::ModalSize::WidthShare {
