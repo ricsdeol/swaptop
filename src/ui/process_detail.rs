@@ -7,7 +7,12 @@ use ratatui::{
     widgets::{Axis, Block, Borders, Chart, Clear, Dataset, GraphType, Paragraph},
 };
 
-use crate::app::AppState;
+use std::collections::VecDeque;
+use std::time::Instant;
+
+use crate::app::{AppState, PROCESS_HISTORY_LEN};
+
+const HISTORY_WINDOW_SECS: f64 = PROCESS_HISTORY_LEN as f64;
 
 pub fn render(frame: &mut ratatui::Frame, state: &AppState) {
     let area = centered_rect(70, 70, frame.area());
@@ -138,160 +143,69 @@ fn render_charts(frame: &mut ratatui::Frame, area: Rect, state: &AppState, pid: 
         .split(area);
 
     let start = state.start_time;
-    let history_option = state.process_history.get(&pid);
+    let x_max = start.elapsed().as_secs_f64().max(HISTORY_WINDOW_SECS);
+    let x_bounds = [x_max - HISTORY_WINDOW_SECS, x_max];
 
-    // Convert history to chart data points (x = seconds since start, y = bytes)
-    let (
-        ram_history_points,
-        swap_history_points,
-        ram_initial_value,
-        ram_maximum_value,
-        swap_initial_value,
-        swap_maximum_value,
-    ) = if let Some(history) = history_option {
-        let ram_points: Vec<(f64, f64)> = history
-            .rss_history
-            .iter()
-            .map(|(timestamp, value)| {
-                (timestamp.duration_since(start).as_secs_f64(), *value as f64)
-            })
-            .collect();
-        let swap_points: Vec<(f64, f64)> = history
-            .swap_history
-            .iter()
-            .map(|(timestamp, value)| {
-                (timestamp.duration_since(start).as_secs_f64(), *value as f64)
-            })
-            .collect();
-        let ram_initial = ram_points.first().map(|(_, value)| *value).unwrap_or(0.0);
-        let ram_maximum = ram_points
-            .iter()
-            .map(|(_, value)| *value)
-            .fold(1.0, f64::max);
-        let swap_initial = swap_points.first().map(|(_, value)| *value).unwrap_or(0.0);
-        let swap_maximum = swap_points
-            .iter()
-            .map(|(_, value)| *value)
-            .fold(1.0, f64::max);
-        (
-            ram_points,
-            swap_points,
-            ram_initial,
-            ram_maximum,
-            swap_initial,
-            swap_maximum,
-        )
-    } else {
-        (vec![], vec![], 0.0, 1.0, 0.0, 1.0)
+    let history = state.process_history.get(&pid);
+    let to_points = |series: Option<&VecDeque<(Instant, u64)>>| -> Vec<(f64, f64)> {
+        series
+            .into_iter()
+            .flatten()
+            .map(|(at, bytes)| (at.duration_since(start).as_secs_f64(), *bytes as f64))
+            .collect()
     };
+    let ram_points = to_points(history.map(|h| &h.rss_history));
+    let swap_points = to_points(history.map(|h| &h.swap_history));
 
-    let elapsed_seconds = start.elapsed().as_secs_f64();
-    let window_seconds = 900.0_f64; // 15 minutes in seconds
-    let x_axis_maximum = elapsed_seconds.max(window_seconds);
-    let x_axis_minimum = (x_axis_maximum - window_seconds).max(0.0);
-
-    // Y-axis bounds with the *initial* value centered (add 20% padding around data range)
-    let (ram_axis_minimum, ram_axis_maximum) =
-        centered_y_bounds(ram_initial_value, ram_maximum_value);
-    let (swap_axis_minimum, swap_axis_maximum) =
-        centered_y_bounds(swap_initial_value, swap_maximum_value);
-
-    // RAM Chart
-    let ram_datasets = vec![
-        Dataset::default()
-            .name("RAM")
-            .marker(symbols::Marker::Braille)
-            .graph_type(GraphType::Line)
-            .style(Style::default().fg(Color::Cyan))
-            .data(&ram_history_points),
-    ];
-    let ram_chart = Chart::new(ram_datasets)
-        .block(Block::bordered().title(" RAM History "))
-        .x_axis(
-            Axis::default()
-                .style(Style::default().fg(Color::DarkGray))
-                .bounds([x_axis_minimum, x_axis_maximum])
-                .labels(vec![
-                    Span::styled("-15m", Style::default().fg(Color::DarkGray)),
-                    Span::styled("now", Style::default().fg(Color::DarkGray)),
-                ]),
-        )
-        .y_axis(
-            Axis::default()
-                .style(Style::default().fg(Color::DarkGray))
-                .bounds([ram_axis_minimum, ram_axis_maximum])
-                .labels(vec![
-                    Span::styled(
-                        human_bytes(ram_axis_minimum),
-                        Style::default().fg(Color::DarkGray),
-                    ),
-                    Span::styled(
-                        human_bytes(ram_initial_value),
-                        Style::default()
-                            .fg(Color::White)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        human_bytes(ram_axis_maximum),
-                        Style::default().fg(Color::DarkGray),
-                    ),
-                ]),
-        );
-    frame.render_widget(ram_chart, parts[0]);
-
-    // Swap Chart
-    let swap_datasets = vec![
-        Dataset::default()
-            .name("Swap")
-            .marker(symbols::Marker::Braille)
-            .graph_type(GraphType::Line)
-            .style(Style::default().fg(Color::Magenta))
-            .data(&swap_history_points),
-    ];
-    let swap_chart = Chart::new(swap_datasets)
-        .block(Block::bordered().title(" Swap History "))
-        .x_axis(
-            Axis::default()
-                .style(Style::default().fg(Color::DarkGray))
-                .bounds([x_axis_minimum, x_axis_maximum])
-                .labels(vec![
-                    Span::styled("-15m", Style::default().fg(Color::DarkGray)),
-                    Span::styled("now", Style::default().fg(Color::DarkGray)),
-                ]),
-        )
-        .y_axis(
-            Axis::default()
-                .style(Style::default().fg(Color::DarkGray))
-                .bounds([swap_axis_minimum, swap_axis_maximum])
-                .labels(vec![
-                    Span::styled(
-                        human_bytes(swap_axis_minimum),
-                        Style::default().fg(Color::DarkGray),
-                    ),
-                    Span::styled(
-                        human_bytes(swap_initial_value),
-                        Style::default()
-                            .fg(Color::White)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        human_bytes(swap_axis_maximum),
-                        Style::default().fg(Color::DarkGray),
-                    ),
-                ]),
-        );
-    frame.render_widget(swap_chart, parts[1]);
+    frame.render_widget(
+        history_chart(" RAM History ", "RAM", Color::Cyan, &ram_points, x_bounds),
+        parts[0],
+    );
+    frame.render_widget(
+        history_chart(
+            " Swap History ",
+            "Swap",
+            Color::Magenta,
+            &swap_points,
+            x_bounds,
+        ),
+        parts[1],
+    );
 }
 
-/// Compute Y-axis bounds that place the given center value in the vertical middle.
-/// Adds 20% padding around the [0, max] data range.  If the center value is
-/// near zero the lower bound is clamped to 0 so the axis never go negative.
-fn centered_y_bounds(center: f64, max_value: f64) -> (f64, f64) {
-    let range = max_value.max(center * 2.0) * 1.2;
-    let half = range / 2.0;
-    let y_min = (center - half).max(0.0);
-    let y_max = center + half;
-    (y_min, y_max)
+fn history_chart<'a>(
+    title: &'a str,
+    name: &'a str,
+    color: Color,
+    points: &'a [(f64, f64)],
+    x_bounds: [f64; 2],
+) -> Chart<'a> {
+    let dim = Style::default().fg(Color::DarkGray);
+    let y_max = y_axis_max(points);
+    let dataset = Dataset::default()
+        .name(name)
+        .marker(symbols::Marker::Braille)
+        .graph_type(GraphType::Line)
+        .style(Style::default().fg(color))
+        .data(points);
+
+    Chart::new(vec![dataset])
+        .block(Block::bordered().title(title))
+        .x_axis(
+            Axis::default()
+                .style(dim)
+                .bounds(x_bounds)
+                .labels(vec![Span::styled("-15m", dim), Span::styled("now", dim)]),
+        )
+        .y_axis(Axis::default().style(dim).bounds([0.0, y_max]).labels(vec![
+            Span::styled(human_bytes(0.0), dim),
+            Span::styled(human_bytes(y_max / 2.0), dim),
+            Span::styled(human_bytes(y_max), dim),
+        ]))
+}
+
+fn y_axis_max(points: &[(f64, f64)]) -> f64 {
+    points.iter().map(|(_, bytes)| *bytes).fold(1.0, f64::max) * 1.1
 }
 
 fn render_footer(frame: &mut ratatui::Frame, area: Rect, state: &AppState, pid: u32) {
@@ -385,6 +299,17 @@ mod tests {
         assert!(popup.height > 0);
         assert!(popup.width <= area.width);
         assert!(popup.height <= area.height);
+    }
+
+    #[test]
+    fn y_axis_max_never_clips_the_peak() {
+        let points = [(0.0, 0.0), (1.0, 10.0), (2.0, 100.0)];
+        assert!(y_axis_max(&points) >= 100.0);
+    }
+
+    #[test]
+    fn y_axis_max_of_empty_series_is_positive() {
+        assert!(y_axis_max(&[]) > 0.0);
     }
 
     #[test]

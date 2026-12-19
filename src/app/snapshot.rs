@@ -1,7 +1,7 @@
-use std::collections::VecDeque;
+use std::collections::HashSet;
 use std::time::Instant;
 
-use crate::app::{AppState, ProcessHistory};
+use crate::app::{AppState, PROCESS_HISTORY_LEN};
 use crate::platform::MemSnapshot;
 
 impl AppState {
@@ -40,22 +40,23 @@ impl AppState {
     }
 
     fn push_process_history(&mut self, snapshot: &MemSnapshot) {
+        // The bridge skips process collection while the Processes tab is hidden.
+        if snapshot.processes.is_empty() {
+            return;
+        }
+        let live: HashSet<u32> = snapshot.processes.iter().map(|p| p.pid).collect();
+        self.process_history.retain(|pid, _| live.contains(pid));
+
         for proc in &snapshot.processes {
-            let entry = self
-                .process_history
-                .entry(proc.pid)
-                .or_insert_with(|| ProcessHistory {
-                    rss_history: VecDeque::new(),
-                    swap_history: VecDeque::new(),
-                });
+            let entry = self.process_history.entry(proc.pid).or_default();
             entry.rss_history.push_back((snapshot.timestamp, proc.rss));
             entry
                 .swap_history
                 .push_back((snapshot.timestamp, proc.swap));
-            while entry.rss_history.len() > 900 {
+            if entry.rss_history.len() > PROCESS_HISTORY_LEN {
                 entry.rss_history.pop_front();
             }
-            while entry.swap_history.len() > 900 {
+            if entry.swap_history.len() > PROCESS_HISTORY_LEN {
                 entry.swap_history.pop_front();
             }
         }
@@ -215,7 +216,7 @@ mod tests {
     }
 
     #[test]
-    fn process_history_capped_at_900_entries() {
+    fn process_history_capped_at_history_len() {
         let mut state = AppState::new(make_caps());
         for _ in 0..1000 {
             let mut snap = make_snapshot();
@@ -227,7 +228,22 @@ mod tests {
     }
 
     #[test]
-    fn process_history_retained_when_pid_leaves_snapshot() {
+    fn process_history_evicts_pids_missing_from_process_list() {
+        let mut state = AppState::new(make_caps());
+        let mut snap = make_snapshot();
+        snap.processes = vec![make_process(1, "a", 100), make_process(2, "b", 100)];
+        state.handle_action(Action::UpdateSnapshot(snap));
+
+        let mut snap2 = make_snapshot();
+        snap2.processes = vec![make_process(2, "b", 100)];
+        state.handle_action(Action::UpdateSnapshot(snap2));
+
+        assert!(!state.process_history.contains_key(&1));
+        assert_eq!(state.process_history[&2].rss_history.len(), 2);
+    }
+
+    #[test]
+    fn process_history_retained_when_snapshot_has_no_processes() {
         let mut state = AppState::new(make_caps());
         let mut snap = make_snapshot();
         snap.processes = vec![make_process(1, "a", 100)];

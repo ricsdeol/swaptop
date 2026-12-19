@@ -20,7 +20,6 @@ pub enum PlatformCommand {
         activate_after: bool,
         activate_only: bool,
     },
-    #[allow(dead_code)] // wired in Task 10
     KillProcess {
         pid: u32,
     },

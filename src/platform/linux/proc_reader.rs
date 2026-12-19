@@ -74,13 +74,8 @@ impl ProcReader {
                 Err(_) => continue,
             };
 
-            let (ticks, state, threads) = match parse_stat_cpu_ticks(&stat_content) {
-                Some(t) => {
-                    let (st, th) = parse_stat_threads(&stat_content).unwrap_or(('?', 1));
-                    (t, st, th)
-                }
-                None => continue,
-            };
+            let ticks = parse_stat_cpu_ticks(&stat_content).unwrap_or(0);
+            let (state, threads) = parse_stat_threads(&stat_content).unwrap_or(('?', 1));
             new_ticks.insert(pid, ticks);
 
             let cpu_pct = if delta_secs > 0.0 {

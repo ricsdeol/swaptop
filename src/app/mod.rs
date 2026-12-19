@@ -20,14 +20,14 @@ pub struct ConfirmOffDelete {
     pub active: bool,
 }
 
-#[derive(Debug, Clone)]
-#[allow(dead_code)] // wired in Tasks 7-11
+pub const PROCESS_HISTORY_LEN: usize = 900;
+
+#[derive(Debug, Clone, Default)]
 pub struct ProcessHistory {
     pub rss_history: VecDeque<(Instant, u64)>,
     pub swap_history: VecDeque<(Instant, u64)>,
 }
 
-#[allow(dead_code)] // wired in Tasks 7-11
 pub struct AppState {
     pub active_tab: Tab,
     pub ram_history: VecDeque<(Instant, u64)>,
@@ -93,21 +93,22 @@ impl AppState {
         }
     }
 
+    pub fn visible_processes(&self) -> Vec<&ProcessRow> {
+        let lower = self.filter_text.to_lowercase();
+        self.processes
+            .iter()
+            .filter(|p| {
+                lower.is_empty()
+                    || p.name.to_lowercase().contains(&lower)
+                    || p.exe_path
+                        .as_ref()
+                        .is_some_and(|e| e.to_lowercase().contains(&lower))
+            })
+            .collect()
+    }
+
     pub fn filtered_len(&self) -> usize {
-        if self.filter_text.is_empty() {
-            self.processes.len()
-        } else {
-            let lower = self.filter_text.to_lowercase();
-            self.processes
-                .iter()
-                .filter(|p| {
-                    p.name.to_lowercase().contains(&lower)
-                        || p.exe_path
-                            .as_ref()
-                            .is_some_and(|e| e.to_lowercase().contains(&lower))
-                })
-                .count()
-        }
+        self.visible_processes().len()
     }
 
     pub(crate) fn sort_processes(&mut self) {
@@ -203,14 +204,15 @@ impl AppState {
             Action::RequestConfirmOffDelete => self.handle_request_confirm_off_delete(),
             Action::ToggleConfirmDeleteFile => self.handle_toggle_confirm_delete_file(),
             Action::CancelConfirmOffDelete => self.handle_cancel_confirm_off_delete(),
-            Action::OpenProcessDetail { pid } => self.handle_open_process_detail(pid),
+            Action::OpenSelectedProcessDetail => self.handle_open_selected_process_detail(),
             Action::CloseProcessDetail => self.handle_close_process_detail(),
-            Action::ConfirmKillProcess { pid } => self.handle_confirm_kill_process(pid),
+            Action::ConfirmKillProcess => self.handle_confirm_kill_process(),
+            Action::CancelKillProcess => self.handle_cancel_kill_process(),
             Action::KillProcess { .. } => {
                 // intercepted by main.rs, never reaches reducer
             }
-            Action::KillProcessResult { success, msg, .. } => {
-                self.handle_kill_process_result(success, msg.clone());
+            Action::KillProcessResult { pid, success, msg } => {
+                self.handle_kill_process_result(pid, success, msg);
             }
         }
     }

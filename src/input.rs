@@ -117,6 +117,17 @@ impl KeyContext {
 }
 
 pub fn resolve_key(key: KeyEvent, ctx: &KeyContext) -> Option<Action> {
+    let creating_swap = ctx
+        .create_swap
+        .as_ref()
+        .is_some_and(|cs| matches!(cs.mode, CreateSwapModeKind::Progress));
+    if key.code == KeyCode::Char('c')
+        && key.modifiers.contains(KeyModifiers::CONTROL)
+        && !creating_swap
+    {
+        return Some(Action::Quit);
+    }
+
     if ctx.filter_mode {
         return match key.code {
             KeyCode::Esc | KeyCode::Enter => Some(Action::ExitFilterMode),
@@ -132,13 +143,11 @@ pub fn resolve_key(key: KeyEvent, ctx: &KeyContext) -> Option<Action> {
 
     if let Some(ref detail) = ctx.process_detail {
         return match key.code {
-            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('n') if detail.show_kill_confirm => {
-                Some(Action::CloseProcessDetail)
+            KeyCode::Esc | KeyCode::Char('n') if detail.show_kill_confirm => {
+                Some(Action::CancelKillProcess)
             }
             KeyCode::Esc | KeyCode::Char('q') => Some(Action::CloseProcessDetail),
-            KeyCode::Char('k') if !detail.show_kill_confirm => {
-                Some(Action::ConfirmKillProcess { pid: detail.pid })
-            }
+            KeyCode::Char('k') if !detail.show_kill_confirm => Some(Action::ConfirmKillProcess),
             KeyCode::Char('y') if detail.show_kill_confirm => {
                 Some(Action::KillProcess { pid: detail.pid })
             }
@@ -148,9 +157,6 @@ pub fn resolve_key(key: KeyEvent, ctx: &KeyContext) -> Option<Action> {
 
     match key.code {
         KeyCode::Char('q') | KeyCode::Char('Q') => return Some(Action::Quit),
-        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            return Some(Action::Quit);
-        }
         KeyCode::Tab => return Some(Action::NextTab),
         KeyCode::BackTab => return Some(Action::PrevTab),
         KeyCode::Char('1') => return Some(Action::SelectTab(1)),
@@ -167,7 +173,7 @@ pub fn resolve_key(key: KeyEvent, ctx: &KeyContext) -> Option<Action> {
                 return Some(Action::SortBy(next_sort_column(&ctx.sort_col)));
             }
             KeyCode::Char('/') => return Some(Action::EnterFilterMode),
-            KeyCode::Enter => return Some(Action::OpenProcessDetail { pid: 0 }), // placeholder, filled by main.rs
+            KeyCode::Enter => return Some(Action::OpenSelectedProcessDetail),
             _ => {}
         },
         Tab::Devices => {
@@ -728,7 +734,7 @@ mod tests {
             process_detail: None,
         };
         let action = resolve_key(key(KeyCode::Enter), &ctx);
-        assert!(matches!(action, Some(Action::OpenProcessDetail { .. })));
+        assert!(matches!(action, Some(Action::OpenSelectedProcessDetail)));
     }
 
     #[test]
@@ -742,7 +748,35 @@ mod tests {
     fn esc_cancels_confirm_when_active() {
         let ctx = make_detail_ctx(42, true);
         let action = resolve_key(key(KeyCode::Esc), &ctx);
-        assert!(matches!(action, Some(Action::CloseProcessDetail)));
+        assert!(matches!(action, Some(Action::CancelKillProcess)));
+    }
+
+    #[test]
+    fn ctrl_c_quits_from_detail_modal() {
+        let ctx = make_detail_ctx(42, false);
+        assert!(matches!(resolve_key(ctrl('c'), &ctx), Some(Action::Quit)));
+    }
+
+    #[test]
+    fn ctrl_c_does_not_quit_while_swap_file_is_being_created() {
+        let mut ctx = make_detail_ctx(42, false);
+        ctx.process_detail = None;
+        ctx.create_swap = Some(CreateSwapContext {
+            mode: CreateSwapModeKind::Progress,
+            focused_field: None,
+            path_value: String::new(),
+            completions_showing: false,
+            has_error_step: false,
+        });
+        assert!(resolve_key(ctrl('c'), &ctx).is_none());
+    }
+
+    #[test]
+    fn ctrl_c_quits_from_filter_mode() {
+        let mut ctx = make_detail_ctx(42, false);
+        ctx.process_detail = None;
+        ctx.filter_mode = true;
+        assert!(matches!(resolve_key(ctrl('c'), &ctx), Some(Action::Quit)));
     }
 
     #[test]
@@ -756,10 +790,7 @@ mod tests {
     fn k_triggers_confirm_kill() {
         let ctx = make_detail_ctx(42, false);
         let action = resolve_key(key(KeyCode::Char('k')), &ctx);
-        assert!(matches!(
-            action,
-            Some(Action::ConfirmKillProcess { pid: 42 })
-        ));
+        assert!(matches!(action, Some(Action::ConfirmKillProcess)));
     }
 
     #[test]
@@ -773,7 +804,7 @@ mod tests {
     fn n_cancels_kill_confirm() {
         let ctx = make_detail_ctx(42, true);
         let action = resolve_key(key(KeyCode::Char('n')), &ctx);
-        assert!(matches!(action, Some(Action::CloseProcessDetail)));
+        assert!(matches!(action, Some(Action::CancelKillProcess)));
     }
 
     #[test]
