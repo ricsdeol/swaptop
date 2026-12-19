@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 mod actions;
 mod app;
+mod cli;
 mod commands;
 mod create_swap;
 mod input;
@@ -30,6 +31,11 @@ use platform_bridge::{BridgeClosed, PlatformBridge};
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    if cli::parse_args(std::env::args().skip(1)) == cli::CliRequest::PrintVersion {
+        println!("{}", cli::VERSION_LINE);
+        return Ok(());
+    }
+
     color_eyre::install()?;
 
     let mut backend = platform::factory::detect()?;
