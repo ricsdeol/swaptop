@@ -6,9 +6,16 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
 use crate::create_swap::{CreateSwapField, CreateSwapModal, CreateSwapMode};
 use crate::platform::StepStatus;
+use crate::ui::design;
 
 pub fn render(frame: &mut Frame, area: Rect, modal: &CreateSwapModal) {
-    let modal_rect = centered_rect(area, 64, 18);
+    let modal_rect = design::centered_rect(
+        area,
+        design::ModalSize::Fixed {
+            width: 64,
+            height: 18,
+        },
+    );
     frame.render_widget(Clear, modal_rect);
 
     match &modal.mode {
@@ -26,22 +33,9 @@ pub fn render(frame: &mut Frame, area: Rect, modal: &CreateSwapModal) {
     }
 }
 
-fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
-    let clamped_width = width.min(area.width);
-    let clamped_height = height.min(area.height);
-    let left = area.x + (area.width.saturating_sub(clamped_width)) / 2;
-    let top = area.y + (area.height.saturating_sub(clamped_height)) / 2;
-    Rect::new(left, top, clamped_width, clamped_height)
-}
-
 fn render_form(frame: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: CreateSwapField) {
     let block = Block::default()
-        .title(Span::styled(
-            " New Swap File ",
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ))
+        .title(Span::styled(" New Swap File ", design::accent()))
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::Cyan));
 
@@ -98,10 +92,7 @@ fn render_form(frame: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: 
         Span::styled(
             format!("{checkbox} activate after create"),
             if focused == CreateSwapField::ActivateAfter {
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD)
+                design::key_hint()
             } else {
                 Style::default().fg(Color::White)
             },
@@ -110,13 +101,7 @@ fn render_form(frame: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: 
     frame.render_widget(Paragraph::new(activate_line), rows[3]);
 
     let submit_label = if focused == CreateSwapField::Submit {
-        Span::styled(
-            " ▶ [  Create  ] ",
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        )
+        Span::styled(" ▶ [  Create  ] ", design::key_hint())
     } else {
         Span::styled("   [  Create  ] ", Style::default().fg(Color::White))
     };
@@ -130,7 +115,7 @@ fn render_form(frame: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: 
     } else {
         Line::from(Span::styled(
             "  ↑/↓ navigate · Space toggle · Enter submit · Esc cancel",
-            Style::default().fg(Color::DarkGray),
+            design::dim(),
         ))
     };
     frame.render_widget(Paragraph::new(hint_or_error), rows[7]);
@@ -174,15 +159,12 @@ fn field_line<'a>(label: &'a str, value: &'a str, focused: bool) -> Line<'a> {
 }
 
 fn label_span(text: &str) -> Span<'_> {
-    Span::styled(text.to_string(), Style::default().fg(Color::DarkGray))
+    Span::styled(text.to_string(), design::dim())
 }
 
 fn value_span<'a>(text: &'a str, focused: bool) -> Span<'a> {
     let style = if focused {
-        Style::default()
-            .fg(Color::Black)
-            .bg(Color::Cyan)
-            .add_modifier(Modifier::BOLD)
+        design::key_hint()
     } else {
         Style::default().fg(Color::White)
     };
@@ -192,10 +174,7 @@ fn value_span<'a>(text: &'a str, focused: bool) -> Span<'a> {
 
 fn unit_span(text: &str, focused: bool) -> Span<'_> {
     let style = if focused {
-        Style::default()
-            .fg(Color::Black)
-            .bg(Color::Cyan)
-            .add_modifier(Modifier::BOLD)
+        design::key_hint()
     } else {
         Style::default().fg(Color::White)
     };
@@ -210,12 +189,7 @@ fn render_progress(
 ) {
     let title = format!(" Creating {} ", path.display());
     let block = Block::default()
-        .title(Span::styled(
-            title,
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ))
+        .title(Span::styled(title, design::accent()))
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::Cyan));
     let inner = block.inner(area);
@@ -248,14 +222,11 @@ fn render_progress(
         .iter()
         .any(|step| matches!(step.status, StepStatus::Error(_)));
     let footer = if has_error {
-        Line::from(Span::styled(
-            "  Esc return to form",
-            Style::default().fg(Color::DarkGray),
-        ))
+        Line::from(Span::styled("  Esc return to form", design::dim()))
     } else {
         Line::from(Span::styled(
             "  Esc cancel (before file write)",
-            Style::default().fg(Color::DarkGray),
+            design::dim(),
         ))
     };
 
@@ -288,27 +259,15 @@ fn render_confirm_activate(frame: &mut Frame, area: Rect, path: &std::path::Path
         )),
         Line::from(Span::styled(
             format!("  already contains a {pretty_size} swap area."),
-            Style::default().fg(Color::DarkGray),
+            design::dim(),
         )),
         Line::from(""),
         Line::from(vec![
             Span::raw("  "),
-            Span::styled(
-                " c ",
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" activate    ", Style::default().fg(Color::DarkGray)),
-            Span::styled(
-                " Esc ",
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" cancel", Style::default().fg(Color::DarkGray)),
+            Span::styled(" c ", design::key_hint()),
+            Span::styled(" activate    ", design::dim()),
+            Span::styled(" Esc ", design::key_hint()),
+            Span::styled(" cancel", design::dim()),
         ]),
     ];
     frame.render_widget(Paragraph::new(text), inner);
@@ -334,7 +293,7 @@ fn render_completions_popup(
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::DarkGray));
+        .border_style(design::dim());
 
     let items: Vec<Line> = completions
         .iter()
@@ -342,10 +301,7 @@ fn render_completions_popup(
         .enumerate()
         .map(|(index, path)| {
             let style = if Some(index) == selected_index {
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD)
+                design::key_hint()
             } else {
                 Style::default().fg(Color::White)
             };
@@ -381,7 +337,6 @@ fn cursor_column(input: &tui_input::Input) -> u16 {
 mod tests {
     use super::*;
     use proptest::prelude::*;
-    use ratatui::layout::Rect;
     use rstest::rstest;
 
     fn input_with_cursor(value: &str, cursor: usize) -> tui_input::Input {
@@ -413,24 +368,6 @@ mod tests {
         fn cursor_column_never_panics(value in ".*", cursor in 0_usize..64) {
             let _ = cursor_column(&input_with_cursor(&value, cursor));
         }
-    }
-
-    #[test]
-    fn centered_rect_stays_within_bounds() {
-        let area = Rect::new(0, 0, 100, 40);
-        let rect = centered_rect(area, 60, 20);
-        assert_eq!(rect.width, 60);
-        assert_eq!(rect.height, 20);
-        assert!(rect.x + rect.width <= area.x + area.width);
-        assert!(rect.y + rect.height <= area.y + area.height);
-    }
-
-    #[test]
-    fn centered_rect_clamps_when_area_smaller_than_requested() {
-        let area = Rect::new(0, 0, 30, 10);
-        let rect = centered_rect(area, 60, 20);
-        assert_eq!(rect.width, 30);
-        assert_eq!(rect.height, 10);
     }
 
     #[rstest]

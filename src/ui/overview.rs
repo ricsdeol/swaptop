@@ -39,15 +39,14 @@ fn render_gauges(frame: &mut Frame, area: Rect, state: &AppState) {
         .split(area);
 
     let Some(snapshot) = &state.current else {
-        let placeholder =
-            Paragraph::new(" Waiting for first tick…").style(Style::default().fg(Color::DarkGray));
+        let placeholder = Paragraph::new(" Waiting for first tick…").style(design::dim());
         frame.render_widget(placeholder, area);
         return;
     };
 
     // RAM
     let ram_ratio = (snapshot.ram.percent as f64 / 100.0).clamp(0.0, 1.0);
-    let ram_color = usage_color(snapshot.ram.percent);
+    let ram_color = design::usage_color(snapshot.ram.percent);
     let ram_label = format!(
         " RAM   {}  /  {}   ({:.0}%)",
         human_bytes(snapshot.ram.used as f64),
@@ -63,18 +62,13 @@ fn render_gauges(frame: &mut Frame, area: Rect, state: &AppState) {
                     .add_modifier(Modifier::BOLD),
             )
             .ratio(ram_ratio)
-            .label(Span::styled(
-                ram_label,
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            )),
+            .label(Span::styled(ram_label, design::strong())),
         rows[0],
     );
 
     // Swap
     let swap_ratio = (snapshot.swap.percent as f64 / 100.0).clamp(0.0, 1.0);
-    let swap_color = usage_color(snapshot.swap.percent);
+    let swap_color = design::usage_color(snapshot.swap.percent);
     let swap_label = if snapshot.swap.total == 0 {
         " Swap  no swap configured".to_string()
     } else {
@@ -94,65 +88,15 @@ fn render_gauges(frame: &mut Frame, area: Rect, state: &AppState) {
                     .add_modifier(Modifier::BOLD),
             )
             .ratio(swap_ratio)
-            .label(Span::styled(
-                swap_label,
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            )),
+            .label(Span::styled(swap_label, design::strong())),
         rows[1],
     );
-}
-
-fn usage_color(percent: f32) -> Color {
-    if percent < 60.0 {
-        Color::Green
-    } else if percent < 80.0 {
-        Color::Yellow
-    } else {
-        Color::Red
-    }
 }
 
 // ── Combined history chart ────────────────────────────────────────────────────
 
 fn render_chart(frame: &mut Frame, area: Rect, state: &AppState) {
-    let start = state.start_time;
-    let now_secs = start.elapsed().as_secs_f64();
-
-    let ram_total = state
-        .current
-        .as_ref()
-        .map(|snapshot| snapshot.ram.total)
-        .unwrap_or(1)
-        .max(1);
-    let swap_total = state
-        .current
-        .as_ref()
-        .map(|snapshot| snapshot.swap.total)
-        .unwrap_or(1)
-        .max(1);
-
-    // Convert history to percentage points for a common 0-100 Y axis
-    let ram_data: Vec<(f64, f64)> = state
-        .ram_history
-        .iter()
-        .map(|(sampled_at, bytes)| {
-            let elapsed_secs = sampled_at.duration_since(start).as_secs_f64();
-            let usage_pct = (*bytes as f64 / ram_total as f64 * 100.0).clamp(0.0, 100.0);
-            (elapsed_secs, usage_pct)
-        })
-        .collect();
-
-    let swap_data: Vec<(f64, f64)> = state
-        .swap_history
-        .iter()
-        .map(|(sampled_at, bytes)| {
-            let elapsed_secs = sampled_at.duration_since(start).as_secs_f64();
-            let usage_pct = (*bytes as f64 / swap_total as f64 * 100.0).clamp(0.0, 100.0);
-            (elapsed_secs, usage_pct)
-        })
-        .collect();
+    let now_secs = state.start_time.elapsed().as_secs_f64();
 
     // Show a rolling 120-second window
     let window = 120.0_f64;
@@ -165,13 +109,13 @@ fn render_chart(frame: &mut Frame, area: Rect, state: &AppState) {
             .marker(symbols::Marker::Braille)
             .graph_type(GraphType::Line)
             .style(Style::default().fg(Color::Cyan))
-            .data(&ram_data),
+            .data(state.ram_history.points()),
         Dataset::default()
             .name("Swap")
             .marker(symbols::Marker::Braille)
             .graph_type(GraphType::Line)
             .style(Style::default().fg(Color::Yellow))
-            .data(&swap_data),
+            .data(state.swap_history.points()),
     ];
 
     let window_label = if now_secs < window {
@@ -185,12 +129,7 @@ fn render_chart(frame: &mut Frame, area: Rect, state: &AppState) {
             Block::default()
                 .title(Line::from(vec![
                     Span::raw(" "),
-                    Span::styled(
-                        "Memory History",
-                        Style::default()
-                            .fg(Color::White)
-                            .add_modifier(Modifier::BOLD),
-                    ),
+                    Span::styled("Memory History", design::strong()),
                     Span::raw("  "),
                     Span::styled("━━", Style::default().fg(Color::Cyan)),
                     Span::styled(" RAM  ", Style::default().fg(Color::Cyan)),
@@ -198,25 +137,25 @@ fn render_chart(frame: &mut Frame, area: Rect, state: &AppState) {
                     Span::styled(" Swap ", Style::default().fg(Color::Yellow)),
                 ]))
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::DarkGray)),
+                .border_style(design::dim()),
         )
         .x_axis(
             Axis::default()
-                .style(Style::default().fg(Color::DarkGray))
+                .style(design::dim())
                 .bounds([x_min, x_max])
                 .labels(vec![
-                    Span::styled(window_label, Style::default().fg(Color::DarkGray)),
-                    Span::styled("now", Style::default().fg(Color::DarkGray)),
+                    Span::styled(window_label, design::dim()),
+                    Span::styled("now", design::dim()),
                 ]),
         )
         .y_axis(
             Axis::default()
-                .style(Style::default().fg(Color::DarkGray))
+                .style(design::dim())
                 .bounds([0.0, 100.0])
                 .labels(vec![
-                    Span::styled("  0%", Style::default().fg(Color::DarkGray)),
-                    Span::styled(" 50%", Style::default().fg(Color::DarkGray)),
-                    Span::styled("100%", Style::default().fg(Color::DarkGray)),
+                    Span::styled("  0%", design::dim()),
+                    Span::styled(" 50%", design::dim()),
+                    Span::styled("100%", design::dim()),
                 ]),
         );
 
@@ -226,36 +165,19 @@ fn render_chart(frame: &mut Frame, area: Rect, state: &AppState) {
 // ── Device summary line ───────────────────────────────────────────────────────
 
 fn render_device_summary(frame: &mut Frame, area: Rect, state: &AppState) {
-    let (count, total_bytes) = state
-        .current
-        .as_ref()
-        .map(|snapshot| {
-            let device_count: usize = snapshot.devices.len();
-            let device_total: u64 = snapshot.devices.iter().map(|device| device.total).sum();
-            (device_count, device_total)
-        })
-        .unwrap_or((0, 0));
+    let count = state.devices.len();
+    let total_bytes: u64 = state.devices.iter().map(|device| device.total).sum();
 
     let uptime = state.start_time.elapsed().as_secs();
     let (hours, minutes, seconds) = (uptime / 3600, (uptime % 3600) / 60, uptime % 60);
 
     let line = Line::from(vec![
         Span::raw("  "),
-        Span::styled("Devices active: ", Style::default().fg(Color::DarkGray)),
-        Span::styled(
-            count.to_string(),
-            Style::default()
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled("   Total swap: ", Style::default().fg(Color::DarkGray)),
-        Span::styled(
-            human_bytes(total_bytes as f64),
-            Style::default()
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled("   Uptime: ", Style::default().fg(Color::DarkGray)),
+        Span::styled("Devices active: ", design::dim()),
+        Span::styled(count.to_string(), design::strong()),
+        Span::styled("   Total swap: ", design::dim()),
+        Span::styled(human_bytes(total_bytes as f64), design::strong()),
+        Span::styled("   Uptime: ", design::dim()),
         Span::styled(
             format!("{hours:02}:{minutes:02}:{seconds:02}"),
             Style::default().fg(Color::Cyan),

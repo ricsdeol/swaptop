@@ -1,7 +1,7 @@
 use human_bytes::human_bytes;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
-    style::{Color, Modifier, Style},
+    style::{Color, Style},
     symbols,
     text::{Line, Span, Text},
     widgets::{Axis, Block, Borders, Chart, Clear, Dataset, GraphType, Paragraph},
@@ -11,11 +11,18 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 use crate::app::{AppState, PROCESS_HISTORY_LEN};
+use crate::ui::design;
 
 const HISTORY_WINDOW_SECS: f64 = PROCESS_HISTORY_LEN as f64;
 
 pub fn render(frame: &mut ratatui::Frame, state: &AppState, pid: u32, confirm_kill: bool) {
-    let area = centered_rect(70, 70, frame.area());
+    let area = design::centered_rect(
+        frame.area(),
+        design::ModalSize::Percent {
+            width: 70,
+            height: 70,
+        },
+    );
     frame.render_widget(Clear, area); // clear background
 
     let block = Block::default()
@@ -37,26 +44,6 @@ pub fn render(frame: &mut ratatui::Frame, state: &AppState, pid: u32, confirm_ki
 
     // Footer
     render_footer(frame, layout[2], state, pid, confirm_kill);
-}
-
-fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
-    let popup_layout = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage((100 - percent_y) / 2),
-            Constraint::Percentage(percent_y),
-            Constraint::Percentage((100 - percent_y) / 2),
-        ])
-        .split(area);
-
-    Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage((100 - percent_x) / 2),
-            Constraint::Percentage(percent_x),
-            Constraint::Percentage((100 - percent_x) / 2),
-        ])
-        .split(popup_layout[1])[1]
 }
 
 fn build_layout(area: Rect) -> std::rc::Rc<[Rect]> {
@@ -95,12 +82,7 @@ fn render_metadata(frame: &mut ratatui::Frame, area: Rect, state: &AppState, pid
 
     let lines = vec![
         Line::from(vec![
-            Span::styled(
-                format!("PID: {pid} "),
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(format!("PID: {pid} "), design::strong()),
             Span::styled(
                 format!("| Name: {name} "),
                 Style::default().fg(Color::White),
@@ -108,12 +90,12 @@ fn render_metadata(frame: &mut ratatui::Frame, area: Rect, state: &AppState, pid
         ]),
         Line::from(vec![
             Span::styled(format!("User: {user} "), Style::default().fg(Color::White)),
-            Span::styled("| ", Style::default().fg(Color::DarkGray)),
+            Span::styled("| ", design::dim()),
             Span::styled(
                 format!("Threads: {threads} "),
                 Style::default().fg(Color::White),
             ),
-            Span::styled("| ", Style::default().fg(Color::DarkGray)),
+            Span::styled("| ", design::dim()),
             Span::styled(
                 format!("Status: {status} ({status_desc})"),
                 Style::default().fg(Color::White),
@@ -121,7 +103,7 @@ fn render_metadata(frame: &mut ratatui::Frame, area: Rect, state: &AppState, pid
         ]),
         if let Some(ref exe) = exe_path {
             Line::from(vec![
-                Span::styled("Exec: ", Style::default().fg(Color::DarkGray)),
+                Span::styled("Exec: ", design::dim()),
                 Span::styled(exe.clone(), Style::default().fg(Color::White)),
             ])
         } else {
@@ -178,7 +160,7 @@ fn history_chart<'a>(
     points: &'a [(f64, f64)],
     x_bounds: [f64; 2],
 ) -> Chart<'a> {
-    let dim_style = Style::default().fg(Color::DarkGray);
+    let dim_style = design::dim();
     let y_max = y_axis_max(points);
     let dataset = Dataset::default()
         .name(name)
@@ -234,57 +216,32 @@ fn render_footer(
                 format!(" Kill PID {pid}? "),
                 Style::default().fg(Color::Red),
             ),
-            Span::styled(
-                "[y]",
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("es / ", Style::default().fg(Color::DarkGray)),
-            Span::styled(
-                "[n]",
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("o / ", Style::default().fg(Color::DarkGray)),
-            Span::styled(
-                "[Esc]",
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" cancel", Style::default().fg(Color::DarkGray)),
+            Span::styled("[y]", design::strong()),
+            Span::styled("es / ", design::dim()),
+            Span::styled("[n]", design::strong()),
+            Span::styled("o / ", design::dim()),
+            Span::styled("[Esc]", design::strong()),
+            Span::styled(" cancel", design::dim()),
         ])]
     } else {
         vec![
             Line::from(vec![
-                Span::styled(" Current: ", Style::default().fg(Color::DarkGray)),
+                Span::styled(" Current: ", design::dim()),
                 Span::styled(
                     format!("RSS {} ", human_bytes(rss as f64)),
                     Style::default().fg(Color::White),
                 ),
-                Span::styled("| ", Style::default().fg(Color::DarkGray)),
+                Span::styled("| ", design::dim()),
                 Span::styled(
                     format!("Swap {}", human_bytes(swap as f64)),
                     Style::default().fg(Color::White),
                 ),
             ]),
             Line::from(vec![
-                Span::styled(
-                    " [k]",
-                    Style::default()
-                        .fg(Color::White)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(" kill  ", Style::default().fg(Color::DarkGray)),
-                Span::styled(
-                    "[Esc/q]",
-                    Style::default()
-                        .fg(Color::White)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(" back", Style::default().fg(Color::DarkGray)),
+                Span::styled(" [k]", design::strong()),
+                Span::styled(" kill  ", design::dim()),
+                Span::styled("[Esc/q]", design::strong()),
+                Span::styled(" back", design::dim()),
             ]),
             Line::from(""), // bottom margin
         ]
@@ -295,7 +252,7 @@ fn render_footer(
 }
 
 fn find_process(state: &AppState, pid: u32) -> Option<&crate::platform::ProcessRow> {
-    state.processes.iter().find(|process| process.pid == pid)
+    state.processes().iter().find(|process| process.pid == pid)
 }
 
 #[cfg(test)]

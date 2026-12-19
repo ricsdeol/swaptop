@@ -31,41 +31,13 @@ fn build_layout(area: Rect) -> std::rc::Rc<[Rect]> {
 
 fn render_header(frame: &mut Frame, area: Rect) {
     let header = Row::new(vec![
-        Cell::from("Path").style(
-            Style::default()
-                .fg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Cell::from("Type").style(
-            Style::default()
-                .fg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Cell::from("Total").style(
-            Style::default()
-                .fg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Cell::from("Used").style(
-            Style::default()
-                .fg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Cell::from("%").style(
-            Style::default()
-                .fg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Cell::from("Pri").style(
-            Style::default()
-                .fg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Cell::from("Status").style(
-            Style::default()
-                .fg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        ),
+        Cell::from("Path").style(design::column_header()),
+        Cell::from("Type").style(design::column_header()),
+        Cell::from("Total").style(design::column_header()),
+        Cell::from("Used").style(design::column_header()),
+        Cell::from("%").style(design::column_header()),
+        Cell::from("Pri").style(design::column_header()),
+        Cell::from("Status").style(design::column_header()),
     ]);
     let header_table = Table::new(vec![header], column_widths()).block(Block::default());
     frame.render_widget(header_table, area);
@@ -95,11 +67,7 @@ fn render_table(frame: &mut Frame, area: Rect, state: &AppState) {
             ]);
 
             if index == state.selected_dev {
-                row.style(
-                    Style::default()
-                        .bg(Color::DarkGray)
-                        .add_modifier(Modifier::BOLD),
-                )
+                row.style(design::selected_row())
             } else {
                 row
             }
@@ -110,13 +78,8 @@ fn render_table(frame: &mut Frame, area: Rect, state: &AppState) {
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::DarkGray))
-                .title(Span::styled(
-                    " Swap Devices ",
-                    Style::default()
-                        .fg(Color::White)
-                        .add_modifier(Modifier::BOLD),
-                )),
+                .border_style(design::dim())
+                .title(Span::styled(" Swap Devices ", design::strong())),
         )
         .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED));
 
@@ -142,7 +105,7 @@ fn status_cell<'a>(device: &crate::platform::SwapDevice, state: &AppState) -> Ce
     if device.active {
         Cell::from("ACTIVE").style(Style::default().fg(Color::Green))
     } else {
-        Cell::from("INACTIVE").style(Style::default().fg(Color::DarkGray))
+        Cell::from("INACTIVE").style(design::dim())
     }
 }
 
@@ -160,16 +123,16 @@ fn column_widths() -> Vec<Constraint> {
 
 fn render_footer(frame: &mut Frame, area: Rect, state: &AppState) {
     let hint_line = Line::from(vec![
-        key_span("a"),
-        desc_span(" activate  "),
-        key_span("d"),
-        desc_span(" deactivate  "),
-        key_span("r"),
-        desc_span(" reset  "),
-        key_span("n"),
-        desc_span(" new swap  "),
-        key_span("j/k"),
-        desc_span(" navigate"),
+        design::key_span("a"),
+        design::description_span(" activate  "),
+        design::key_span("d"),
+        design::description_span(" deactivate  "),
+        design::key_span("r"),
+        design::description_span(" reset  "),
+        design::key_span("n"),
+        design::description_span(" new swap  "),
+        design::key_span("j/k"),
+        design::description_span(" navigate"),
     ]);
 
     let warning_line = if !state.capabilities.can_swap_on {
@@ -182,23 +145,6 @@ fn render_footer(frame: &mut Frame, area: Rect, state: &AppState) {
     };
 
     frame.render_widget(Paragraph::new(vec![hint_line, warning_line]), area);
-}
-
-fn key_span(key: &str) -> Span<'static> {
-    Span::styled(
-        format!(" {key} "),
-        Style::default()
-            .fg(Color::Black)
-            .bg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
-    )
-}
-
-fn desc_span(description: &str) -> Span<'static> {
-    Span::styled(
-        description.to_string(),
-        Style::default().fg(Color::DarkGray),
-    )
 }
 
 pub fn render_confirm(frame: &mut Frame, area: Rect, pending: &PendingDeviceOp) {
@@ -222,17 +168,15 @@ pub fn render_confirm(frame: &mut Frame, area: Rect, pending: &PendingDeviceOp) 
         Line::from(""),
         Line::from(Span::styled(
             format!("  {op_label} {device_path}?"),
-            Style::default()
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD),
+            design::strong(),
         )),
         Line::from(""),
         Line::from(vec![
             Span::raw("  "),
-            key_span("c"),
-            desc_span(" confirm    "),
-            key_span("Esc"),
-            desc_span(" cancel"),
+            design::key_span("c"),
+            design::description_span(" confirm    "),
+            design::key_span("Esc"),
+            design::description_span(" cancel"),
         ]),
         Line::from(""),
     ];
@@ -278,13 +222,11 @@ pub fn render_off_delete_confirm(frame: &mut Frame, area: Rect, modal: &ConfirmO
         Line::from(""),
         Line::from(Span::styled(
             format!("  {}", modal.path.display()),
-            Style::default()
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD),
+            design::strong(),
         )),
         Line::from(Span::styled(
             "  This will deactivate the swap area.",
-            Style::default().fg(Color::DarkGray),
+            design::dim(),
         )),
         Line::from(""),
         Line::from(vec![
@@ -297,12 +239,12 @@ pub fn render_off_delete_confirm(frame: &mut Frame, area: Rect, modal: &ConfirmO
         Line::from(""),
         Line::from(vec![
             Span::raw("  "),
-            key_span("Space"),
-            desc_span(" toggle    "),
-            key_span("c"),
-            desc_span(" confirm    "),
-            key_span("Esc"),
-            desc_span(" cancel"),
+            design::key_span("Space"),
+            design::description_span(" toggle    "),
+            design::key_span("c"),
+            design::description_span(" confirm    "),
+            design::key_span("Esc"),
+            design::description_span(" cancel"),
         ]),
     ];
 

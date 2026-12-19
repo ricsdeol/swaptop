@@ -102,23 +102,18 @@ fn render_tabbar(frame: &mut Frame, area: Rect, state: &AppState) {
     let tabs = Tabs::new(titles)
         .block(
             Block::default()
-                .title(Span::styled(
-                    " swaptop ",
-                    Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD),
-                ))
+                .title(Span::styled(" swaptop ", design::accent()))
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(Color::Cyan)),
         )
         .select(selected)
-        .style(Style::default().fg(Color::DarkGray))
+        .style(design::dim())
         .highlight_style(
             Style::default()
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
         )
-        .divider(Span::styled(" │ ", Style::default().fg(Color::DarkGray)));
+        .divider(Span::styled(" │ ", design::dim()));
 
     frame.render_widget(tabs, area);
 }
@@ -269,6 +264,59 @@ mod render_tests {
     ) {
         let state = state_on(tab, scenario);
         draw(&state, size.0, size.1);
+    }
+
+    fn style_of(buffer: &Buffer, needle: &str) -> (Color, Color, Modifier) {
+        let area = buffer.area;
+        for row in area.top()..area.bottom() {
+            let symbols: Vec<&str> = (area.left()..area.right())
+                .map(|column| buffer[(column, row)].symbol())
+                .collect();
+            let needle_symbols: Vec<String> = needle.chars().map(String::from).collect();
+            if let Some(start) = symbols.windows(needle_symbols.len()).position(|window| {
+                window
+                    .iter()
+                    .zip(&needle_symbols)
+                    .all(|(cell, wanted)| cell == wanted)
+            }) {
+                let cell = &buffer[(area.left() + u16::try_from(start).unwrap(), row)];
+                return (cell.fg, cell.bg, cell.modifier);
+            }
+        }
+        panic!("{needle:?} is not on screen:\n{}", buffer_text(buffer));
+    }
+
+    const KEY_HINT: (Color, Color, Modifier) = (Color::Black, Color::Cyan, Modifier::BOLD);
+    const DIM: (Color, Color, Modifier) = (Color::DarkGray, Color::Reset, Modifier::empty());
+    const STRONG: (Color, Color, Modifier) = (Color::White, Color::Reset, Modifier::BOLD);
+
+    #[rstest]
+    #[case::statusbar_key(Tab::Overview, Scenario::NoOverlay, " q ", KEY_HINT)]
+    #[case::statusbar_description(Tab::Overview, Scenario::NoOverlay, "quit", DIM)]
+    #[case::processes_key(Tab::Processes, Scenario::NoOverlay, " j/k ", KEY_HINT)]
+    #[case::processes_description(Tab::Processes, Scenario::NoOverlay, " navigate", DIM)]
+    #[case::processes_header(Tab::Processes, Scenario::NoOverlay, "PID", (Color::Cyan, Color::Reset, Modifier::BOLD))]
+    #[case::processes_selected_row(Tab::Processes, Scenario::NoOverlay, "firefox", (Color::Reset, Color::DarkGray, Modifier::BOLD))]
+    #[case::devices_key(Tab::Devices, Scenario::NoOverlay, " j/k ", KEY_HINT)]
+    #[case::devices_description(Tab::Devices, Scenario::NoOverlay, " deactivate", DIM)]
+    #[case::devices_column_header(Tab::Devices, Scenario::NoOverlay, "Path", (Color::DarkGray, Color::Reset, Modifier::BOLD))]
+    #[case::overview_label(Tab::Overview, Scenario::NoOverlay, "Devices active: ", DIM)]
+    #[case::overview_value(Tab::Overview, Scenario::NoOverlay, "Memory History", STRONG)]
+    #[case::ram_gauge_at_half(Tab::Overview, Scenario::NoOverlay, " RAM ", (Color::White, Color::Green, Modifier::BOLD))]
+    #[case::tab_number(Tab::Overview, Scenario::NoOverlay, "2:", (Color::Yellow, Color::Reset, Modifier::BOLD))]
+    #[case::create_swap_title(Tab::Devices, Scenario::CreateSwapForm, " New Swap File ", (Color::Cyan, Color::Reset, Modifier::BOLD))]
+    #[case::device_confirm_key(Tab::Devices, Scenario::ConfirmDeviceOp, " c ", KEY_HINT)]
+    fn key_cells_keep_their_style(
+        #[case] tab: Tab,
+        #[case] scenario: Scenario,
+        #[case] needle: &str,
+        #[case] expected: (Color, Color, Modifier),
+    ) {
+        let state = state_on(tab, scenario);
+
+        let terminal = draw(&state, 120, 40);
+
+        assert_eq!(style_of(terminal.backend().buffer(), needle), expected);
     }
 
     #[test]

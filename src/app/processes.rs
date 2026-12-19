@@ -49,11 +49,13 @@ impl AppState {
 
     pub(crate) fn handle_filter_char(&mut self, character: char) {
         self.filter_text.push(character);
+        self.refresh_visible_rows();
         self.selected_row = 0;
     }
 
     pub(crate) fn handle_filter_backspace(&mut self) {
         self.filter_text.pop();
+        self.refresh_visible_rows();
         self.selected_row = 0;
     }
 
@@ -63,8 +65,7 @@ impl AppState {
 
     pub(crate) fn handle_open_selected_process_detail(&mut self) {
         let Some(pid) = self
-            .visible_processes()
-            .get(self.selected_row)
+            .visible_process(self.selected_row)
             .map(|process| process.pid)
         else {
             return;
@@ -133,6 +134,88 @@ mod tests {
             Overlay::ProcessDetail { pid, confirm_kill } => Some((pid, confirm_kill)),
             _ => None,
         }
+    }
+
+    fn type_filter(state: &mut AppState, text: &str) {
+        for character in text.chars() {
+            state.handle_action(Action::FilterChar(character));
+        }
+    }
+
+    fn visible_pids(state: &AppState) -> Vec<u32> {
+        state
+            .visible_processes()
+            .map(|process| process.pid)
+            .collect()
+    }
+
+    fn state_with_processes(processes: Vec<crate::platform::ProcessRow>) -> AppState {
+        let mut state = AppState::new(make_caps(), false);
+        let mut snapshot = make_snapshot();
+        snapshot.processes = processes;
+        state.handle_action(Action::UpdateSnapshot(snapshot));
+        state
+    }
+
+    fn firefox_bash_fish() -> Vec<crate::platform::ProcessRow> {
+        vec![
+            make_process(1, "firefox", 300),
+            make_process(2, "bash", 200),
+            make_process(3, "fish", 100),
+        ]
+    }
+
+    #[test]
+    fn visible_processes_follow_each_filter_edit() {
+        let mut state = state_with_processes(firefox_bash_fish());
+
+        type_filter(&mut state, "f");
+        assert_eq!(visible_pids(&state), vec![1, 3]);
+        type_filter(&mut state, "ir");
+        assert_eq!(visible_pids(&state), vec![1]);
+        state.handle_action(Action::FilterBackspace);
+        state.handle_action(Action::FilterBackspace);
+        assert_eq!(visible_pids(&state), vec![1, 3]);
+        state.handle_action(Action::FilterBackspace);
+        assert_eq!(visible_pids(&state), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn visible_processes_follow_a_new_snapshot() {
+        let mut state = state_with_processes(firefox_bash_fish());
+        type_filter(&mut state, "fi");
+
+        let mut snapshot = make_snapshot();
+        snapshot.processes = vec![
+            make_process(7, "vim", 900),
+            make_process(8, "finder", 50),
+            make_process(9, "fio", 70),
+        ];
+        state.handle_action(Action::UpdateSnapshot(snapshot));
+
+        assert_eq!(visible_pids(&state), vec![9, 8]);
+        assert_eq!(state.filtered_len(), 2);
+    }
+
+    #[test]
+    fn visible_processes_follow_a_sort_change() {
+        let mut state = state_with_processes(firefox_bash_fish());
+        type_filter(&mut state, "f");
+
+        state.handle_action(Action::SortBy(SortColumn::Pid));
+        assert_eq!(visible_pids(&state), vec![3, 1]);
+        state.handle_action(Action::SortBy(SortColumn::Pid));
+        assert_eq!(visible_pids(&state), vec![1, 3]);
+    }
+
+    #[test]
+    fn visible_processes_match_the_filter_ignoring_case() {
+        let mut state = state_with_processes(vec![
+            make_process(1, "FireFox", 300),
+            make_process(2, "bash", 200),
+        ]);
+        type_filter(&mut state, "fIRE");
+        assert_eq!(visible_pids(&state), vec![1]);
     }
 
     fn state_with_detail(pid: u32, confirm_kill: bool) -> AppState {
@@ -224,26 +307,26 @@ mod tests {
         state.handle_action(Action::UpdateSnapshot(snapshot));
         state.selected_row = 1;
         state.handle_action(Action::FilterChar('f'));
-        assert_eq!(state.filter_text, "f");
+        assert_eq!(state.filter_text(), "f");
         assert_eq!(state.selected_row, 0);
     }
 
     #[test]
     fn filter_backspace_removes_last_char() {
         let mut state = AppState::new(make_caps(), false);
-        state.filter_text = "fi".to_string();
+        type_filter(&mut state, "fi");
         state.handle_action(Action::FilterBackspace);
-        assert_eq!(state.filter_text, "f");
+        assert_eq!(state.filter_text(), "f");
     }
 
     #[test]
     fn exit_filter_mode_clears_flag_keeps_text() {
         let mut state = AppState::new(make_caps(), false);
         state.overlay = Overlay::Filter;
-        state.filter_text = "fox".to_string();
+        type_filter(&mut state, "fox");
         state.handle_action(Action::ExitFilterMode);
         assert!(matches!(state.overlay, Overlay::None));
-        assert_eq!(state.filter_text, "fox");
+        assert_eq!(state.filter_text(), "fox");
     }
 
     #[test]
@@ -261,7 +344,7 @@ mod tests {
         let mut snapshot = make_snapshot();
         snapshot.processes = vec![make_process(1, "firefox", 0), make_process(2, "bash", 0)];
         state.handle_action(Action::UpdateSnapshot(snapshot));
-        state.filter_text = "fire".to_string();
+        type_filter(&mut state, "fire");
         assert_eq!(state.filtered_len(), 1);
     }
 
@@ -275,7 +358,7 @@ mod tests {
         bash.exe_path = Some("/bin/bash".into());
         snapshot.processes = vec![firefox, bash];
         state.handle_action(Action::UpdateSnapshot(snapshot));
-        state.filter_text = "/opt/firefox".to_string();
+        type_filter(&mut state, "/opt/firefox");
         assert_eq!(state.filtered_len(), 1);
     }
 
@@ -296,8 +379,7 @@ mod tests {
         let mut snapshot = make_snapshot();
         snapshot.processes = vec![make_process(10, "bash", 0), make_process(42, "firefox", 0)];
         state.handle_action(Action::UpdateSnapshot(snapshot));
-        state.filter_text = "fire".into();
-        state.selected_row = 0;
+        type_filter(&mut state, "fire");
         state.handle_action(Action::OpenSelectedProcessDetail);
         assert_eq!(detail(&state), Some((42, false)));
     }

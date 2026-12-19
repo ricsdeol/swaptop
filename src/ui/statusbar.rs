@@ -10,6 +10,7 @@ use ratatui::{
 
 use crate::actions::OpStatus;
 use crate::app::AppState;
+use crate::ui::design;
 
 pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
     let keys: &[(&str, &str)] = &[
@@ -23,17 +24,8 @@ pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
         .iter()
         .flat_map(|(key, description)| {
             [
-                Span::styled(
-                    format!(" {key} "),
-                    Style::default()
-                        .fg(Color::Black)
-                        .bg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    format!(" {description}  "),
-                    Style::default().fg(Color::DarkGray),
-                ),
+                design::key_span(key),
+                design::description_span(&format!(" {description}  ")),
             ]
         })
         .collect();

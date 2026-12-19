@@ -1,65 +1,56 @@
 use std::collections::HashSet;
 use std::time::Instant;
 
-use crate::app::{AppState, PROCESS_HISTORY_LEN};
-use crate::platform::MemSnapshot;
+use crate::app::{AppState, MemoryUsage, PROCESS_HISTORY_LEN};
+use crate::platform::{MemSnapshot, ProcessRow};
 
 impl AppState {
     pub(crate) fn apply_snapshot(&mut self, snapshot: MemSnapshot) {
+        let MemSnapshot {
+            timestamp,
+            ram,
+            swap,
+            devices,
+            processes,
+        } = snapshot;
+
         // 1. History
-        self.push_history(&snapshot);
-        self.push_process_history(&snapshot);
+        let elapsed_secs = timestamp.duration_since(self.start_time).as_secs_f64();
+        self.ram_history
+            .push(elapsed_secs, ram.used, ram.total, self.max_history);
+        self.swap_history
+            .push(elapsed_secs, swap.used, swap.total, self.max_history);
+        self.push_process_history(timestamp, &processes);
 
         // 2. Domain data
-        self.devices = snapshot.devices.clone();
-        self.processes = snapshot.processes.clone();
+        self.devices = devices;
+        self.processes = processes;
 
         // 3. Domain-specific reactions (delegated to other modules)
         self.on_processes_updated();
         self.on_devices_updated();
 
         // 4. Snapshot metadata
-        self.current = Some(snapshot);
+        self.current = Some(MemoryUsage { ram, swap });
         self.last_collect_completed = Instant::now();
 
         // 5. Clear stale errors
         self.clear_stale_errors();
     }
 
-    fn push_history(&mut self, snapshot: &MemSnapshot) {
-        self.ram_history
-            .push_back((snapshot.timestamp, snapshot.ram.used));
-        self.swap_history
-            .push_back((snapshot.timestamp, snapshot.swap.used));
-        while self.ram_history.len() > self.max_history {
-            self.ram_history.pop_front();
-        }
-        while self.swap_history.len() > self.max_history {
-            self.swap_history.pop_front();
-        }
-    }
-
-    fn push_process_history(&mut self, snapshot: &MemSnapshot) {
+    fn push_process_history(&mut self, sampled_at: Instant, processes: &[ProcessRow]) {
         // The bridge skips process collection while the Processes tab is hidden.
-        if snapshot.processes.is_empty() {
+        if processes.is_empty() {
             return;
         }
-        let live_pids: HashSet<u32> = snapshot
-            .processes
-            .iter()
-            .map(|process| process.pid)
-            .collect();
+        let live_pids: HashSet<u32> = processes.iter().map(|process| process.pid).collect();
         self.process_history
             .retain(|pid, _| live_pids.contains(pid));
 
-        for process in &snapshot.processes {
+        for process in processes {
             let history = self.process_history.entry(process.pid).or_default();
-            history
-                .rss_history
-                .push_back((snapshot.timestamp, process.rss));
-            history
-                .swap_history
-                .push_back((snapshot.timestamp, process.swap));
+            history.rss_history.push_back((sampled_at, process.rss));
+            history.swap_history.push_back((sampled_at, process.swap));
             if history.rss_history.len() > PROCESS_HISTORY_LEN {
                 history.rss_history.pop_front();
             }
@@ -87,15 +78,15 @@ mod tests {
     use super::*;
     use crate::actions::Action;
     use crate::app::test_helpers::*;
-    use crate::platform::{SwapDevice, SwapKind};
+    use crate::platform::{SwapDevice, SwapInfo, SwapKind};
 
     #[test]
     fn update_snapshot_appends_to_history() {
         let mut state = AppState::new(make_caps(), false);
-        assert!(state.ram_history.is_empty());
+        assert!(state.ram_history.points().is_empty());
         state.handle_action(Action::UpdateSnapshot(make_snapshot()));
-        assert_eq!(state.ram_history.len(), 1);
-        assert_eq!(state.swap_history.len(), 1);
+        assert_eq!(state.ram_history.points().len(), 1);
+        assert_eq!(state.swap_history.points().len(), 1);
         assert!(state.current.is_some());
     }
 
@@ -106,8 +97,8 @@ mod tests {
         for _ in 0..6 {
             state.handle_action(Action::UpdateSnapshot(make_snapshot()));
         }
-        assert_eq!(state.ram_history.len(), 3);
-        assert_eq!(state.swap_history.len(), 3);
+        assert_eq!(state.ram_history.points().len(), 3);
+        assert_eq!(state.swap_history.points().len(), 3);
     }
 
     #[test]
@@ -149,20 +140,63 @@ mod tests {
     }
 
     #[test]
-    fn history_values_match_snapshot_used_bytes() {
+    fn snapshot_adds_chart_points_in_seconds_since_start_and_percent() {
         let mut state = AppState::new(make_caps(), false);
-        let snapshot = make_snapshot();
-        let expected_ram = snapshot.ram.used;
-        let expected_swap = snapshot.swap.used;
+        let mut snapshot = make_snapshot();
+        state.start_time = snapshot.timestamp - std::time::Duration::from_secs(2);
+        snapshot.ram = SwapInfo::new(16 * 1024, 4 * 1024);
+        snapshot.swap = SwapInfo::new(8 * 1024, 6 * 1024);
+
         state.handle_action(Action::UpdateSnapshot(snapshot));
+
+        assert_eq!(state.ram_history.points(), &[(2.0, 25.0)]);
+        assert_eq!(state.swap_history.points(), &[(2.0, 75.0)]);
+    }
+
+    #[test]
+    fn snapshot_keeps_the_latest_totals_in_current() {
+        let mut state = AppState::new(make_caps(), false);
+        let mut snapshot = make_snapshot();
+        snapshot.ram = SwapInfo::new(16 * 1024, 4 * 1024);
+        snapshot.swap = SwapInfo::new(8 * 1024, 6 * 1024);
+        snapshot.devices = vec![make_device("/dev/sda2"), make_device("/swapfile")];
+
+        state.handle_action(Action::UpdateSnapshot(snapshot));
+
+        let current = state.current.as_ref().unwrap();
+        assert_eq!((current.ram.total, current.ram.used), (16 * 1024, 4 * 1024));
         assert_eq!(
-            state.ram_history.back().map(|(_, v)| *v),
-            Some(expected_ram)
+            (current.swap.total, current.swap.used),
+            (8 * 1024, 6 * 1024)
         );
+        let device_paths: Vec<_> = state
+            .devices
+            .iter()
+            .map(|device| device.path.clone())
+            .collect();
         assert_eq!(
-            state.swap_history.back().map(|(_, v)| *v),
-            Some(expected_swap)
+            device_paths,
+            vec![
+                std::path::PathBuf::from("/dev/sda2"),
+                std::path::PathBuf::from("/swapfile")
+            ]
         );
+    }
+
+    #[test]
+    fn a_swap_total_change_rescales_the_swap_chart() {
+        let mut state = AppState::new(make_caps(), false);
+        let mut first = make_snapshot();
+        state.start_time = first.timestamp;
+        first.swap = SwapInfo::new(4 * 1024, 2 * 1024);
+        let mut second = make_snapshot();
+        second.timestamp = first.timestamp + std::time::Duration::from_secs(1);
+        second.swap = SwapInfo::new(8 * 1024, 2 * 1024);
+
+        state.handle_action(Action::UpdateSnapshot(first));
+        state.handle_action(Action::UpdateSnapshot(second));
+
+        assert_eq!(state.swap_history.points(), &[(0.0, 25.0), (1.0, 25.0)]);
     }
 
     #[test]

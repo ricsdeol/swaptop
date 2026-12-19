@@ -207,8 +207,7 @@ fn probe_swap_device(path: &Path) -> Option<SwapDevice> {
     if !has_swap_magic(&mut file).ok()? {
         return None;
     }
-    // `metadata().len()` returns 0 for block devices on Linux, so query the
-    // real size via the BLKGETSIZE64 ioctl on the open fd.
+    // `metadata().len()` returns 0 for block devices on Linux, so ask the open fd.
     let size = block_device_size(&file)?;
     Some(SwapDevice {
         path: path.to_path_buf(),
@@ -220,17 +219,12 @@ fn probe_swap_device(path: &Path) -> Option<SwapDevice> {
     })
 }
 
-/// Return the size in bytes of a block device via `BLKGETSIZE64`.
+/// Size in bytes of the open device. For a block device the kernel reports its capacity
+/// as the end offset, the same value `BLKGETSIZE64` returns.
 fn block_device_size(file: &std::fs::File) -> Option<u64> {
-    use std::os::unix::io::AsRawFd;
-    // BLKGETSIZE64 = _IOR(0x12, 114, size_t) = 0x80081272 on Linux.
-    const BLKGETSIZE64: nix::libc::c_ulong = 0x8008_1272;
-    let fd = file.as_raw_fd();
-    let mut size: u64 = 0;
-    // SAFETY: `fd` is a valid open file descriptor for a block device;
-    // `size` is a valid mutable u64 pointer matching the ioctl's size_t out-param.
-    let return_code = unsafe { nix::libc::ioctl(fd, BLKGETSIZE64, &mut size as *mut u64) };
-    if return_code == 0 { Some(size) } else { None }
+    use std::io::{Seek, SeekFrom};
+    let mut handle = file;
+    handle.seek(SeekFrom::End(0)).ok()
 }
 
 fn signal_target(pid: u32) -> std::result::Result<nix::unistd::Pid, SignalRefused> {
@@ -259,6 +253,22 @@ mod tests {
     use super::*;
     use crate::test_support::TempDir;
     use rstest::rstest;
+
+    #[rstest]
+    #[case::empty(0)]
+    #[case::one_page(4096)]
+    #[case::odd_size(12_345)]
+    fn block_device_size_reports_the_file_length(#[case] length: u64) {
+        let temp_dir = TempDir::new();
+        let path = temp_dir.join("device.img");
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(length)
+            .unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+
+        assert_eq!(block_device_size(&file), Some(length));
+    }
 
     #[rstest]
     #[case::process_group(0, SignalRefused::ProcessGroup)]

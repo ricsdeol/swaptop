@@ -84,17 +84,24 @@ async fn run(
             }
 
             _ = frame_tick.tick() => {
-                terminal.draw(|frame| ui::render(frame, &state))?;
+                if state.take_redraw() {
+                    terminal.draw(|frame| ui::render(frame, &state))?;
+                }
                 continue;
             }
 
             event = events.next() => match event {
                 Some(Ok(CrosstermEvent::Key(key))) => {
+                    state.request_redraw();
                     let key_context = input::KeyContext::from_state(&state);
                     match input::resolve_key(key, &key_context) {
                         Some(action) => action,
                         None => continue,
                     }
+                }
+                Some(Ok(CrosstermEvent::Resize(..))) => {
+                    state.request_redraw();
+                    continue;
                 }
                 Some(Ok(_)) => continue,
                 Some(Err(error)) => return Err(error.into()),
