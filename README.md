@@ -42,7 +42,7 @@ and the keybinding status bar at the bottom.*
 ## Requirements
 
 - **Linux** (primary target — all features available)
-- Rust toolchain ≥ 1.85 (edition 2024)
+- Rust toolchain ≥ 1.95 (edition 2024)
 - Root privileges for swap control operations (`swapon`, `swapoff`, create swap)
 
 > macOS, BSD and Windows support is planned. Only Linux is supported today.
