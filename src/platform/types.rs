@@ -176,8 +176,17 @@ pub struct CreateSwapRequest {
 /// Progress events emitted by the platform backend during create-swap.
 #[derive(Debug, Clone)]
 pub enum CreateSwapProgress {
-    StepUpdate { step: StepId, status: StepStatus },
-    ConfirmActivateOnly { path: PathBuf, size_bytes: u64 },
+    StepUpdate {
+        step: StepId,
+        status: StepStatus,
+    },
+    ConfirmActivateOnly {
+        path: PathBuf,
+        size_bytes: u64,
+    },
+    /// Sent by the bridge when the job thread returns, panic included, so a job that dies
+    /// without reporting a final status cannot leave the wizard stuck in progress.
+    JobEnded,
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────

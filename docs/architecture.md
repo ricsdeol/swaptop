@@ -297,7 +297,7 @@ flowchart LR
     LX -.->|"implements"| PF
 
     subgraph Bridge
-        BRIDGE["platform_bridge.rs<br/>one thread per CreateSwapJob<br/>cancelled and joined, at most 2s, on Shutdown"]
+        BRIDGE["platform_bridge.rs<br/>one thread per CreateSwapJob<br/>cancelled on Shutdown, waited for at most 2s"]
     end
 ```
 
@@ -314,7 +314,7 @@ flowchart LR
 | `Enter` on Submit | `CreateSwapSubmit` → reducer valida e devolve `PlatformCommand::CreateSwap(CreateSwapRequest)` | `app/create_swap.rs` → bridge → `linux/create_swap.rs` |
 | `Esc` (form, activate-only prompt, or progress after every step succeeded) | `CloseCreateSwap` | `app/create_swap.rs` |
 | `Esc` (progress with a failed step) | `CreateSwapReturnToForm` | `app/create_swap.rs` |
-| `Esc` (progress while the creation runs) | nothing: `input.rs` emits no action and the reducer ignores `CloseCreateSwap` (`CreationOutcome::Running`) | `create_swap.rs` |
+| `Esc` (progress while the creation runs) | nothing: `input.rs` emits no action and the reducer ignores `CloseCreateSwap` (`CreationOutcome::Running`) | `input.rs` → `app/create_swap.rs` |
 
 ---
 

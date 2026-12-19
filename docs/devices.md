@@ -87,13 +87,18 @@ failure leaves the finished swap file in place, ready to activate later. If the
 path already holds a swap file, the wizard offers to activate it instead of
 overwriting, even when the disk has no room for a new file of that size.
 
-While the steps run, `Esc` does nothing; once every step is done it closes the
-wizard, and after a failed step it returns to the form. No key quits
-mid-creation (not even `Ctrl+C`), but a SIGINT, SIGTERM or SIGHUP cancels the
-job: it stops before the next step (or the next zero-fill block), removes the
-file this run created, and shows the cancellation on the current step. swaptop waits at most 2 seconds for that
-cleanup before exiting. A cancel after `mkswap` keeps the finished swap file and
-skips `swapon`.
+While the steps run, `Esc` and `Ctrl+C` do nothing; once every step is done `Esc`
+closes the wizard, after a failed step it returns to the form, and in both cases
+`Ctrl+C` quits again. If the job thread dies without reporting, the step it was on
+is marked failed so the wizard does not stay stuck.
+
+A SIGINT, SIGTERM or SIGHUP cancels the job. Cancellation is checked between
+steps and between zero-fill blocks, not inside a syscall, so an operation already
+running (`mkswap` or `swapon` included) may still finish. Cancellation seen before
+`mkswap` starts removes the file this run created; seen after `mkswap`, it keeps
+the finished swap file and skips `swapon`. swaptop waits at most 2 seconds for that
+cleanup; a job still running after that is left behind when swaptop exits, and its
+partial file may stay on disk.
 
 ## Platform notes
 

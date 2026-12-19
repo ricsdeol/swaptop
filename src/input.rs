@@ -99,7 +99,7 @@ pub fn resolve_key(key: KeyEvent, key_context: &KeyContext) -> Option<Action> {
     let creating_swap = matches!(
         &key_context.overlay,
         OverlayContext::CreateSwap(CreateSwapContext {
-            mode: CreateSwapModeKind::Progress(_),
+            mode: CreateSwapModeKind::Progress(CreationOutcome::Running),
             ..
         })
     );
@@ -730,6 +730,16 @@ mod tests {
                 completions_showing: false,
             }),
         )
+    }
+
+    #[rstest::rstest]
+    #[case::after_success(CreationOutcome::Succeeded)]
+    #[case::after_a_failed_step(CreationOutcome::Failed)]
+    fn ctrl_c_quits_once_the_creation_has_ended(#[case] outcome: CreationOutcome) {
+        assert!(matches!(
+            resolve_key(ctrl('c'), &progress_context(outcome)),
+            Some(Action::Quit)
+        ));
     }
 
     #[test]

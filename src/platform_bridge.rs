@@ -25,10 +25,15 @@ impl std::error::Error for BridgeClosed {}
 
 /// How long shutdown waits for a cancelled create-swap job to remove its partial file.
 const CREATE_SWAP_SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+/// Extra time, past the create-swap grace, for the bridge thread to finish what it is doing.
+const BRIDGE_EXIT_MARGIN: Duration = Duration::from_secs(1);
 
 pub struct PlatformBridge {
     cmd_tx: std::sync::mpsc::Sender<PlatformCommand>,
     thread: std::thread::JoinHandle<()>,
+    /// Never sent on: it disconnects when the bridge thread ends.
+    finished_rx: std::sync::mpsc::Receiver<()>,
+    exit_wait: Duration,
 }
 
 impl PlatformBridge {
@@ -45,7 +50,9 @@ impl PlatformBridge {
         create_swap_grace: Duration,
     ) -> Self {
         let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
+        let (finished_tx, finished_rx) = std::sync::mpsc::channel::<()>();
         let thread = std::thread::spawn(move || {
+            let _finished_tx = finished_tx;
             let mut create_swap_jobs = CreateSwapJobs::default();
             while let Ok(command) = cmd_rx.recv() {
                 match command {
@@ -93,7 +100,12 @@ impl PlatformBridge {
             }
             create_swap_jobs.cancel_and_wait(create_swap_grace);
         });
-        Self { cmd_tx, thread }
+        Self {
+            cmd_tx,
+            thread,
+            finished_rx,
+            exit_wait: create_swap_grace + BRIDGE_EXIT_MARGIN,
+        }
     }
 
     /// A collection in flight would hide a dead thread (its `CollectFinished` never comes, so
@@ -111,9 +123,12 @@ impl PlatformBridge {
     }
 
     /// Stops the bridge and waits for it, so a create-swap job gets to clean up before exit.
+    /// The wait is bounded: a device op stuck in `swapoff` must not keep swaptop from exiting.
     pub fn shutdown(self) {
         let _ = self.cmd_tx.send(PlatformCommand::Shutdown);
-        let _ = self.thread.join();
+        if let Err(RecvTimeoutError::Disconnected) = self.finished_rx.recv_timeout(self.exit_wait) {
+            let _ = self.thread.join();
+        }
     }
 
     fn handle_collect(
@@ -203,9 +218,13 @@ impl CreateSwapJobs {
         let progress_action_tx = action_tx.clone();
         let thread = std::thread::spawn(move || {
             let _finished_tx = finished_tx;
-            job(&cancel, &mut |progress| {
+            let mut report = |progress| {
                 let _ = progress_action_tx.send(Action::CreateSwapProgress(progress));
-            });
+            };
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                job(&cancel, &mut report);
+            }));
+            report(crate::platform::CreateSwapProgress::JobEnded);
         });
         self.running.push(RunningJob {
             thread,
@@ -264,6 +283,8 @@ mod tests {
         cache_invalidations: Arc<AtomicUsize>,
         create_swap_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
         create_swap_waits_for_cancel: bool,
+        create_swap_panics: bool,
+        swap_off_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
         create_swap_requests: Arc<Mutex<Vec<CreateSwapRequest>>>,
         refuse_deletion: bool,
         delete_calls: Arc<Mutex<Vec<PathBuf>>>,
@@ -295,6 +316,8 @@ mod tests {
                 cache_invalidations: Arc::new(AtomicUsize::new(0)),
                 create_swap_gate: Mutex::new(None),
                 create_swap_waits_for_cancel: false,
+                create_swap_panics: false,
+                swap_off_gate: Mutex::new(None),
                 create_swap_requests: Arc::default(),
                 refuse_deletion: false,
                 delete_calls: Arc::default(),
@@ -372,6 +395,9 @@ mod tests {
         }
         fn swap_off(&self, _device: &Path) -> crate::platform::Result<()> {
             self.swap_off_calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(release) = self.swap_off_gate.lock().unwrap().take() {
+                let _ = release.recv();
+            }
             if self.fail_swap_off {
                 return Err(io::Error::other("mock swapoff error").into());
             }
@@ -404,6 +430,15 @@ mod tests {
         }
         fn prepare_create_swap(&self, request: CreateSwapRequest) -> CreateSwapJob {
             self.create_swap_requests.lock().unwrap().push(request);
+            if self.create_swap_panics {
+                return Box::new(|_cancel, report| {
+                    report(CreateSwapProgress::StepUpdate {
+                        step: StepId::TargetFile,
+                        status: StepStatus::Running,
+                    });
+                    panic!("create swap job crashed");
+                });
+            }
             if self.create_swap_waits_for_cancel {
                 return Box::new(|cancel, report| {
                     report(CreateSwapProgress::StepUpdate {
@@ -951,6 +986,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_finished_create_swap_job_reports_that_it_ended() {
+        let (bridge, mut action_rx) = start_bridge(MockBackend::healthy());
+
+        bridge.send(create_swap_command()).unwrap();
+
+        assert_first_step(next_action(&mut action_rx).await, StepStatus::Running);
+        assert_first_step(next_action(&mut action_rx).await, StepStatus::Done);
+        assert!(matches!(
+            next_action(&mut action_rx).await,
+            Action::CreateSwapProgress(CreateSwapProgress::JobEnded)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_create_swap_job_that_panics_still_reports_that_it_ended() {
+        let backend = MockBackend {
+            create_swap_panics: true,
+            ..MockBackend::healthy()
+        };
+        let (bridge, mut action_rx) = start_bridge(backend);
+
+        bridge.send(create_swap_command()).unwrap();
+
+        assert_first_step(next_action(&mut action_rx).await, StepStatus::Running);
+        assert!(matches!(
+            next_action(&mut action_rx).await,
+            Action::CreateSwapProgress(CreateSwapProgress::JobEnded)
+        ));
+    }
+
+    #[tokio::test]
     async fn collect_completes_while_create_swap_is_running() {
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let (bridge, mut action_rx) = start_bridge(MockBackend::with_create_swap_gate(release_rx));
@@ -1066,6 +1132,38 @@ mod tests {
             "shutdown waited for a job that ignores cancellation"
         );
         assert!(first_step(StepStatus::Done)(&recv_action(&mut action_rx)));
+    }
+
+    #[test]
+    fn shutdown_does_not_wait_forever_for_a_device_op_stuck_in_swapoff() {
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (action_tx, _action_rx) = tokio::sync::mpsc::unbounded_channel();
+        let backend = MockBackend {
+            swap_off_gate: Mutex::new(Some(release_rx)),
+            ..MockBackend::healthy()
+        };
+        let bridge = PlatformBridge::spawn_with_grace(
+            Box::new(backend),
+            action_tx,
+            std::time::Duration::ZERO,
+        );
+        bridge
+            .send(PlatformCommand::DeviceOp {
+                path: "/dev/sda2".into(),
+                kind: DeviceOpKind::Off,
+                priority: None,
+            })
+            .unwrap();
+
+        let (shut_down_tx, shut_down_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            bridge.shutdown();
+            let _ = shut_down_tx.send(());
+        });
+
+        let returned = shut_down_rx.recv_timeout(std::time::Duration::from_secs(5));
+        release_tx.send(()).unwrap();
+        assert!(returned.is_ok(), "shutdown waited for a blocked swapoff");
     }
 
     #[rstest]

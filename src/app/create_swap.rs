@@ -192,6 +192,17 @@ impl AppState {
                     };
                 }
             }
+            CreateSwapProgress::JobEnded => {
+                if let CreateSwapMode::Progress { steps, .. } = &mut modal.mode
+                    && CreationOutcome::of(steps) == CreationOutcome::Running
+                    && let Some(unfinished) = steps
+                        .iter_mut()
+                        .find(|step| step.status != StepStatus::Done)
+                {
+                    unfinished.status =
+                        StepStatus::Error("creation stopped unexpectedly".to_string());
+                }
+            }
         }
     }
 
@@ -311,6 +322,49 @@ mod tests {
             step,
             status,
         }));
+    }
+
+    fn steps_of(state: &AppState) -> Vec<(StepId, StepStatus)> {
+        match state.create_swap_modal().map(|modal| &modal.mode) {
+            Some(CreateSwapMode::Progress { steps, .. }) => steps
+                .iter()
+                .map(|step| (step.id, step.status.clone()))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_job_that_ends_mid_creation_fails_the_step_it_was_on() {
+        let mut state = state_creating();
+        report(&mut state, StepId::TargetFile, StepStatus::Done);
+        report(&mut state, StepId::DiskSpace, StepStatus::Running);
+
+        state.handle_action(Action::CreateSwapProgress(CreateSwapProgress::JobEnded));
+
+        let steps = steps_of(&state);
+        assert_eq!(steps[0], (StepId::TargetFile, StepStatus::Done));
+        assert_eq!(
+            steps[1],
+            (
+                StepId::DiskSpace,
+                StepStatus::Error("creation stopped unexpectedly".to_string())
+            )
+        );
+        assert_eq!(steps[2], (StepId::Filesystem, StepStatus::Pending));
+    }
+
+    #[test]
+    fn a_job_that_ends_after_reporting_every_step_changes_nothing() {
+        let mut state = state_creating();
+        for step in StepId::ALL {
+            report(&mut state, step, StepStatus::Done);
+        }
+        let before = steps_of(&state);
+
+        state.handle_action(Action::CreateSwapProgress(CreateSwapProgress::JobEnded));
+
+        assert_eq!(steps_of(&state), before);
     }
 
     #[test]
