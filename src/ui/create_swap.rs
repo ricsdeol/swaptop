@@ -120,7 +120,6 @@ fn render_form(frame: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: 
     };
     frame.render_widget(Paragraph::new(hint_or_error), rows[7]);
 
-    // Place the real terminal cursor on the focused text field.
     let cursor_input: Option<(&tui_input::Input, u16)> = match focused {
         CreateSwapField::Path => Some((&modal.path_input, rows[0].y)),
         CreateSwapField::Size => Some((&modal.size_input, rows[1].y)),
@@ -128,18 +127,14 @@ fn render_form(frame: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: 
         _ => None,
     };
     if let Some((input, row_y)) = cursor_input {
-        // label is 9 chars + 1 space = 10, then "[" bracket = 1, then visual cursor offset
-        let label_width = 9_u16 + 1; // label + space
-        let bracket = 1_u16; // opening "["
-        // Clamp to the visible field width (30 chars) so the cursor stays inside the "[]" span.
+        let label_width = 9_u16 + 1;
+        let bracket = 1_u16;
         let visual_col = cursor_column(input).min(30);
         let cursor_x = inner.x + label_width + bracket + visual_col;
         frame.set_cursor_position((cursor_x, row_y));
     }
 
-    // Render autocomplete popup if completions are showing.
     if !modal.completions.is_empty() {
-        // Anchor = the Path value span area (row 0), offset for label+space+bracket
         let popup_anchor = Rect::new(inner.x + 10, rows[0].y, 32, 1);
         render_completions_popup(
             frame,
@@ -331,8 +326,6 @@ fn truncate_tail(path: &str, max_chars: usize) -> String {
 fn cursor_column(input: &tui_input::Input) -> u16 {
     u16::try_from(input.visual_cursor()).unwrap_or(u16::MAX)
 }
-
-// ── Tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {

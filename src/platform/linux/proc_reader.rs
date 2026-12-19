@@ -206,8 +206,6 @@ mod tests {
     use super::*;
     use rstest::rstest;
 
-    // ── parse_status tests ────────────────────────────────────────────────────
-
     #[test]
     fn parse_status_extracts_all_fields() {
         let content = "\
@@ -297,8 +295,6 @@ VmSwap:\t       0 kB
         assert_eq!(status_info.swap, 0);
     }
 
-    // ── parse_stat_cpu_ticks tests ────────────────────────────────────────────
-
     #[test]
     fn parse_stat_extracts_utime_plus_stime() {
         let content = "1234 (firefox) S 1000 1234 1234 0 -1 4194304 \
@@ -350,8 +346,6 @@ VmSwap:\t       0 kB
         let firefox = parse_status(FIREFOX_STATUS).unwrap();
         assert!(!is_kernel_thread(1234, firefox.parent_pid));
     }
-
-    // ── parse_stat_threads tests ────────────────────────────────────────────
 
     #[test]
     fn parse_stat_threads_extracts_state_and_num_threads() {

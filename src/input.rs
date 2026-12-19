@@ -381,8 +381,6 @@ mod tests {
         resolve_key(key_event, &context(tab, overlay))
     }
 
-    // ── Sort column ──────────────────────────────────────────────────────
-
     #[test]
     fn sort_column_cycles_through_all_columns() {
         assert_eq!(next_sort_column(SortColumn::Swap), SortColumn::Cpu);
@@ -392,8 +390,6 @@ mod tests {
         assert_eq!(next_sort_column(SortColumn::User), SortColumn::Rss);
         assert_eq!(next_sort_column(SortColumn::Rss), SortColumn::Swap);
     }
-
-    // ── Filter mode ──────────────────────────────────────────────────────
 
     #[test]
     fn filter_mode_captures_printable_chars() {
@@ -418,8 +414,6 @@ mod tests {
         let action = resolve_key_in_tab(key(KeyCode::Backspace), Tab::Processes, true);
         assert!(matches!(action, Some(Action::FilterBackspace)));
     }
-
-    // ── Global keys ──────────────────────────────────────────────────────
 
     #[test]
     fn global_quit_keys_work_from_any_tab() {
@@ -461,8 +455,6 @@ mod tests {
         assert!(action.is_none());
     }
 
-    // ── Tab-specific keys ────────────────────────────────────────────────
-
     #[test]
     fn process_tab_keys_only_fire_on_process_tab() {
         let on_processes = resolve_key_in_tab(key(KeyCode::Char('j')), Tab::Processes, false);
@@ -476,8 +468,6 @@ mod tests {
         let action = resolve_key_in_tab(key(KeyCode::Char('/')), Tab::Processes, false);
         assert!(matches!(action, Some(Action::EnterFilterMode)));
     }
-
-    // ── Confirmation bound to the requested device ──────────────────────
 
     fn snapshot_with_devices(device_paths: &[&str]) -> crate::platform::MemSnapshot {
         crate::platform::MemSnapshot {
@@ -615,8 +605,6 @@ mod tests {
 
         assert!(matches!(action, Some(Action::Quit)), "got {action:?}");
     }
-
-    // ── ConfirmOffDelete kind selection ──────────────────────────────────
 
     fn make_off_delete_ctx(active: bool, delete_file: bool) -> KeyContext {
         context(

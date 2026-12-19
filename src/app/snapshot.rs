@@ -14,7 +14,6 @@ impl AppState {
             processes,
         } = snapshot;
 
-        // 1. History
         let elapsed_secs = timestamp.duration_since(self.start_time).as_secs_f64();
         self.ram_history
             .push(elapsed_secs, ram.used, ram.total, self.max_history);
@@ -22,19 +21,15 @@ impl AppState {
             .push(elapsed_secs, swap.used, swap.total, self.max_history);
         self.push_process_history(timestamp, &processes);
 
-        // 2. Domain data
         self.devices = devices;
         self.processes = processes;
 
-        // 3. Domain-specific reactions (delegated to other modules)
         self.on_processes_updated();
         self.on_devices_updated();
 
-        // 4. Snapshot metadata
         self.current = Some(MemoryUsage { ram, swap });
         self.last_collect_completed = Instant::now();
 
-        // 5. Clear stale errors
         self.clear_stale_errors();
     }
 
@@ -70,8 +65,6 @@ impl AppState {
         }
     }
 }
-
-// ── Tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {

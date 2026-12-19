@@ -30,8 +30,6 @@ fn build_overview_layout(area: Rect) -> std::rc::Rc<[Rect]> {
         .split(area)
 }
 
-// ── Gauges ────────────────────────────────────────────────────────────────────
-
 fn render_gauges(frame: &mut Frame, area: Rect, state: &AppState) {
     let rows = Layout::default()
         .direction(Direction::Vertical)
@@ -117,8 +115,6 @@ fn filled_columns(width: u16, ratio: f64) -> u16 {
     let filled = filled as u16;
     filled.min(width)
 }
-
-// ── Combined history chart ────────────────────────────────────────────────────
 
 fn render_chart(frame: &mut Frame, area: Rect, state: &AppState) {
     let now_secs = state.start_time.elapsed().as_secs_f64();
@@ -237,8 +233,6 @@ fn overlap_runs(
     }
     runs
 }
-
-// ── Device summary line ───────────────────────────────────────────────────────
 
 fn render_device_summary(frame: &mut Frame, area: Rect, state: &AppState) {
     let count = state.devices.len();

@@ -189,8 +189,6 @@ pub enum CreateSwapProgress {
     JobEnded,
 }
 
-// ── Tests ─────────────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod tests {
     use super::*;

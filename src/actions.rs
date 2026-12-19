@@ -52,8 +52,6 @@ pub enum SortDir {
     Desc,
 }
 
-// ── Actions ───────────────────────────────────────────────────────────────────
-
 #[derive(Debug, Clone)]
 pub enum Action {
     // Global

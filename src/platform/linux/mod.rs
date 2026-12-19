@@ -178,8 +178,6 @@ fn discover_inactive_devices(active_paths: &HashSet<PathBuf>) -> Vec<SwapDevice>
     devices
 }
 
-// ── Parsing ───────────────────────────────────────────────────────────────────
-
 /// Parse the contents of `/proc/swaps` into a list of `SwapDevice`s.
 ///
 /// Exposed as `pub(crate)` so it can be unit-tested without touching the
@@ -306,8 +304,6 @@ fn is_block_device(path: &Path) -> bool {
         })
         .unwrap_or(false)
 }
-
-// ── Tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {

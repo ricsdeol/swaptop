@@ -578,8 +578,6 @@ mod tests {
         }
     }
 
-    // ── Device operations ─────────────────────────────────────────────────────
-
     fn run_device_op(backend: MockBackend, path: &Path, kind: DeviceOpKind) -> DeviceOp {
         run_device_op_with_priority(backend, path, kind, None)
     }

@@ -5,15 +5,11 @@ use crate::app::{AppState, ConfirmOffDelete, Overlay, RunningDeviceOp};
 use crate::commands::PlatformCommand;
 
 impl AppState {
-    // ── Callback para snapshot.rs ─────────────────────────────────────────────
-
     pub(crate) fn on_devices_updated(&mut self) {
         if !self.devices.is_empty() {
             self.selected_dev = self.selected_dev.min(self.devices.len() - 1);
         }
     }
-
-    // ── Handlers ─────────────────────────────────────────────────────────────
 
     pub(crate) fn handle_device_up(&mut self) {
         self.selected_dev = self.selected_dev.saturating_sub(1);
@@ -103,8 +99,6 @@ impl AppState {
         self.close_overlay_if(|overlay| matches!(overlay, Overlay::ConfirmOffDelete(_)));
     }
 }
-
-// ── Tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {

@@ -155,8 +155,6 @@ impl Default for CreateSwapModal {
     }
 }
 
-// ── Tests ─────────────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod tests {
     use super::*;

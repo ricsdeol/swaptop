@@ -25,8 +25,6 @@ const MKSWAP_CANDIDATES: &[&str] = &[
     "/bin/mkswap",
 ];
 
-// ── Pure helper functions ─────────────────────────────────────────────────────
-
 /// Parse `/proc/mounts` content and return the filesystem type covering `target`.
 ///
 /// Picks the longest mount-point prefix that is a parent of `target`.
@@ -60,10 +58,7 @@ pub fn detect_fs_type(mounts_content: &str, target: &std::path::Path) -> Option<
 
 /// Given the filesystem type, decide between preallocating and writing zeros.
 pub fn allocator_for_fs(fs_type: &str) -> Allocator {
-    // btrfs writes zeros because preallocated extents are rejected for swap
-    // (swapon fails with EINVAL). The user must additionally disable COW on the
-    // target file (`chattr +C`) before running swaptop; we do not do that
-    // automatically because it only takes effect on empty files.
+    // btrfs needs zero fill and a user-set `chattr +C`: docs/adr/0001-btrfs-swap-files-are-zero-filled.md
     match fs_type {
         "ext2" | "ext3" | "ext4" | "xfs" | "f2fs" => Allocator::Fallocate,
         _ => Allocator::ZeroFill,
@@ -84,8 +79,6 @@ impl Allocator {
         }
     }
 }
-
-// ── External tools ────────────────────────────────────────────────────────────
 
 /// The two operations that touch the running system, so tests never run them for real.
 trait SwapCommands {
@@ -115,8 +108,6 @@ fn resolve_mkswap(candidates: &[&str]) -> Option<PathBuf> {
         .map(PathBuf::from)
         .find(|candidate| candidate.is_file())
 }
-
-// ── Background step runner ────────────────────────────────────────────────────
 
 /// Run all create-swap steps. Reports progress through `report`.
 pub fn run_create_swap_steps(
@@ -439,8 +430,6 @@ fn run_cmd(command: &mut StdCommand) -> std::result::Result<(), CommandError> {
     }
 }
 
-// ── Tests ─────────────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -542,8 +531,6 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
     fn allocator_for_fs_chooses_by_filesystem(#[case] fs_type: &str, #[case] expected: Allocator) {
         assert_eq!(allocator_for_fs(fs_type), expected);
     }
-
-    // ── Helpers ───────────────────────────────────────────────────────────────
 
     const MIB: u64 = 1024 * 1024;
 
@@ -673,8 +660,6 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
         activate_after: true,
     };
 
-    // ── disk space ────────────────────────────────────────────────────────────
-
     #[rstest]
     #[case::one_mib(MIB, 1_153_433)]
     #[case::max_saturates(u64::MAX, u64::MAX)]
@@ -702,8 +687,6 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
             Err(PlatformError::FreeSpace(_))
         ));
     }
-
-    // ── check_target_file ─────────────────────────────────────────────────────
 
     #[test]
     fn check_target_file_reports_missing_file() {
@@ -780,8 +763,6 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
         ));
     }
 
-    // ── create_private_file ───────────────────────────────────────────────────
-
     #[test]
     fn create_private_file_creates_file_with_mode_0600() {
         let directory = TempDir::new();
@@ -814,8 +795,6 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
         assert!(create_private_file(&link).is_err());
         assert_eq!(fs::read(&victim).unwrap(), b"precious");
     }
-
-    // ── allocation ────────────────────────────────────────────────────────────
 
     #[rstest]
     #[case::fallocate(Allocator::Fallocate)]
@@ -871,8 +850,6 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
         assert_eq!(is_preallocation_unsupported(errno), expected);
     }
 
-    // ── CreatedFileGuard ──────────────────────────────────────────────────────
-
     #[test]
     fn guard_removes_file_when_dropped_armed() {
         let directory = TempDir::new();
@@ -893,8 +870,6 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
         assert!(path.exists());
     }
 
-    // ── resolve_mkswap ────────────────────────────────────────────────────────
-
     #[test]
     fn resolve_mkswap_returns_first_existing_candidate() {
         let directory = TempDir::new();
@@ -913,8 +888,6 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
         let missing = directory.join("absent");
         assert_eq!(resolve_mkswap(&[missing.to_str().unwrap()]), None);
     }
-
-    // ── run_steps ─────────────────────────────────────────────────────────────
 
     #[test]
     fn disk_space_errors_when_parent_dir_missing() {

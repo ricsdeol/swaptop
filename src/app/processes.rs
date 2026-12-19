@@ -4,8 +4,6 @@ use crate::actions::{SortColumn, SortDir};
 use crate::app::{AppState, Overlay};
 
 impl AppState {
-    // ── Callback para snapshot.rs ─────────────────────────────────────────────
-
     pub(crate) fn on_processes_updated(&mut self) {
         self.sort_processes();
         let len = self.filtered_len();
@@ -15,8 +13,6 @@ impl AppState {
             0
         };
     }
-
-    // ── Handlers ─────────────────────────────────────────────────────────────
 
     pub(crate) fn handle_navigate_up(&mut self) {
         self.selected_row = self.selected_row.saturating_sub(1);
@@ -120,8 +116,6 @@ impl AppState {
         }
     }
 }
-
-// ── Tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {

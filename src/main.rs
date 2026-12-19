@@ -1,4 +1,11 @@
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+#![cfg_attr(
+    test,
+    expect(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        reason = "tests fail by panicking, so unwrap and expect are the assertion"
+    )
+)]
 
 use std::time::{Duration, Instant};
 
