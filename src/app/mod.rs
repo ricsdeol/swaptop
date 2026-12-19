@@ -2,22 +2,46 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::time::Instant;
 
-use crate::actions::{Action, DeviceOp, DeviceOpKind, SortColumn, SortDir};
+use crate::actions::{Action, DeviceOp, PendingDeviceOp, SortColumn, SortDir};
+use crate::commands::PlatformCommand;
 use crate::create_swap::CreateSwapModal;
 use crate::platform::{Capabilities, MemSnapshot, ProcessRow, SwapDevice};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Overview,
     Processes,
     Devices,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfirmOffDelete {
     pub path: PathBuf,
     pub delete_file: bool,
     pub active: bool,
+}
+
+/// The modal or exclusive mode that owns the keyboard. One at a time: opening another
+/// while one is open does nothing, and closing returns to `None`.
+#[derive(Debug, Default)]
+pub enum Overlay {
+    #[default]
+    None,
+    Filter,
+    ConfirmDeviceOp(PendingDeviceOp),
+    ConfirmOffDelete(ConfirmOffDelete),
+    CreateSwap(Box<CreateSwapModal>),
+    ProcessDetail {
+        pid: u32,
+        confirm_kill: bool,
+    },
+}
+
+/// The device operation the bridge is running, or the last one it finished.
+#[derive(Debug, Clone)]
+pub struct RunningDeviceOp {
+    pub op: DeviceOp,
+    pub started: Instant,
 }
 
 pub const PROCESS_HISTORY_LEN: usize = 900;
@@ -40,27 +64,22 @@ pub struct AppState {
     pub start_time: Instant,
     pub should_quit: bool,
     pub selected_dev: usize,
-    pub device_op: Option<DeviceOp>,
-    pub confirm_action: Option<DeviceOpKind>,
+    pub device_op: Option<RunningDeviceOp>,
     pub processes: Vec<ProcessRow>,
     pub sort_col: SortColumn,
     pub sort_dir: SortDir,
     pub selected_row: usize,
+    /// Kept after the filter mode closes, so the table stays filtered.
     pub filter_text: String,
-    pub filter_mode: bool,
-    pub create_swap_modal: Option<CreateSwapModal>,
-    pub confirm_off_delete: Option<ConfirmOffDelete>,
+    pub overlay: Overlay,
     pub is_root: bool,
     pub collect_in_progress: bool,
     pub last_collect_completed: Instant,
-    pub device_op_started: Option<Instant>,
     pub process_history: HashMap<u32, ProcessHistory>,
-    pub selected_process_detail: Option<u32>,
-    pub process_detail_confirm_kill: bool,
 }
 
 impl AppState {
-    pub fn new(capabilities: Capabilities) -> Self {
+    pub fn new(capabilities: Capabilities, is_root: bool) -> Self {
         Self {
             active_tab: Tab::Overview,
             ram_history: VecDeque::new(),
@@ -74,23 +93,58 @@ impl AppState {
             should_quit: false,
             selected_dev: 0,
             device_op: None,
-            confirm_action: None,
             processes: Vec::new(),
             sort_col: SortColumn::Swap,
             sort_dir: SortDir::Desc,
             selected_row: 0,
             filter_text: String::new(),
-            filter_mode: false,
-            create_swap_modal: None,
-            confirm_off_delete: None,
-            is_root: nix::unistd::geteuid().is_root(),
+            overlay: Overlay::None,
+            is_root,
             collect_in_progress: false,
             last_collect_completed: Instant::now(),
-            device_op_started: None,
             process_history: HashMap::new(),
-            selected_process_detail: None,
-            process_detail_confirm_kill: false,
         }
+    }
+
+    pub(crate) fn open_overlay(&mut self, overlay: Overlay) {
+        if matches!(self.overlay, Overlay::None) {
+            self.overlay = overlay;
+        }
+    }
+
+    /// Closes the current overlay only when `is_target` recognises it, so a late action
+    /// never closes a different modal.
+    pub(crate) fn close_overlay_if(&mut self, is_target: impl FnOnce(&Overlay) -> bool) {
+        if is_target(&self.overlay) {
+            self.overlay = Overlay::None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn create_swap_modal(&self) -> Option<&CreateSwapModal> {
+        match &self.overlay {
+            Overlay::CreateSwap(modal) => Some(modal),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn create_swap_modal_mut(&mut self) -> Option<&mut CreateSwapModal> {
+        match &mut self.overlay {
+            Overlay::CreateSwap(modal) => Some(modal),
+            _ => None,
+        }
+    }
+
+    /// Marks the collection in progress right away so the next tick does not queue another
+    /// one before the bridge reports `CollectStarted`.
+    fn handle_tick(&mut self) -> Option<PlatformCommand> {
+        if self.collect_in_progress {
+            return None;
+        }
+        self.collect_in_progress = true;
+        Some(PlatformCommand::Collect {
+            include_processes: self.active_tab == Tab::Processes,
+        })
     }
 
     pub fn visible_processes(&self) -> Vec<&ProcessRow> {
@@ -135,8 +189,20 @@ impl AppState {
         });
     }
 
-    pub fn handle_action(&mut self, action: Action) {
+    /// Applies `action` to the state and returns the platform work it calls for, if any.
+    pub fn handle_action(&mut self, action: Action) -> Option<PlatformCommand> {
         match action {
+            Action::Tick => return self.handle_tick(),
+            Action::ExecuteDeviceOp {
+                path,
+                kind,
+                priority,
+            } => return Some(self.handle_execute_device_op(path, kind, priority)),
+            Action::CreateSwapSubmit => return self.handle_create_swap_submit(),
+            Action::KillProcess { pid } => return Some(PlatformCommand::KillProcess { pid }),
+            Action::RequestPathCompletions(partial) => {
+                return Some(PlatformCommand::ListPathCompletions { partial });
+            }
             Action::Quit => self.should_quit = true,
             Action::NextTab => {
                 self.active_tab = match self.active_tab {
@@ -152,14 +218,7 @@ impl AppState {
                     Tab::Devices => Tab::Processes,
                 };
             }
-            Action::SelectTab(tab_number) => {
-                self.active_tab = match tab_number {
-                    1 => Tab::Overview,
-                    2 => Tab::Processes,
-                    3 => Tab::Devices,
-                    _ => return,
-                };
-            }
+            Action::SelectTab(tab) => self.active_tab = tab,
             Action::UpdateSnapshot(snapshot) => self.apply_snapshot(snapshot),
             Action::SetError(msg) => {
                 self.error_msg = Some((msg, Instant::now()));
@@ -174,7 +233,6 @@ impl AppState {
             Action::DeviceDown => self.handle_device_down(),
             Action::RequestConfirm(kind) => self.handle_request_confirm(kind),
             Action::CancelConfirm => self.handle_cancel_confirm(),
-            Action::ExecuteDeviceOp { path, kind } => self.handle_execute_device_op(path, kind),
             Action::DeviceOpUpdate(device_op) => self.handle_device_op_update(device_op),
             Action::NavigateUp => self.handle_navigate_up(),
             Action::NavigateDown => self.handle_navigate_down(),
@@ -190,9 +248,6 @@ impl AppState {
             Action::CreateSwapInputEvent(event) => self.handle_create_swap_input_event(event),
             Action::CreateSwapToggleUnit => self.handle_create_swap_toggle_unit(),
             Action::CreateSwapToggleActivate => self.handle_create_swap_toggle_activate(),
-            Action::CreateSwapSubmit { activate_only } => {
-                self.handle_create_swap_submit(activate_only);
-            }
             Action::CreateSwapProgress(progress) => self.handle_create_swap_progress(progress),
             Action::CreateSwapSetCompletions(items) => {
                 self.handle_create_swap_set_completions(items);
@@ -209,13 +264,11 @@ impl AppState {
             Action::CloseProcessDetail => self.handle_close_process_detail(),
             Action::ConfirmKillProcess => self.handle_confirm_kill_process(),
             Action::CancelKillProcess => self.handle_cancel_kill_process(),
-            Action::KillProcess { .. } => {
-                // intercepted by main.rs, never reaches reducer
-            }
             Action::KillProcessResult { pid, success, msg } => {
                 self.handle_kill_process_result(pid, success, msg);
             }
         }
+        None
     }
 }
 
@@ -279,7 +332,7 @@ mod tests {
 
     #[test]
     fn quit_action_sets_should_quit() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         assert!(!state.should_quit);
         state.handle_action(Action::Quit);
         assert!(state.should_quit);
@@ -287,7 +340,7 @@ mod tests {
 
     #[test]
     fn next_tab_cycles_forward_through_all_tabs() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::NextTab);
         assert_eq!(state.active_tab, Tab::Processes);
         state.handle_action(Action::NextTab);
@@ -298,30 +351,158 @@ mod tests {
 
     #[test]
     fn prev_tab_wraps_backward_from_overview() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::PrevTab);
         assert_eq!(state.active_tab, Tab::Devices);
     }
 
     #[test]
     fn select_tab_jumps_directly() {
-        let mut state = AppState::new(make_caps());
-        state.handle_action(Action::SelectTab(3));
+        let mut state = AppState::new(make_caps(), false);
+        state.handle_action(Action::SelectTab(Tab::Devices));
         assert_eq!(state.active_tab, Tab::Devices);
-        state.handle_action(Action::SelectTab(1));
+        state.handle_action(Action::SelectTab(Tab::Overview));
         assert_eq!(state.active_tab, Tab::Overview);
     }
 
     #[test]
-    fn select_tab_out_of_range_is_ignored() {
-        let mut state = AppState::new(make_caps());
-        state.handle_action(Action::SelectTab(99));
-        assert_eq!(state.active_tab, Tab::Overview);
+    fn opening_an_overlay_while_another_is_open_keeps_the_first() {
+        let mut state = AppState::new(make_caps(), true);
+        let mut snapshot = make_snapshot();
+        snapshot.devices = vec![make_device("/dev/sda2")];
+        snapshot.processes = vec![make_process(42, "bash", 0)];
+        state.handle_action(Action::UpdateSnapshot(snapshot));
+        state.handle_action(Action::RequestConfirm(crate::actions::DeviceOpKind::Off));
+
+        state.handle_action(Action::OpenSelectedProcessDetail);
+        state.handle_action(Action::EnterFilterMode);
+        state.handle_action(Action::OpenCreateSwap);
+
+        assert!(
+            matches!(&state.overlay, Overlay::ConfirmDeviceOp(pending) if pending.path == std::path::Path::new("/dev/sda2")),
+            "got {:?}",
+            state.overlay
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::filter(Action::EnterFilterMode, Action::ExitFilterMode)]
+    #[case::create_swap(Action::OpenCreateSwap, Action::CloseCreateSwap)]
+    #[case::process_detail(Action::OpenSelectedProcessDetail, Action::CloseProcessDetail)]
+    #[case::device_confirm(
+        Action::RequestConfirm(crate::actions::DeviceOpKind::Off),
+        Action::CancelConfirm
+    )]
+    #[case::off_delete(Action::RequestConfirmOffDelete, Action::CancelConfirmOffDelete)]
+    fn closing_an_overlay_returns_to_none(#[case] open: Action, #[case] close: Action) {
+        let mut state = AppState::new(make_caps(), true);
+        let mut snapshot = make_snapshot();
+        snapshot.devices = vec![make_device("/swapfile")];
+        snapshot.processes = vec![make_process(42, "bash", 0)];
+        state.handle_action(Action::UpdateSnapshot(snapshot));
+        state.handle_action(open);
+        assert!(!matches!(state.overlay, Overlay::None));
+
+        state.handle_action(close);
+
+        assert!(
+            matches!(state.overlay, Overlay::None),
+            "got {:?}",
+            state.overlay
+        );
     }
 
     #[test]
-    fn is_root_field_matches_actual_euid() {
-        let state = AppState::new(make_caps());
-        assert_eq!(state.is_root, nix::unistd::geteuid().is_root());
+    fn closing_a_different_overlay_keeps_the_open_one() {
+        let mut state = AppState::new(make_caps(), true);
+        state.handle_action(Action::OpenCreateSwap);
+
+        state.handle_action(Action::ExitFilterMode);
+        state.handle_action(Action::CancelConfirm);
+        state.handle_action(Action::CloseProcessDetail);
+
+        assert!(state.create_swap_modal().is_some());
+    }
+
+    const COLLECT_WITHOUT_PROCESSES: Option<PlatformCommand> = Some(PlatformCommand::Collect {
+        include_processes: false,
+    });
+
+    #[test]
+    fn tick_when_idle_requests_a_collection_and_marks_it_in_progress() {
+        let mut state = AppState::new(make_caps(), false);
+        assert_eq!(state.handle_action(Action::Tick), COLLECT_WITHOUT_PROCESSES);
+        assert!(state.collect_in_progress);
+    }
+
+    #[test]
+    fn tick_requests_nothing_while_a_collection_is_pending() {
+        let mut state = AppState::new(make_caps(), false);
+        state.handle_action(Action::Tick);
+        assert_eq!(state.handle_action(Action::Tick), None);
+        assert_eq!(state.handle_action(Action::Tick), None);
+    }
+
+    #[test]
+    fn tick_requests_nothing_between_started_and_finished() {
+        let mut state = AppState::new(make_caps(), false);
+        state.handle_action(Action::CollectStarted);
+        assert_eq!(state.handle_action(Action::Tick), None);
+    }
+
+    #[test]
+    fn tick_requests_a_collection_again_after_collect_finished() {
+        let mut state = AppState::new(make_caps(), false);
+        state.handle_action(Action::Tick);
+        state.handle_action(Action::CollectStarted);
+        state.handle_action(Action::CollectFinished);
+        assert_eq!(state.handle_action(Action::Tick), COLLECT_WITHOUT_PROCESSES);
+    }
+
+    #[rstest::rstest]
+    #[case::overview(Tab::Overview, false)]
+    #[case::processes(Tab::Processes, true)]
+    #[case::devices(Tab::Devices, false)]
+    fn tick_collects_processes_only_on_the_processes_tab(
+        #[case] tab: Tab,
+        #[case] include_processes: bool,
+    ) {
+        let mut state = AppState::new(make_caps(), false);
+        state.handle_action(Action::SelectTab(tab));
+        assert_eq!(
+            state.handle_action(Action::Tick),
+            Some(PlatformCommand::Collect { include_processes })
+        );
+    }
+
+    #[test]
+    fn kill_process_asks_the_bridge_to_signal_the_pid() {
+        let mut state = AppState::new(make_caps(), false);
+        assert_eq!(
+            state.handle_action(Action::KillProcess { pid: 4242 }),
+            Some(PlatformCommand::KillProcess { pid: 4242 })
+        );
+    }
+
+    #[test]
+    fn path_completion_request_asks_the_bridge_to_list_the_partial_path() {
+        let mut state = AppState::new(make_caps(), false);
+        assert_eq!(
+            state.handle_action(Action::RequestPathCompletions("/sw".to_string())),
+            Some(PlatformCommand::ListPathCompletions {
+                partial: "/sw".to_string()
+            })
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::quit(Action::Quit)]
+    #[case::next_tab(Action::NextTab)]
+    #[case::collect_finished(Action::CollectFinished)]
+    #[case::open_create_swap(Action::OpenCreateSwap)]
+    #[case::kill_result(Action::KillProcessResult { pid: 1, success: true, msg: None })]
+    fn state_only_actions_request_no_platform_work(#[case] action: Action) {
+        let mut state = AppState::new(make_caps(), false);
+        assert_eq!(state.handle_action(action), None);
     }
 }

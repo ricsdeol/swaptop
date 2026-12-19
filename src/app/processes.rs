@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use crate::actions::{SortColumn, SortDir};
-use crate::app::AppState;
+use crate::app::{AppState, Overlay};
 
 impl AppState {
     // ── Callback para snapshot.rs ─────────────────────────────────────────────
@@ -44,7 +44,7 @@ impl AppState {
     }
 
     pub(crate) fn handle_enter_filter_mode(&mut self) {
-        self.filter_mode = true;
+        self.open_overlay(Overlay::Filter);
     }
 
     pub(crate) fn handle_filter_char(&mut self, character: char) {
@@ -58,7 +58,7 @@ impl AppState {
     }
 
     pub(crate) fn handle_exit_filter_mode(&mut self) {
-        self.filter_mode = false;
+        self.close_overlay_if(|overlay| matches!(overlay, Overlay::Filter));
     }
 
     pub(crate) fn handle_open_selected_process_detail(&mut self) {
@@ -69,21 +69,28 @@ impl AppState {
         else {
             return;
         };
-        self.selected_process_detail = Some(pid);
-        self.process_detail_confirm_kill = false;
+        self.open_overlay(Overlay::ProcessDetail {
+            pid,
+            confirm_kill: false,
+        });
     }
 
     pub(crate) fn handle_close_process_detail(&mut self) {
-        self.selected_process_detail = None;
-        self.process_detail_confirm_kill = false;
+        self.close_overlay_if(|overlay| matches!(overlay, Overlay::ProcessDetail { .. }));
     }
 
     pub(crate) fn handle_confirm_kill_process(&mut self) {
-        self.process_detail_confirm_kill = true;
+        self.set_confirm_kill(true);
     }
 
     pub(crate) fn handle_cancel_kill_process(&mut self) {
-        self.process_detail_confirm_kill = false;
+        self.set_confirm_kill(false);
+    }
+
+    fn set_confirm_kill(&mut self, confirming: bool) {
+        if let Overlay::ProcessDetail { confirm_kill, .. } = &mut self.overlay {
+            *confirm_kill = confirming;
+        }
     }
 
     pub(crate) fn handle_kill_process_result(
@@ -96,12 +103,19 @@ impl AppState {
             let text = msg.unwrap_or_else(|| format!("Failed to kill PID {pid}"));
             self.error_msg = Some((text, Instant::now()));
         }
-        if self.selected_process_detail != Some(pid) {
+        let Overlay::ProcessDetail {
+            pid: open_pid,
+            confirm_kill,
+        } = &mut self.overlay
+        else {
+            return;
+        };
+        if *open_pid != pid {
             return;
         }
-        self.process_detail_confirm_kill = false;
+        *confirm_kill = false;
         if success {
-            self.selected_process_detail = None;
+            self.overlay = Overlay::None;
         }
     }
 }
@@ -114,21 +128,34 @@ mod tests {
     use crate::actions::Action;
     use crate::app::test_helpers::*;
 
+    fn detail(state: &AppState) -> Option<(u32, bool)> {
+        match state.overlay {
+            Overlay::ProcessDetail { pid, confirm_kill } => Some((pid, confirm_kill)),
+            _ => None,
+        }
+    }
+
+    fn state_with_detail(pid: u32, confirm_kill: bool) -> AppState {
+        let mut state = AppState::new(make_caps(), false);
+        state.overlay = Overlay::ProcessDetail { pid, confirm_kill };
+        state
+    }
+
     #[test]
     fn sort_col_defaults_to_swap() {
-        let state = AppState::new(make_caps());
+        let state = AppState::new(make_caps(), false);
         assert_eq!(state.sort_col, SortColumn::Swap);
     }
 
     #[test]
     fn sort_dir_defaults_to_desc() {
-        let state = AppState::new(make_caps());
+        let state = AppState::new(make_caps(), false);
         assert_eq!(state.sort_dir, SortDir::Desc);
     }
 
     #[test]
     fn sort_by_same_column_toggles_direction() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         // starts Swap/Desc
         state.handle_action(Action::SortBy(SortColumn::Swap));
         assert_eq!(state.sort_col, SortColumn::Swap);
@@ -137,7 +164,7 @@ mod tests {
 
     #[test]
     fn sort_by_different_column_resets_to_desc() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::SortBy(SortColumn::Cpu));
         assert_eq!(state.sort_col, SortColumn::Cpu);
         assert_eq!(state.sort_dir, SortDir::Desc);
@@ -145,7 +172,7 @@ mod tests {
 
     #[test]
     fn navigate_down_increments_selected_row() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         let mut snapshot = make_snapshot();
         snapshot.processes = vec![make_process(1, "a", 0), make_process(2, "b", 0)];
         state.handle_action(Action::UpdateSnapshot(snapshot));
@@ -155,7 +182,7 @@ mod tests {
 
     #[test]
     fn navigate_down_clamps_at_last_row() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         let mut snapshot = make_snapshot();
         snapshot.processes = vec![make_process(1, "a", 0), make_process(2, "b", 0)];
         state.handle_action(Action::UpdateSnapshot(snapshot));
@@ -166,7 +193,7 @@ mod tests {
 
     #[test]
     fn navigate_up_decrements_selected_row() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         let mut snapshot = make_snapshot();
         snapshot.processes = vec![make_process(1, "a", 0), make_process(2, "b", 0)];
         state.handle_action(Action::UpdateSnapshot(snapshot));
@@ -177,21 +204,21 @@ mod tests {
 
     #[test]
     fn navigate_up_clamps_at_zero() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::NavigateUp);
         assert_eq!(state.selected_row, 0);
     }
 
     #[test]
     fn enter_filter_mode_sets_flag() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::EnterFilterMode);
-        assert!(state.filter_mode);
+        assert!(matches!(state.overlay, Overlay::Filter));
     }
 
     #[test]
     fn filter_char_appends_and_resets_selection() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         let mut snapshot = make_snapshot();
         snapshot.processes = vec![make_process(1, "a", 0), make_process(2, "b", 0)];
         state.handle_action(Action::UpdateSnapshot(snapshot));
@@ -203,7 +230,7 @@ mod tests {
 
     #[test]
     fn filter_backspace_removes_last_char() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         state.filter_text = "fi".to_string();
         state.handle_action(Action::FilterBackspace);
         assert_eq!(state.filter_text, "f");
@@ -211,17 +238,17 @@ mod tests {
 
     #[test]
     fn exit_filter_mode_clears_flag_keeps_text() {
-        let mut state = AppState::new(make_caps());
-        state.filter_mode = true;
+        let mut state = AppState::new(make_caps(), false);
+        state.overlay = Overlay::Filter;
         state.filter_text = "fox".to_string();
         state.handle_action(Action::ExitFilterMode);
-        assert!(!state.filter_mode);
+        assert!(matches!(state.overlay, Overlay::None));
         assert_eq!(state.filter_text, "fox");
     }
 
     #[test]
     fn filtered_len_with_empty_filter_returns_all() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         let mut snapshot = make_snapshot();
         snapshot.processes = vec![make_process(1, "firefox", 0), make_process(2, "bash", 0)];
         state.handle_action(Action::UpdateSnapshot(snapshot));
@@ -230,7 +257,7 @@ mod tests {
 
     #[test]
     fn filtered_len_with_filter_returns_matches() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         let mut snapshot = make_snapshot();
         snapshot.processes = vec![make_process(1, "firefox", 0), make_process(2, "bash", 0)];
         state.handle_action(Action::UpdateSnapshot(snapshot));
@@ -240,7 +267,7 @@ mod tests {
 
     #[test]
     fn filtered_len_matches_by_exe_path() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         let mut snapshot = make_snapshot();
         let mut firefox = make_process(1, "firefox", 0);
         firefox.exe_path = Some("/opt/firefox/firefox".into());
@@ -254,115 +281,108 @@ mod tests {
 
     #[test]
     fn open_selected_process_detail_uses_selected_row() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         let mut snapshot = make_snapshot();
         snapshot.processes = vec![make_process(10, "a", 0), make_process(42, "b", 100)];
         state.handle_action(Action::UpdateSnapshot(snapshot));
-        state.process_detail_confirm_kill = true;
         state.selected_row = 1;
         state.handle_action(Action::OpenSelectedProcessDetail);
-        assert_eq!(state.selected_process_detail, Some(10));
-        assert!(!state.process_detail_confirm_kill);
+        assert_eq!(detail(&state), Some((10, false)));
     }
 
     #[test]
     fn open_selected_process_detail_respects_filter() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         let mut snapshot = make_snapshot();
         snapshot.processes = vec![make_process(10, "bash", 0), make_process(42, "firefox", 0)];
         state.handle_action(Action::UpdateSnapshot(snapshot));
         state.filter_text = "fire".into();
         state.selected_row = 0;
         state.handle_action(Action::OpenSelectedProcessDetail);
-        assert_eq!(state.selected_process_detail, Some(42));
+        assert_eq!(detail(&state), Some((42, false)));
     }
 
     #[test]
     fn open_selected_process_detail_with_no_processes_does_nothing() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::OpenSelectedProcessDetail);
-        assert!(state.selected_process_detail.is_none());
+        assert_eq!(detail(&state), None);
     }
 
-    #[test]
-    fn close_process_detail_clears_pid_and_confirm_kill() {
-        let mut state = AppState::new(make_caps());
-        state.selected_process_detail = Some(42);
-        state.process_detail_confirm_kill = true;
+    #[rstest::rstest]
+    #[case::confirming(true)]
+    #[case::not_confirming(false)]
+    fn close_process_detail_returns_to_no_overlay(#[case] confirm_kill: bool) {
+        let mut state = state_with_detail(42, confirm_kill);
         state.handle_action(Action::CloseProcessDetail);
-        assert!(state.selected_process_detail.is_none());
-        assert!(!state.process_detail_confirm_kill);
-    }
-
-    #[test]
-    fn close_process_detail_when_not_confirming_clears_only_pid() {
-        let mut state = AppState::new(make_caps());
-        state.selected_process_detail = Some(42);
-        state.process_detail_confirm_kill = false;
-        state.handle_action(Action::CloseProcessDetail);
-        assert!(state.selected_process_detail.is_none());
-        assert!(!state.process_detail_confirm_kill);
+        assert!(matches!(state.overlay, Overlay::None));
     }
 
     #[test]
     fn confirm_kill_process_sets_flag() {
-        let mut state = AppState::new(make_caps());
-        state.selected_process_detail = Some(42);
+        let mut state = state_with_detail(42, false);
         state.handle_action(Action::ConfirmKillProcess);
-        assert!(state.process_detail_confirm_kill);
+        assert_eq!(detail(&state), Some((42, true)));
+    }
+
+    #[test]
+    fn confirm_kill_without_detail_opens_nothing() {
+        let mut state = AppState::new(make_caps(), false);
+        state.handle_action(Action::ConfirmKillProcess);
+        assert!(matches!(state.overlay, Overlay::None));
     }
 
     #[test]
     fn cancel_kill_process_keeps_modal_open() {
-        let mut state = AppState::new(make_caps());
-        state.selected_process_detail = Some(42);
-        state.process_detail_confirm_kill = true;
+        let mut state = state_with_detail(42, true);
         state.handle_action(Action::CancelKillProcess);
-        assert_eq!(state.selected_process_detail, Some(42));
-        assert!(!state.process_detail_confirm_kill);
+        assert_eq!(detail(&state), Some((42, false)));
     }
 
     #[test]
     fn kill_process_result_for_other_pid_keeps_current_modal() {
-        let mut state = AppState::new(make_caps());
-        state.selected_process_detail = Some(7);
-        state.process_detail_confirm_kill = true;
+        let mut state = state_with_detail(7, true);
         state.handle_action(Action::KillProcessResult {
             pid: 42,
             success: true,
             msg: None,
         });
-        assert_eq!(state.selected_process_detail, Some(7));
-        assert!(state.process_detail_confirm_kill);
+        assert_eq!(detail(&state), Some((7, true)));
     }
 
     #[test]
     fn kill_process_result_success_closes_modal() {
-        let mut state = AppState::new(make_caps());
-        state.selected_process_detail = Some(42);
-        state.process_detail_confirm_kill = true;
+        let mut state = state_with_detail(42, true);
         state.handle_action(Action::KillProcessResult {
             pid: 42,
             success: true,
             msg: None,
         });
-        assert!(state.selected_process_detail.is_none());
-        assert!(!state.process_detail_confirm_kill);
+        assert!(matches!(state.overlay, Overlay::None));
         assert!(state.error_msg.is_none());
     }
 
     #[test]
     fn kill_process_result_failure_keeps_modal_and_sets_error() {
-        let mut state = AppState::new(make_caps());
-        state.selected_process_detail = Some(42);
-        state.process_detail_confirm_kill = true;
+        let mut state = state_with_detail(42, true);
         state.handle_action(Action::KillProcessResult {
             pid: 42,
             success: false,
             msg: Some("Permission denied".into()),
         });
-        assert_eq!(state.selected_process_detail, Some(42));
-        assert!(!state.process_detail_confirm_kill);
+        assert_eq!(detail(&state), Some((42, false)));
         assert!(state.error_msg.is_some());
+    }
+
+    #[test]
+    fn kill_process_result_after_the_detail_closed_only_reports_the_error() {
+        let mut state = AppState::new(make_caps(), false);
+        state.handle_action(Action::KillProcessResult {
+            pid: 42,
+            success: false,
+            msg: Some("Permission denied".into()),
+        });
+        assert!(matches!(state.overlay, Overlay::None));
+        assert!(matches!(&state.error_msg, Some((message, _)) if message == "Permission denied"));
     }
 }

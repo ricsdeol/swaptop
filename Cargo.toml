@@ -11,10 +11,20 @@ tokio       = { version = "1.54.2", features = ["macros", "rt-multi-thread", "ti
 tokio-util  = "0.7.20"
 futures     = "0.3.34"
 sysinfo     = "0.40.5"
-nix         = { version = "0.32.0", features = ["fs", "process", "signal", "mount", "user"] }
 color-eyre  = "0.6.5"
 human_bytes = "0.4.3"
 tui-input   = { version = "0.15.6", features = ["crossterm"] }
+thiserror   = "2.0.21"
+
+[target.'cfg(unix)'.dependencies]
+nix         = { version = "0.32.0", features = ["fs", "process", "signal", "mount", "user"] }
 
 [dev-dependencies]
 proptest = "1.12"
+rstest = "0.29.1"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+cast_possible_truncation = "warn"
+redundant_clone = "warn"

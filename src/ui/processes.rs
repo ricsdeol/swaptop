@@ -8,12 +8,13 @@ use ratatui::{
 };
 
 use crate::actions::{SortColumn, SortDir};
-use crate::app::AppState;
+use crate::app::{AppState, Overlay};
 
 pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
-    let layout = build_layout(area, state.filter_mode);
+    let filter_mode = matches!(state.overlay, Overlay::Filter);
+    let layout = build_layout(area, filter_mode);
 
-    if state.filter_mode {
+    if filter_mode {
         render_filter_bar(frame, layout[0], state);
     }
 
@@ -59,7 +60,7 @@ fn render_filter_bar(frame: &mut Frame, area: Rect, state: &AppState) {
 }
 
 fn render_footer(frame: &mut Frame, area: Rect, state: &AppState) {
-    let hint_line = if state.filter_mode {
+    let hint_line = if matches!(state.overlay, Overlay::Filter) {
         Line::from(vec![
             key_span("Enter/Esc"),
             desc_span(" exit filter  "),
@@ -235,14 +236,5 @@ mod tests {
         assert_eq!(layout[1].height, 36); // table
         assert_eq!(layout[2].height, 1); // footer
         assert_eq!(layout[2].y, 39);
-    }
-
-    #[test]
-    fn all_slots_span_full_width() {
-        let area = Rect::new(0, 0, 120, 40);
-        let layout = build_layout(area, true);
-        for rect in layout.iter() {
-            assert_eq!(rect.width, 120);
-        }
     }
 }

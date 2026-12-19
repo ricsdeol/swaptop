@@ -7,6 +7,7 @@ use crate::platform::ProcessRow;
 #[derive(Debug, PartialEq)]
 struct StatusInfo {
     name: String,
+    parent_pid: u32,
     uid: u32,
     rss: u64,
     swap: u64,
@@ -64,7 +65,7 @@ impl ProcReader {
                 None => continue,
             };
 
-            if is_kernel_thread(&status_info.name) {
+            if is_kernel_thread(pid, status_info.parent_pid) {
                 continue;
             }
 
@@ -81,7 +82,12 @@ impl ProcReader {
             let cpu_pct = if delta_secs > 0.0 {
                 if let Some(&previous_ticks) = self.prev_ticks.get(&pid) {
                     let delta_ticks = ticks.saturating_sub(previous_ticks) as f64;
-                    (delta_ticks / self.clock_ticks / delta_secs * 100.0) as f32
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        reason = "a CPU percentage needs no more than f32 precision"
+                    )]
+                    let percent = (delta_ticks / self.clock_ticks / delta_secs * 100.0) as f32;
+                    percent
                 } else {
                     0.0
                 }
@@ -102,7 +108,7 @@ impl ProcReader {
                 rss: status_info.rss,
                 swap: status_info.swap,
                 cpu_pct,
-                threads: threads as u32,
+                threads: u32::try_from(threads).unwrap_or(u32::MAX),
                 status: state,
             });
         }
@@ -133,12 +139,17 @@ impl Default for ProcReader {
     }
 }
 
-fn is_kernel_thread(name: &str) -> bool {
-    name.starts_with('[') && name.ends_with(']')
+const KTHREADD_PID: u32 = 2;
+
+/// Kernel threads are `kthreadd` (pid 2) and its children. Their `Name:` in
+/// `/proc/<pid>/status` carries no brackets, unlike `ps` output.
+fn is_kernel_thread(pid: u32, parent_pid: u32) -> bool {
+    pid == KTHREADD_PID || parent_pid == KTHREADD_PID
 }
 
 fn parse_status(content: &str) -> Option<StatusInfo> {
     let mut name: Option<String> = None;
+    let mut parent_pid: u32 = 0;
     let mut uid: Option<u32> = None;
     let mut rss: u64 = 0;
     let mut swap: u64 = 0;
@@ -146,6 +157,8 @@ fn parse_status(content: &str) -> Option<StatusInfo> {
     for line in content.lines() {
         if let Some(value) = line.strip_prefix("Name:\t") {
             name = Some(value.to_string());
+        } else if let Some(value) = line.strip_prefix("PPid:\t") {
+            parent_pid = value.trim().parse().unwrap_or(0);
         } else if let Some(value) = line.strip_prefix("Uid:\t") {
             uid = value.split_whitespace().next()?.parse().ok();
         } else if let Some(value) = line.strip_prefix("VmRSS:") {
@@ -157,6 +170,7 @@ fn parse_status(content: &str) -> Option<StatusInfo> {
 
     Some(StatusInfo {
         name: name?,
+        parent_pid,
         uid: uid?,
         rss,
         swap,
@@ -190,6 +204,7 @@ fn parse_stat_threads(content: &str) -> Option<(char, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rstest::rstest;
 
     // ── parse_status tests ────────────────────────────────────────────────────
 
@@ -227,21 +242,46 @@ VmSwap:\t  131072 kB
         assert!(parse_status(content).is_none());
     }
 
-    #[test]
-    fn parse_status_handles_kernel_thread_without_vm_fields() {
-        let content = "\
-Name:\t[kworker/0:0]
+    const KWORKER_STATUS: &str = "\
+Name:\tkworker/0:0
+Umask:\t0000
 State:\tI (idle)
+Tgid:\t42
+Ngid:\t0
 Pid:\t42
+PPid:\t2
+TracerPid:\t0
 Uid:\t0\t0\t0\t0
 Gid:\t0\t0\t0\t0
+FDSize:\t64
 Threads:\t1
 ";
-        let status_info = parse_status(content).unwrap();
-        assert_eq!(status_info.name, "[kworker/0:0]");
+
+    const FIREFOX_STATUS: &str = "\
+Name:\tfirefox
+State:\tS (sleeping)
+Tgid:\t1234
+Pid:\t1234
+PPid:\t1
+Uid:\t1000\t1000\t1000\t1000
+VmRSS:\t  524288 kB
+VmSwap:\t  131072 kB
+";
+
+    #[test]
+    fn parse_status_handles_kernel_thread_without_vm_fields() {
+        let status_info = parse_status(KWORKER_STATUS).unwrap();
+        assert_eq!(status_info.name, "kworker/0:0");
+        assert_eq!(status_info.parent_pid, 2);
         assert_eq!(status_info.uid, 0);
         assert_eq!(status_info.rss, 0);
         assert_eq!(status_info.swap, 0);
+    }
+
+    #[test]
+    fn parse_status_defaults_parent_pid_to_zero_when_missing() {
+        let content = "Name:\tbash\nUid:\t1000\t1000\t1000\t1000\n";
+        assert_eq!(parse_status(content).unwrap().parent_pid, 0);
     }
 
     #[test]
@@ -288,19 +328,27 @@ VmSwap:\t       0 kB
         assert!(parse_stat_cpu_ticks("not a stat line").is_none());
     }
 
-    #[test]
-    fn kernel_thread_filter_matches_bracketed_names() {
-        assert!(is_kernel_thread("[kworker/0:0]"));
-        assert!(is_kernel_thread("[migration/0]"));
-        assert!(is_kernel_thread("[kswapd0]"));
+    #[rstest]
+    #[case::kthreadd_itself(2, 0, true)]
+    #[case::kernel_worker(42, 2, true)]
+    #[case::init(1, 0, false)]
+    #[case::user_process(1234, 1, false)]
+    #[case::child_of_ordinary_process(2000, 1999, false)]
+    fn kernel_thread_filter_uses_pid_and_parent_pid(
+        #[case] pid: u32,
+        #[case] parent_pid: u32,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(is_kernel_thread(pid, parent_pid), expected);
     }
 
     #[test]
-    fn kernel_thread_filter_rejects_regular_processes() {
-        assert!(!is_kernel_thread("firefox"));
-        assert!(!is_kernel_thread("kswapd0"));
-        assert!(!is_kernel_thread("[incomplete"));
-        assert!(!is_kernel_thread("trailing]"));
+    fn realistic_kworker_status_is_filtered_and_firefox_is_kept() {
+        let kworker = parse_status(KWORKER_STATUS).unwrap();
+        assert!(is_kernel_thread(42, kworker.parent_pid));
+
+        let firefox = parse_status(FIREFOX_STATUS).unwrap();
+        assert!(!is_kernel_thread(1234, firefox.parent_pid));
     }
 
     // ── parse_stat_threads tests ────────────────────────────────────────────

@@ -47,12 +47,11 @@ pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
         ));
     }
 
-    if let Some(device_op) = &state.device_op
-        && device_op.status == OpStatus::Running
-        && let Some(started) = state.device_op_started
+    if let Some(running) = &state.device_op
+        && running.op.status == OpStatus::Running
     {
-        let elapsed = started.elapsed().as_secs();
-        let op_label = match &device_op.kind {
+        let elapsed = running.started.elapsed().as_secs();
+        let op_label = match running.op.kind {
             crate::actions::DeviceOpKind::On => "swapon",
             crate::actions::DeviceOpKind::Off => "swapoff",
             crate::actions::DeviceOpKind::OffAndDelete => "swapoff+rm",

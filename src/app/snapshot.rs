@@ -91,7 +91,7 @@ mod tests {
 
     #[test]
     fn update_snapshot_appends_to_history() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         assert!(state.ram_history.is_empty());
         state.handle_action(Action::UpdateSnapshot(make_snapshot()));
         assert_eq!(state.ram_history.len(), 1);
@@ -101,7 +101,7 @@ mod tests {
 
     #[test]
     fn history_is_capped_at_max_history() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         state.max_history = 3;
         for _ in 0..6 {
             state.handle_action(Action::UpdateSnapshot(make_snapshot()));
@@ -112,7 +112,7 @@ mod tests {
 
     #[test]
     fn update_snapshot_does_not_clear_fresh_error() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         // A fresh error (< 5 s old) must NOT be cleared by UpdateSnapshot.
         state.handle_action(Action::SetError("previous error".to_string()));
         state.handle_action(Action::UpdateSnapshot(make_snapshot()));
@@ -122,7 +122,7 @@ mod tests {
     #[test]
     fn update_snapshot_clears_stale_error() {
         use std::time::Duration;
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         // Simulate an error older than 5 seconds.
         state.error_msg = Some((
             "stale error".into(),
@@ -134,7 +134,7 @@ mod tests {
 
     #[test]
     fn update_snapshot_stores_current_devices() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         let mut snapshot = make_snapshot();
         snapshot.devices = vec![SwapDevice {
             path: "/dev/sda2".into(),
@@ -150,7 +150,7 @@ mod tests {
 
     #[test]
     fn history_values_match_snapshot_used_bytes() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         let snapshot = make_snapshot();
         let expected_ram = snapshot.ram.used;
         let expected_swap = snapshot.swap.used;
@@ -167,7 +167,7 @@ mod tests {
 
     #[test]
     fn update_snapshot_sorts_by_swap_desc_by_default() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         let mut snapshot = make_snapshot();
         snapshot.processes = vec![
             make_process(1, "a", 100),
@@ -182,7 +182,7 @@ mod tests {
 
     #[test]
     fn update_snapshot_clamps_selected_row_when_list_shrinks() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         let mut snapshot = make_snapshot();
         snapshot.processes = vec![
             make_process(1, "a", 0),
@@ -200,7 +200,7 @@ mod tests {
 
     #[test]
     fn update_snapshot_clamps_selected_dev_when_list_shrinks() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         state.devices = vec![make_device("/dev/sda2"), make_device("/swapfile")];
         state.selected_dev = 1;
         // Snapshot with only 1 device
@@ -212,7 +212,7 @@ mod tests {
 
     #[test]
     fn snapshot_appends_process_history_for_each_row() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         let mut snapshot = make_snapshot();
         snapshot.processes = vec![make_process(1, "a", 100), make_process(2, "b", 200)];
         state.handle_action(Action::UpdateSnapshot(snapshot));
@@ -224,7 +224,7 @@ mod tests {
 
     #[test]
     fn process_history_capped_at_history_len() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         for _ in 0..1000 {
             let mut snapshot = make_snapshot();
             snapshot.processes = vec![make_process(1, "a", 100)];
@@ -236,7 +236,7 @@ mod tests {
 
     #[test]
     fn process_history_evicts_pids_missing_from_process_list() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         let mut snapshot = make_snapshot();
         snapshot.processes = vec![make_process(1, "a", 100), make_process(2, "b", 100)];
         state.handle_action(Action::UpdateSnapshot(snapshot));
@@ -251,7 +251,7 @@ mod tests {
 
     #[test]
     fn process_history_retained_when_snapshot_has_no_processes() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         let mut snapshot = make_snapshot();
         snapshot.processes = vec![make_process(1, "a", 100)];
         state.handle_action(Action::UpdateSnapshot(snapshot));
@@ -265,7 +265,7 @@ mod tests {
 
     #[test]
     fn process_history_resumed_when_pid_returns() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         let mut snapshot = make_snapshot();
         snapshot.processes = vec![make_process(1, "a", 100)];
         state.handle_action(Action::UpdateSnapshot(snapshot.clone()));

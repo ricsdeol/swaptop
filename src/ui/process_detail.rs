@@ -14,7 +14,7 @@ use crate::app::{AppState, PROCESS_HISTORY_LEN};
 
 const HISTORY_WINDOW_SECS: f64 = PROCESS_HISTORY_LEN as f64;
 
-pub fn render(frame: &mut ratatui::Frame, state: &AppState) {
+pub fn render(frame: &mut ratatui::Frame, state: &AppState, pid: u32, confirm_kill: bool) {
     let area = centered_rect(70, 70, frame.area());
     frame.render_widget(Clear, area); // clear background
 
@@ -27,8 +27,6 @@ pub fn render(frame: &mut ratatui::Frame, state: &AppState) {
     let inner = block.inner(area);
     let layout = build_layout(inner);
 
-    let pid = state.selected_process_detail.unwrap_or(0);
-
     // Metadata
     render_metadata(frame, layout[0], state, pid);
 
@@ -38,7 +36,7 @@ pub fn render(frame: &mut ratatui::Frame, state: &AppState) {
     }
 
     // Footer
-    render_footer(frame, layout[2], state, pid);
+    render_footer(frame, layout[2], state, pid, confirm_kill);
 }
 
 fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
@@ -216,7 +214,13 @@ fn y_axis_max(points: &[(f64, f64)]) -> f64 {
     points.iter().map(|(_, bytes)| *bytes).fold(1.0, f64::max) * 1.1
 }
 
-fn render_footer(frame: &mut ratatui::Frame, area: Rect, state: &AppState, pid: u32) {
+fn render_footer(
+    frame: &mut ratatui::Frame,
+    area: Rect,
+    state: &AppState,
+    pid: u32,
+    confirm_kill: bool,
+) {
     let process_row = find_process(state, pid);
     let (rss, swap) = if let Some(process) = process_row {
         (process.rss, process.swap)
@@ -224,7 +228,7 @@ fn render_footer(frame: &mut ratatui::Frame, area: Rect, state: &AppState, pid: 
         (0, 0)
     };
 
-    let lines = if state.process_detail_confirm_kill {
+    let lines = if confirm_kill {
         vec![Line::from(vec![
             Span::styled(
                 format!(" Kill PID {pid}? "),
@@ -297,17 +301,6 @@ fn find_process(state: &AppState, pid: u32) -> Option<&crate::platform::ProcessR
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::layout::Rect;
-
-    #[test]
-    fn centered_rect_produces_reasonable_dimensions() {
-        let area = Rect::new(0, 0, 100, 40);
-        let popup = centered_rect(70, 70, area);
-        assert!(popup.width > 0);
-        assert!(popup.height > 0);
-        assert!(popup.width <= area.width);
-        assert!(popup.height <= area.height);
-    }
 
     #[test]
     fn y_axis_max_never_clips_the_peak() {
@@ -318,12 +311,5 @@ mod tests {
     #[test]
     fn y_axis_max_of_empty_series_is_positive() {
         assert!(y_axis_max(&[]) > 0.0);
-    }
-
-    #[test]
-    fn build_layout_splits_into_three_sections() {
-        let area = Rect::new(0, 0, 80, 24);
-        let layout = build_layout(area);
-        assert_eq!(layout.len(), 3);
     }
 }

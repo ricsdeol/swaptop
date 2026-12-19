@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use crate::platform::StepStatus;
+use crate::platform::{CreateSwapRequest, StepId, StepStatus, SwapPriority};
 
 /// Operating mode of the create-swap modal.
 #[derive(Debug)]
@@ -15,11 +15,13 @@ pub enum CreateSwapMode {
     },
     Progress {
         steps: Vec<CreateSwapStep>,
+        request: CreateSwapRequest,
     },
     /// File exists and already has swap magic — ask user to just activate it.
     ConfirmActivateOnly {
         path: PathBuf,
         size_bytes: u64,
+        priority: SwapPriority,
     },
 }
 
@@ -89,25 +91,17 @@ impl SizeUnit {
 }
 
 /// A single wizard step.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreateSwapStep {
-    pub label: String,
+    pub id: StepId,
     pub status: StepStatus,
-}
-
-impl CreateSwapStep {
-    pub fn pending(label: impl Into<String>) -> Self {
-        Self {
-            label: label.into(),
-            status: StepStatus::Pending,
-        }
-    }
 }
 
 /// Full modal state stored in `AppState`.
 ///
 /// Not `Clone` — contains `tui_input::Input` state that should never be
 /// duplicated. The reducer updates it in place.
+#[derive(Debug)]
 pub struct CreateSwapModal {
     pub mode: CreateSwapMode,
     pub path_input: tui_input::Input,
@@ -207,12 +201,5 @@ mod tests {
     fn size_unit_multiplier_matches_variant() {
         assert_eq!(SizeUnit::Mb.multiplier(), 1024 * 1024);
         assert_eq!(SizeUnit::Gb.multiplier(), 1024 * 1024 * 1024);
-    }
-
-    #[test]
-    fn pending_step_has_correct_label_and_status() {
-        let step = CreateSwapStep::pending("Check disk space");
-        assert_eq!(step.label, "Check disk space");
-        assert_eq!(step.status, StepStatus::Pending);
     }
 }

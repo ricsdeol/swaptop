@@ -1,15 +1,21 @@
 pub(crate) mod create_swap;
+mod inactive_cache;
 mod proc_reader;
+mod swap_syscalls;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
-use color_eyre::Result;
 use sysinfo::System;
 
-use super::swap_discovery::discover_inactive_swap_files;
+use super::swap_discovery::{discover_inactive_swap_files, has_swap_magic};
 use super::{
-    Capabilities, PlatformProvider, ProcessRow, SwapDevice, SwapInfo, SwapKind, parse_swap_header,
+    Capabilities, CreateSwapJob, CreateSwapRequest, PlatformError, PlatformProvider, ProcessRow,
+    Result, SwapDevice, SwapInfo, SwapKind, error::SignalRefused,
 };
+use inactive_cache::InactiveDeviceCache;
 use proc_reader::ProcReader;
 
 const LINUX_SCAN_DIRS: &[(&str, &[&str])] = &[
@@ -18,9 +24,12 @@ const LINUX_SCAN_DIRS: &[(&str, &[&str])] = &[
     ("/mnt", &["swap*", "*.swap"]),
 ];
 
+const INACTIVE_DISCOVERY_INTERVAL: Duration = Duration::from_secs(15);
+
 pub struct LinuxBackend {
     sys: System,
     proc_reader: ProcReader,
+    inactive_devices: InactiveDeviceCache,
 }
 
 impl LinuxBackend {
@@ -28,6 +37,7 @@ impl LinuxBackend {
         Ok(Self {
             sys: System::new()?,
             proc_reader: ProcReader::new(),
+            inactive_devices: InactiveDeviceCache::new(INACTIVE_DISCOVERY_INTERVAL),
         })
     }
 }
@@ -58,20 +68,10 @@ impl PlatformProvider for LinuxBackend {
             })
             .collect();
 
-        devices.extend(discover_inactive_swap_files(&active_paths, LINUX_SCAN_DIRS));
-
-        // Probe block devices in /dev/ for inactive swap partitions
-        if let Ok(entries) = std::fs::read_dir("/dev/") {
-            for entry in entries.filter_map(|entry| entry.ok()) {
-                let path = entry.path();
-                if active_paths.contains(&path) {
-                    continue;
-                }
-                if let Some(device) = probe_swap_device(&path) {
-                    devices.push(device);
-                }
-            }
-        }
+        let inactive = self
+            .inactive_devices
+            .devices(Instant::now(), || discover_inactive_devices(&active_paths));
+        devices.extend(still_inactive(inactive, &active_paths));
 
         Ok(devices)
     }
@@ -80,49 +80,26 @@ impl PlatformProvider for LinuxBackend {
         Ok(self.proc_reader.collect())
     }
 
-    fn swap_on(&self, device: &Path) -> Result<()> {
-        let path = std::ffi::CString::new(device.to_string_lossy().as_bytes())
-            .map_err(|error| color_eyre::eyre::eyre!("invalid path: {error}"))?;
-        // SAFETY: path is a valid NUL-terminated C string; 0 = no special flags.
-        let return_code = unsafe { nix::libc::swapon(path.as_ptr(), 0) };
-        if return_code == 0 {
-            Ok(())
-        } else {
-            Err(color_eyre::eyre::eyre!(
-                "swapon failed: {}",
-                std::io::Error::last_os_error()
-            ))
-        }
+    fn swap_on(&self, device: &Path, priority: Option<i16>) -> Result<()> {
+        swap_syscalls::swapon(device, swap_syscalls::swapon_flags(priority))
+            .map_err(PlatformError::Swapon)
     }
 
     fn swap_off(&self, device: &Path) -> Result<()> {
-        let path = std::ffi::CString::new(device.to_string_lossy().as_bytes())
-            .map_err(|error| color_eyre::eyre::eyre!("invalid path: {error}"))?;
-        // SAFETY: path is a valid NUL-terminated C string.
-        let return_code = unsafe { nix::libc::swapoff(path.as_ptr()) };
-        if return_code == 0 {
-            Ok(())
-        } else {
-            Err(color_eyre::eyre::eyre!(
-                "swapoff failed: {}",
-                std::io::Error::last_os_error()
-            ))
-        }
+        swap_syscalls::swapoff(device).map_err(PlatformError::Swapoff)
     }
 
-    fn swap_reset(&self, device: &Path) -> Result<()> {
+    fn swap_reset(&self, device: &Path, priority: Option<i16>) -> Result<()> {
         self.swap_off(device)?;
-        // NOTE: This runs inside spawn_blocking, so std::thread::sleep is
-        // appropriate here. The PlatformProvider trait is synchronous by design.
+        // Blocking is fine here: the bridge owns a dedicated std::thread.
         std::thread::sleep(std::time::Duration::from_millis(100));
-        self.swap_on(device)
+        self.swap_on(device, priority)
     }
 
-    fn kill_process(&self, pid: u32) -> color_eyre::Result<()> {
+    fn kill_process(&self, pid: u32) -> Result<()> {
         use nix::sys::signal::{Signal, kill};
-        use nix::unistd::Pid;
-        kill(Pid::from_raw(pid as i32), Signal::SIGTERM)
-            .map_err(|error| color_eyre::eyre::eyre!("kill failed: {error}"))
+        let target = signal_target(pid)?;
+        kill(target, Signal::SIGTERM).map_err(|errno| PlatformError::Kill(errno.into()))
     }
 
     fn capabilities(&self) -> Capabilities {
@@ -132,27 +109,45 @@ impl PlatformProvider for LinuxBackend {
         }
     }
 
-    fn create_swap_file(
-        &self,
-        path: std::path::PathBuf,
-        size_bytes: u64,
-        priority: i16,
-        activate_after: bool,
-        activate_only: bool,
-    ) -> std::sync::mpsc::Receiver<super::CreateSwapProgress> {
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            create_swap::run_create_swap_steps(
-                path,
-                size_bytes,
-                priority,
-                activate_after,
-                activate_only,
-                &tx,
-            );
-        });
-        rx
+    fn invalidate_device_cache(&self) {
+        self.inactive_devices.invalidate();
     }
+
+    fn prepare_create_swap(&self, request: CreateSwapRequest) -> CreateSwapJob {
+        let devices_changed = self.inactive_devices.invalidation_flag();
+        Box::new(move |report| {
+            create_swap::run_create_swap_steps(request, report);
+            devices_changed.store(true, Ordering::Release);
+        })
+    }
+}
+
+/// A cached device may have been activated outside swaptop since the last scan.
+fn still_inactive<'a>(
+    cached: &'a [SwapDevice],
+    active_paths: &'a HashSet<PathBuf>,
+) -> impl Iterator<Item = SwapDevice> + 'a {
+    cached
+        .iter()
+        .filter(|device| !active_paths.contains(&device.path))
+        .cloned()
+}
+
+/// Swap files and swap-formatted block devices that `/proc/swaps` does not list.
+fn discover_inactive_devices(active_paths: &HashSet<PathBuf>) -> Vec<SwapDevice> {
+    let mut devices = discover_inactive_swap_files(active_paths, LINUX_SCAN_DIRS);
+    if let Ok(entries) = std::fs::read_dir("/dev/") {
+        for entry in entries.filter_map(|entry| entry.ok()) {
+            let path = entry.path();
+            if active_paths.contains(&path) {
+                continue;
+            }
+            if let Some(device) = probe_swap_device(&path) {
+                devices.push(device);
+            }
+        }
+    }
+    devices
 }
 
 // ── Parsing ───────────────────────────────────────────────────────────────────
@@ -173,8 +168,8 @@ fn parse_swap_line(line: &str) -> Option<SwapDevice> {
     let mut parts = line.split_whitespace();
     let raw_path = parts.next()?;
     let type_str = parts.next()?;
-    let total_kb = parts.next()?.parse::<u64>().ok()?;
-    let used_kb = parts.next()?.parse::<u64>().ok()?;
+    let total = kilobytes_to_bytes(parts.next()?)?;
+    let used = kilobytes_to_bytes(parts.next()?)?;
     let priority = parts.next()?.parse::<i16>().ok()?;
 
     let path = PathBuf::from(raw_path);
@@ -189,12 +184,17 @@ fn parse_swap_line(line: &str) -> Option<SwapDevice> {
 
     Some(SwapDevice {
         path,
-        total: total_kb * 1024,
-        used: used_kb * 1024,
+        total,
+        used,
         priority,
         kind,
         active: true,
     })
+}
+
+/// A size the kernel could never report (beyond `u64` bytes) drops the whole line.
+fn kilobytes_to_bytes(field: &str) -> Option<u64> {
+    field.parse::<u64>().ok()?.checked_mul(1024)
 }
 
 /// Check if `path` is a block device with swap magic header.
@@ -204,12 +204,12 @@ fn probe_swap_device(path: &Path) -> Option<SwapDevice> {
         return None;
     }
     let mut file = std::fs::File::open(path).ok()?;
-    let mut header = [0u8; 4096];
-    std::io::Read::read_exact(&mut file, &mut header).ok()?;
+    if !has_swap_magic(&mut file).ok()? {
+        return None;
+    }
     // `metadata().len()` returns 0 for block devices on Linux, so query the
     // real size via the BLKGETSIZE64 ioctl on the open fd.
     let size = block_device_size(&file)?;
-    parse_swap_header(&header, size)?;
     Some(SwapDevice {
         path: path.to_path_buf(),
         total: size,
@@ -233,6 +233,16 @@ fn block_device_size(file: &std::fs::File) -> Option<u64> {
     if return_code == 0 { Some(size) } else { None }
 }
 
+fn signal_target(pid: u32) -> std::result::Result<nix::unistd::Pid, SignalRefused> {
+    let raw_pid = i32::try_from(pid).map_err(|_| SignalRefused::OutOfRange(pid))?;
+    match raw_pid {
+        0 => Err(SignalRefused::ProcessGroup),
+        1 => Err(SignalRefused::Init),
+        _ if pid == std::process::id() => Err(SignalRefused::Swaptop),
+        _ => Ok(nix::unistd::Pid::from_raw(raw_pid)),
+    }
+}
+
 fn is_block_device(path: &Path) -> bool {
     use nix::sys::stat::SFlag;
     nix::sys::stat::stat(path)
@@ -247,6 +257,74 @@ fn is_block_device(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TempDir;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case::process_group(0, SignalRefused::ProcessGroup)]
+    #[case::init(1, SignalRefused::Init)]
+    #[case::first_negative_as_i32(2_147_483_648, SignalRefused::OutOfRange(2_147_483_648))]
+    #[case::max(u32::MAX, SignalRefused::OutOfRange(u32::MAX))]
+    fn signal_target_refuses_dangerous_pids(#[case] pid: u32, #[case] expected: SignalRefused) {
+        assert_eq!(signal_target(pid), Err(expected));
+    }
+
+    #[test]
+    fn signal_target_refuses_swaptop_itself() {
+        assert_eq!(
+            signal_target(std::process::id()),
+            Err(SignalRefused::Swaptop)
+        );
+    }
+
+    #[test]
+    fn signal_target_accepts_an_ordinary_pid() {
+        assert_eq!(signal_target(1234), Ok(nix::unistd::Pid::from_raw(1234)));
+    }
+
+    fn cached_device(path: &str) -> SwapDevice {
+        SwapDevice {
+            path: PathBuf::from(path),
+            total: 4096,
+            used: 0,
+            priority: 0,
+            kind: SwapKind::Partition,
+            active: false,
+        }
+    }
+
+    #[test]
+    fn cached_device_that_became_active_is_not_listed_twice() {
+        let cached = [cached_device("/dev/sda3"), cached_device("/dev/sdb1")];
+        let active_paths: HashSet<PathBuf> = [PathBuf::from("/dev/sda3")].into_iter().collect();
+
+        let remaining: Vec<PathBuf> = still_inactive(&cached, &active_paths)
+            .map(|device| device.path)
+            .collect();
+
+        assert_eq!(remaining, vec![PathBuf::from("/dev/sdb1")]);
+    }
+
+    #[test]
+    fn finished_create_swap_job_invalidates_the_inactive_device_cache() {
+        let directory = TempDir::new();
+        let backend = LinuxBackend::new().unwrap();
+        let devices_changed = backend.inactive_devices.invalidation_flag();
+        // The parent directory does not exist, so the job stops at step 0, before any command.
+        let job = backend.prepare_create_swap(CreateSwapRequest {
+            path: directory.join("missing_parent").join("swapfile"),
+            size_bytes: 4096,
+            priority: crate::platform::SwapPriority::try_from(-1).unwrap(),
+            plan: crate::platform::CreateSwapPlan::Full {
+                activate_after: false,
+            },
+        });
+        assert!(!devices_changed.load(Ordering::Acquire));
+
+        job(&mut |_progress| {});
+
+        assert!(devices_changed.load(Ordering::Acquire));
+    }
 
     const HEADER: &str = "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n";
 
@@ -311,11 +389,38 @@ mod tests {
         assert_eq!(devices.len(), 3);
     }
 
+    #[rstest]
+    #[case::total(format!("/swapfile file {} 0 -1", u64::MAX / 1024 + 1))]
+    #[case::used(format!("/swapfile file 4 {} -1", u64::MAX / 1024 + 1))]
+    fn parse_drops_a_line_whose_size_overflows_bytes(#[case] line: String) {
+        assert!(parse_proc_swaps(&format!("{HEADER}{line}\n")).is_empty());
+    }
+
+    #[test]
+    fn parse_keeps_the_largest_size_that_fits_in_bytes() {
+        let content = format!("{HEADER}/swapfile file {} 0 -1\n", u64::MAX / 1024);
+        assert_eq!(
+            parse_proc_swaps(&content)[0].total,
+            18_446_744_073_709_550_592
+        );
+    }
+
     mod proptests {
         use super::*;
         use proptest::prelude::*;
 
         proptest! {
+            #[test]
+            fn any_size_in_kilobytes_never_panics(
+                total_kb in any::<u64>(),
+                used_kb in any::<u64>(),
+            ) {
+                let content = format!("{HEADER}/swapfile file {total_kb} {used_kb} -1\n");
+                let devices = parse_proc_swaps(&content);
+                let fits = total_kb <= u64::MAX / 1024 && used_kb <= u64::MAX / 1024;
+                prop_assert_eq!(devices.len(), usize::from(fits));
+            }
+
             #[test]
             fn valid_line_always_produces_device(
                 total_kb in 1_u64..10_000_000u64,

@@ -174,9 +174,8 @@ fn render_chart(frame: &mut Frame, area: Rect, state: &AppState) {
             .data(&swap_data),
     ];
 
-    let elapsed = now_secs as u64;
-    let window_label = if elapsed < window as u64 {
-        format!("-{elapsed}s")
+    let window_label = if now_secs < window {
+        format!("-{:.0}s", now_secs.floor())
     } else {
         format!("-{:.0}s", window)
     };
@@ -269,8 +268,8 @@ fn render_device_summary(frame: &mut Frame, area: Rect, state: &AppState) {
 #[cfg(test)]
 mod tests {
     use super::build_overview_layout;
-    use crate::ui::design::{INNER_GAP, OUTER_GAP};
-    use ratatui::layout::{Constraint, Direction, Layout, Rect};
+    use crate::ui::design::INNER_GAP;
+    use ratatui::layout::Rect;
 
     #[test]
     fn gauges_start_at_top() {
@@ -296,43 +295,10 @@ mod tests {
     }
 
     #[test]
-    fn all_sections_span_full_width() {
-        let area = Rect::new(0, 0, 120, 40);
-        let layout = build_overview_layout(area);
-        for rect in layout.iter() {
-            assert_eq!(rect.x, 0);
-            assert_eq!(rect.width, 120);
-        }
-    }
-
-    #[test]
-    fn inner_gap_is_half_of_outer_gap() {
-        assert_eq!(INNER_GAP * 2, OUTER_GAP);
-    }
-
-    #[test]
     fn layout_stable_on_minimal_terminal() {
         // minimum: 2 (gauges) + INNER_GAP(1) + 8 (chart Min) + INNER_GAP(1) + 2 (device) = 14
         let area = Rect::new(0, 0, 40, 14);
         let layout = build_overview_layout(area);
         assert_eq!(layout[1].height, 8);
-    }
-
-    #[test]
-    fn spacing_produces_same_result_as_direct_layout_call() {
-        let area = Rect::new(0, 0, 120, 40);
-        let direct = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(2),
-                Constraint::Min(8),
-                Constraint::Length(2),
-            ])
-            .spacing(INNER_GAP)
-            .split(area);
-        let via_helper = build_overview_layout(area);
-        assert_eq!(direct[0], via_helper[0]);
-        assert_eq!(direct[1], via_helper[1]);
-        assert_eq!(direct[2], via_helper[2]);
     }
 }

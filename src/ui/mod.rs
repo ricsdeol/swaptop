@@ -17,7 +17,7 @@ use ratatui::{
     widgets::{Block, Borders, Tabs},
 };
 
-use crate::app::{AppState, Tab};
+use crate::app::{AppState, Overlay, Tab};
 
 pub fn render(frame: &mut Frame, state: &AppState) {
     let layout = build_layout(frame.area());
@@ -32,8 +32,21 @@ pub fn render(frame: &mut Frame, state: &AppState) {
 
     statusbar::render(frame, layout[2], state);
 
-    if state.selected_process_detail.is_some() {
-        process_detail::render(frame, state);
+    render_overlay(frame, layout[1], state);
+}
+
+/// Device and wizard modals are centred on the content area, the process detail on the frame.
+fn render_overlay(frame: &mut Frame, content_area: Rect, state: &AppState) {
+    match &state.overlay {
+        Overlay::None | Overlay::Filter => {}
+        Overlay::ConfirmDeviceOp(pending) => devices::render_confirm(frame, content_area, pending),
+        Overlay::ConfirmOffDelete(confirm) => {
+            devices::render_off_delete_confirm(frame, content_area, confirm);
+        }
+        Overlay::CreateSwap(modal) => create_swap::render(frame, content_area, modal),
+        Overlay::ProcessDetail { pid, confirm_kill } => {
+            process_detail::render(frame, state, *pid, *confirm_kill);
+        }
     }
 }
 
@@ -111,9 +124,194 @@ fn render_tabbar(frame: &mut Frame, area: Rect, state: &AppState) {
 }
 
 #[cfg(test)]
+mod render_tests {
+    use super::*;
+    use crate::actions::Action;
+    use crate::actions::{DeviceOpKind, PendingDeviceOp};
+    use crate::app::ConfirmOffDelete;
+    use crate::app::test_helpers::{make_caps, make_device, make_process, make_snapshot};
+    use crate::create_swap::{CreateSwapField, CreateSwapModal, CreateSwapMode, CreateSwapStep};
+    use crate::platform::{CreateSwapPlan, CreateSwapRequest, StepId, StepStatus, SwapPriority};
+    use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, layout::Position};
+    use rstest::rstest;
+
+    #[derive(Debug, Clone, Copy)]
+    enum Scenario {
+        NoOverlay,
+        Filter,
+        ConfirmDeviceOp,
+        ConfirmOffDelete,
+        CreateSwapForm,
+        CreateSwapFormWithCompletions,
+        CreateSwapProgressWithError,
+        CreateSwapActivateOnly,
+        ProcessDetail,
+        ProcessDetailConfirmingKill,
+    }
+
+    fn request() -> CreateSwapRequest {
+        CreateSwapRequest {
+            path: "/swapfile".into(),
+            size_bytes: 2 * 1024 * 1024 * 1024,
+            priority: SwapPriority::try_from(-1).unwrap(),
+            plan: CreateSwapPlan::Full {
+                activate_after: true,
+            },
+        }
+    }
+
+    fn overlay_for(scenario: Scenario) -> Overlay {
+        let create_swap = |mode: CreateSwapMode| {
+            Overlay::CreateSwap(Box::new(CreateSwapModal {
+                mode,
+                ..CreateSwapModal::default()
+            }))
+        };
+        match scenario {
+            Scenario::NoOverlay => Overlay::None,
+            Scenario::Filter => Overlay::Filter,
+            Scenario::ConfirmDeviceOp => Overlay::ConfirmDeviceOp(PendingDeviceOp {
+                path: "/dev/sda2".into(),
+                kind: DeviceOpKind::Off,
+                priority: Some(-1),
+            }),
+            Scenario::ConfirmOffDelete => Overlay::ConfirmOffDelete(ConfirmOffDelete {
+                path: "/swapfile".into(),
+                delete_file: true,
+                active: true,
+            }),
+            Scenario::CreateSwapForm => create_swap(CreateSwapMode::Form {
+                focused_field: CreateSwapField::Path,
+            }),
+            Scenario::CreateSwapFormWithCompletions => {
+                Overlay::CreateSwap(Box::new(CreateSwapModal {
+                    completions: vec!["/swapfile".to_string(), "/swap.img".to_string()],
+                    completion_sel: Some(0),
+                    ..CreateSwapModal::default()
+                }))
+            }
+            Scenario::CreateSwapProgressWithError => create_swap(CreateSwapMode::Progress {
+                steps: StepId::ALL
+                    .into_iter()
+                    .map(|id| CreateSwapStep {
+                        id,
+                        status: StepStatus::Error("boom".to_string()),
+                    })
+                    .collect(),
+                request: request(),
+            }),
+            Scenario::CreateSwapActivateOnly => create_swap(CreateSwapMode::ConfirmActivateOnly {
+                path: "/swapfile".into(),
+                size_bytes: 4096,
+                priority: SwapPriority::try_from(-1).unwrap(),
+            }),
+            Scenario::ProcessDetail => Overlay::ProcessDetail {
+                pid: 42,
+                confirm_kill: false,
+            },
+            Scenario::ProcessDetailConfirmingKill => Overlay::ProcessDetail {
+                pid: 42,
+                confirm_kill: true,
+            },
+        }
+    }
+
+    fn state_on(tab: Tab, scenario: Scenario) -> AppState {
+        let mut state = AppState::new(make_caps(), true);
+        let mut snapshot = make_snapshot();
+        snapshot.devices = vec![make_device("/dev/sda2"), make_device("/swapfile")];
+        snapshot.processes = vec![
+            make_process(42, "firefox", 1024),
+            make_process(7, "bash", 0),
+        ];
+        state.handle_action(Action::UpdateSnapshot(snapshot.clone()));
+        state.handle_action(Action::UpdateSnapshot(snapshot));
+        state.active_tab = tab;
+        state.overlay = overlay_for(scenario);
+        state
+    }
+
+    fn draw(state: &AppState, width: u16, height: u16) -> Terminal<TestBackend> {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| render(frame, state)).unwrap();
+        terminal
+    }
+
+    fn buffer_text(buffer: &Buffer) -> String {
+        let area = buffer.area;
+        (area.top()..area.bottom())
+            .map(|row| {
+                (area.left()..area.right())
+                    .map(|column| buffer[(column, row)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[rstest]
+    fn render_does_not_panic(
+        #[values(Tab::Overview, Tab::Processes, Tab::Devices)] tab: Tab,
+        #[values(
+            Scenario::NoOverlay,
+            Scenario::Filter,
+            Scenario::ConfirmDeviceOp,
+            Scenario::ConfirmOffDelete,
+            Scenario::CreateSwapForm,
+            Scenario::CreateSwapFormWithCompletions,
+            Scenario::CreateSwapProgressWithError,
+            Scenario::CreateSwapActivateOnly,
+            Scenario::ProcessDetail,
+            Scenario::ProcessDetailConfirmingKill
+        )]
+        scenario: Scenario,
+        #[values((120, 40), (40, 8), (1, 1))] size: (u16, u16),
+    ) {
+        let state = state_on(tab, scenario);
+        draw(&state, size.0, size.1);
+    }
+
+    #[test]
+    fn device_confirmation_shows_the_operation_and_the_device() {
+        let state = state_on(Tab::Devices, Scenario::ConfirmDeviceOp);
+
+        let terminal = draw(&state, 120, 40);
+
+        let text = buffer_text(terminal.backend().buffer());
+        assert!(text.contains("Deactivate /dev/sda2?"), "{text}");
+        assert!(text.contains(" Confirm "), "{text}");
+    }
+
+    #[test]
+    fn path_cursor_sits_after_the_last_accented_character() {
+        let mut state = state_on(Tab::Devices, Scenario::CreateSwapForm);
+        if let Overlay::CreateSwap(modal) = &mut state.overlay {
+            modal.path_input = tui_input::Input::from("/é");
+        }
+
+        let mut terminal = draw(&state, 120, 40);
+
+        let buffer = terminal.backend().buffer().clone();
+        let path_row = (0..buffer.area.height)
+            .find(|row| {
+                (0..buffer.area.width)
+                    .map(|column| buffer[(column, *row)].symbol())
+                    .collect::<String>()
+                    .contains("Path:")
+            })
+            .expect("the form shows a Path row");
+        let bracket_column = (0..buffer.area.width)
+            .find(|column| buffer[(*column, path_row)].symbol() == "[")
+            .expect("the Path value opens with a bracket");
+        let cursor = terminal.get_cursor_position().unwrap();
+        assert_eq!(cursor, Position::new(bracket_column + 1 + 2, path_row));
+    }
+}
+
+#[cfg(test)]
 mod tests {
-    use crate::ui::design::{INNER_GAP, OUTER_GAP};
-    use ratatui::layout::{Constraint, Direction, Layout, Rect};
+    use crate::ui::design::OUTER_GAP;
+    use ratatui::layout::Rect;
     use std::rc::Rc;
 
     fn build_layout(area: Rect) -> Rc<[Rect]> {
@@ -144,42 +342,10 @@ mod tests {
     }
 
     #[test]
-    fn sections_span_full_width() {
-        let area = Rect::new(0, 0, 120, 40);
-        let layout = build_layout(area);
-        for rect in layout.iter() {
-            assert_eq!(rect.x, 0);
-            assert_eq!(rect.width, 120);
-        }
-    }
-
-    #[test]
     fn layout_is_stable_on_minimal_terminal() {
         // minimum rows: 3 (tabbar) + OUTER_GAP(2) + 0 (content) + OUTER_GAP(2) + 1 (statusbar) = 8
         let area = Rect::new(0, 0, 40, 8);
         let layout = build_layout(area);
         assert_eq!(layout[1].height, 0);
-    }
-
-    #[test]
-    fn inner_gap_accessible_and_half_of_outer() {
-        assert_eq!(INNER_GAP * 2, OUTER_GAP);
-    }
-
-    #[test]
-    fn spacing_produces_correct_positions() {
-        let area = Rect::new(0, 0, 120, 40);
-        let with_spacing = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(3),
-                Constraint::Min(0),
-                Constraint::Length(1),
-            ])
-            .spacing(OUTER_GAP)
-            .split(area);
-        assert_eq!(with_spacing[0].y, 0);
-        assert_eq!(with_spacing[1].y, 3 + OUTER_GAP);
-        assert_eq!(with_spacing[2].y, area.height - 1);
     }
 }

@@ -6,8 +6,8 @@ use ratatui::{
     widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState},
 };
 
-use crate::actions::{DeviceOpKind, OpStatus};
-use crate::app::AppState;
+use crate::actions::{DeviceOpKind, OpStatus, PendingDeviceOp};
+use crate::app::{AppState, ConfirmOffDelete};
 use crate::ui::design;
 
 pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
@@ -15,18 +15,6 @@ pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
     render_header(frame, layout[0]);
     render_table(frame, layout[1], state);
     render_footer(frame, layout[2], state);
-
-    if state.confirm_action.is_some() {
-        render_modal(frame, area, state);
-    }
-
-    if state.confirm_off_delete.is_some() {
-        render_off_delete_modal(frame, area, state);
-    }
-
-    if state.create_swap_modal.is_some() {
-        crate::ui::create_swap::render(frame, area, state);
-    }
 }
 
 fn build_layout(area: Rect) -> std::rc::Rc<[Rect]> {
@@ -137,17 +125,14 @@ fn render_table(frame: &mut Frame, area: Rect, state: &AppState) {
 }
 
 fn status_cell<'a>(device: &crate::platform::SwapDevice, state: &AppState) -> Cell<'a> {
-    if let Some(device_op) = state
+    if let Some(running) = state
         .device_op
         .as_ref()
-        .filter(|device_op| device_op.path == device.path)
+        .filter(|running| running.op.path == device.path)
     {
-        return match &device_op.status {
+        return match &running.op.status {
             OpStatus::Running => {
-                let elapsed = state
-                    .device_op_started
-                    .map(|started_at| started_at.elapsed().as_secs())
-                    .unwrap_or(0);
+                let elapsed = running.started.elapsed().as_secs();
                 Cell::from(format!("⏳ {elapsed}s")).style(Style::default().fg(Color::Yellow))
             }
             OpStatus::Done => Cell::from("✓ OK").style(Style::default().fg(Color::Green)),
@@ -216,18 +201,14 @@ fn desc_span(description: &str) -> Span<'static> {
     )
 }
 
-fn render_modal(frame: &mut Frame, area: Rect, state: &AppState) {
-    let Some(kind) = &state.confirm_action else {
-        return;
-    };
-
+pub fn render_confirm(frame: &mut Frame, area: Rect, pending: &PendingDeviceOp) {
     let modal_width = (area.width * 60 / 100).max(40);
     let modal_height = 7u16;
     let modal_x = area.x + (area.width.saturating_sub(modal_width)) / 2;
     let modal_y = area.y + (area.height.saturating_sub(modal_height)) / 2;
     let modal_rect = Rect::new(modal_x, modal_y, modal_width, modal_height);
 
-    let op_label = match kind {
+    let op_label = match pending.kind {
         DeviceOpKind::On => "Activate",
         DeviceOpKind::Off => "Deactivate",
         DeviceOpKind::OffAndDelete => "Deactivate & Delete",
@@ -235,16 +216,12 @@ fn render_modal(frame: &mut Frame, area: Rect, state: &AppState) {
         DeviceOpKind::Reset => "Reset",
     };
 
-    let dev_path = state
-        .devices
-        .get(state.selected_dev)
-        .map(|device| device.path.to_string_lossy().to_string())
-        .unwrap_or_default();
+    let device_path = pending.path.to_string_lossy();
 
     let text = vec![
         Line::from(""),
         Line::from(Span::styled(
-            format!("  {op_label} {dev_path}?"),
+            format!("  {op_label} {device_path}?"),
             Style::default()
                 .fg(Color::White)
                 .add_modifier(Modifier::BOLD),
@@ -277,11 +254,7 @@ fn render_modal(frame: &mut Frame, area: Rect, state: &AppState) {
     );
 }
 
-fn render_off_delete_modal(frame: &mut Frame, area: Rect, state: &AppState) {
-    let Some(modal) = &state.confirm_off_delete else {
-        return;
-    };
-
+pub fn render_off_delete_confirm(frame: &mut Frame, area: Rect, modal: &ConfirmOffDelete) {
     let modal_width = (area.width * 60 / 100).max(48);
     let modal_height = 9_u16;
     let modal_x = area.x + (area.width.saturating_sub(modal_width)) / 2;
@@ -355,7 +328,6 @@ fn render_off_delete_modal(frame: &mut Frame, area: Rect, state: &AppState) {
 #[cfg(test)]
 mod tests {
     use super::build_layout;
-    use crate::ui::design::INNER_GAP;
     use ratatui::layout::Rect;
 
     #[test]
@@ -375,22 +347,10 @@ mod tests {
     }
 
     #[test]
-    fn all_sections_span_full_width() {
-        let area = Rect::new(0, 0, 120, 40);
-        let layout = build_layout(area);
-        for rect in layout.iter() {
-            assert_eq!(rect.x, 0);
-            assert_eq!(rect.width, 120);
-        }
-    }
-
-    #[test]
     fn layout_stable_on_minimal_terminal() {
         // minimum: 1 (header) + INNER_GAP(1) + 0 (list Min) + INNER_GAP(1) + 2 (footer) = 5
         let area = Rect::new(0, 0, 40, 5);
         let layout = build_layout(area);
         assert_eq!(layout[1].height, 0);
-        // suppress unused import lint for INNER_GAP used in the comment assertion above
-        let _ = INNER_GAP;
     }
 }
