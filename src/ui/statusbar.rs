@@ -3,7 +3,6 @@ use std::time::Duration;
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::Paragraph,
 };
@@ -26,35 +25,25 @@ pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
         .collect();
 
     if state.collect_in_progress {
-        spans.push(Span::styled(" ⟳ ", Style::default().fg(Color::Yellow)));
+        spans.push(Span::styled(" ⟳ ", design::warning()));
     } else if state.last_collect_completed.elapsed() >= Duration::from_secs(3) {
-        spans.push(Span::styled(
-            " ⚠ stale ",
-            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
-        ));
+        spans.push(Span::styled(" ⚠ stale ", design::danger_strong()));
     }
 
     if let Some(running) = &state.device_op
         && running.operation.status == OpStatus::Running
     {
         let elapsed = running.started.elapsed().as_secs();
-        let device_op_label = match running.operation.kind {
-            crate::actions::DeviceOpKind::On => "swapon",
-            crate::actions::DeviceOpKind::Off => "swapoff",
-            crate::actions::DeviceOpKind::OffAndDelete => "swapoff+rm",
-            crate::actions::DeviceOpKind::DeleteOnly => "rm",
-            crate::actions::DeviceOpKind::Reset => "reset",
-        };
         spans.push(Span::styled(
-            format!(" {device_op_label} ({elapsed}s) "),
-            Style::default().fg(Color::Yellow),
+            format!(" {} ({elapsed}s) ", running.operation.kind.command_label()),
+            design::warning(),
         ));
     }
 
     if let Some((error, _)) = &state.error_message {
         spans.push(Span::styled(
             format!("  ⚠ {error}"),
-            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            design::danger_strong(),
         ));
     }
 

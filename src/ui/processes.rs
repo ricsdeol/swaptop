@@ -1,10 +1,8 @@
 use std::ops::Range;
 
-use human_bytes::human_bytes;
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
-    style::{Color, Style},
     text::{Line, Span, Text},
     widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState},
 };
@@ -56,9 +54,9 @@ fn render_filter_bar(frame: &mut Frame, area: Rect, state: &AppState) {
             Block::default()
                 .title(" Filter ")
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::Yellow)),
+                .border_style(design::warning()),
         )
-        .style(Style::default().fg(Color::White));
+        .style(design::body());
     frame.render_widget(paragraph, area);
 }
 
@@ -89,7 +87,7 @@ fn render_footer(frame: &mut Frame, area: Rect, state: &AppState) {
 fn render_platform_banner(frame: &mut Frame, area: Rect) {
     let paragraph = Paragraph::new(Span::styled(
         "  Swap usage per process is not available on this platform",
-        Style::default().fg(Color::Yellow),
+        design::warning(),
     ));
     frame.render_widget(paragraph, area);
 }
@@ -127,21 +125,16 @@ fn render_table(frame: &mut Frame, area: Rect, state: &AppState) {
         .map(|(row_index, process)| {
             let is_selected = row_index == selected;
             let swap_cell = if has_per_process {
-                Cell::from(format!("{:>10}", human_bytes(process.swap as f64)))
+                Cell::from(format!("{:>10}", design::format_bytes(process.swap)))
             } else {
                 Cell::from(format!("{:>10}", "—")).style(design::dim())
             };
 
             let name_cell = if let Some(ref exe) = process.exe_path {
-                let path_color = if is_selected {
-                    Color::Gray
-                } else {
-                    Color::DarkGray
-                };
                 Cell::from(Text::from(Line::from(vec![
                     Span::raw(&process.name),
                     Span::raw(" "),
-                    Span::styled(exe, Style::default().fg(path_color)),
+                    Span::styled(exe, design::exe_path(is_selected)),
                 ])))
             } else {
                 Cell::from(process.name.clone())
@@ -151,7 +144,7 @@ fn render_table(frame: &mut Frame, area: Rect, state: &AppState) {
                 Cell::from(format!("{:>6}", process.pid)),
                 name_cell,
                 Cell::from(process.user.clone()),
-                Cell::from(format!("{:>10}", human_bytes(process.rss as f64))),
+                Cell::from(format!("{:>10}", design::format_bytes(process.rss))),
                 swap_cell,
                 Cell::from(format!("{:>5.1}%", process.cpu_percent)),
             ])
@@ -221,6 +214,7 @@ mod tests {
     use crate::app::test_helpers::{make_caps, make_process, make_snapshot};
     use proptest::prelude::*;
     use ratatui::layout::Rect;
+    use ratatui::style::Color;
     use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
     use rstest::rstest;
 

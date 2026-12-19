@@ -1,6 +1,5 @@
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
@@ -8,12 +7,23 @@ use crate::create_swap::{CreateSwapField, CreateSwapModal, CreateSwapMode, Creat
 use crate::platform::StepStatus;
 use crate::ui::design;
 
+const MODAL_WIDTH: u16 = 64;
+const MODAL_HEIGHT: u16 = 18;
+const LABEL_WIDTH: u16 = 9;
+const LABEL_GAP: u16 = 1;
+const VALUE_COLUMN_OFFSET: u16 = LABEL_WIDTH + LABEL_GAP;
+const VALUE_WIDTH: u16 = 30;
+const BRACKET_WIDTH: u16 = 1;
+const BRACKETED_VALUE_WIDTH: u16 = VALUE_WIDTH + 2 * BRACKET_WIDTH;
+const POPUP_BORDER_CELLS: u16 = 2;
+const POPUP_MAX_VISIBLE_ROWS: u16 = 6;
+
 pub fn render(frame: &mut Frame, area: Rect, modal: &CreateSwapModal) {
     let modal_rect = design::centered_rect(
         area,
         design::ModalSize::Fixed {
-            width: 64,
-            height: 18,
+            width: MODAL_WIDTH,
+            height: MODAL_HEIGHT,
         },
     );
     frame.render_widget(Clear, modal_rect);
@@ -37,12 +47,22 @@ fn render_form(frame: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: 
     let block = Block::default()
         .title(Span::styled(" New Swap File ", design::accent()))
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::Cyan));
+        .border_style(design::border_focus());
 
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let rows = Layout::default()
+    let [
+        path_row,
+        size_row,
+        priority_row,
+        activate_row,
+        _,
+        submit_row,
+        _,
+        hint_row,
+        _,
+    ] = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(1), // Path
@@ -55,7 +75,7 @@ fn render_form(frame: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: 
             Constraint::Length(1), // validation error or hint
             Constraint::Min(0),
         ])
-        .split(inner);
+        .areas(inner);
 
     frame.render_widget(
         Paragraph::new(field_line(
@@ -63,7 +83,7 @@ fn render_form(frame: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: 
             modal.path_input.value(),
             focused == CreateSwapField::Path,
         )),
-        rows[0],
+        path_row,
     );
     let size_line = Line::from(vec![
         label_span("Size:    "),
@@ -75,14 +95,14 @@ fn render_form(frame: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: 
             focused == CreateSwapField::SizeUnit,
         ),
     ]);
-    frame.render_widget(Paragraph::new(size_line), rows[1]);
+    frame.render_widget(Paragraph::new(size_line), size_row);
     frame.render_widget(
         Paragraph::new(field_line(
             "Priority:",
             modal.priority_input.value(),
             focused == CreateSwapField::Priority,
         )),
-        rows[2],
+        priority_row,
     );
 
     let checkbox = if modal.activate_after { "[x]" } else { "[ ]" };
@@ -94,48 +114,48 @@ fn render_form(frame: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: 
             if focused == CreateSwapField::ActivateAfter {
                 design::key_hint()
             } else {
-                Style::default().fg(Color::White)
+                design::body()
             },
         ),
     ]);
-    frame.render_widget(Paragraph::new(activate_line), rows[3]);
+    frame.render_widget(Paragraph::new(activate_line), activate_row);
 
     let submit_label = if focused == CreateSwapField::Submit {
         Span::styled(" ▶ [  Create  ] ", design::key_hint())
     } else {
-        Span::styled("   [  Create  ] ", Style::default().fg(Color::White))
+        Span::styled("   [  Create  ] ", design::body())
     };
-    frame.render_widget(Paragraph::new(Line::from(submit_label)), rows[5]);
+    frame.render_widget(Paragraph::new(Line::from(submit_label)), submit_row);
 
     let hint_or_error = if let Some(error) = &modal.validation_error {
-        Line::from(Span::styled(
-            format!("  {error}"),
-            Style::default().fg(Color::Red),
-        ))
+        Line::from(Span::styled(format!("  {error}"), design::danger()))
     } else {
         Line::from(Span::styled(
             "  ↑/↓ navigate · Space toggle · Enter submit · Esc cancel",
             design::dim(),
         ))
     };
-    frame.render_widget(Paragraph::new(hint_or_error), rows[7]);
+    frame.render_widget(Paragraph::new(hint_or_error), hint_row);
 
     let cursor_input: Option<(&tui_input::Input, u16)> = match focused {
-        CreateSwapField::Path => Some((&modal.path_input, rows[0].y)),
-        CreateSwapField::Size => Some((&modal.size_input, rows[1].y)),
-        CreateSwapField::Priority => Some((&modal.priority_input, rows[2].y)),
+        CreateSwapField::Path => Some((&modal.path_input, path_row.y)),
+        CreateSwapField::Size => Some((&modal.size_input, size_row.y)),
+        CreateSwapField::Priority => Some((&modal.priority_input, priority_row.y)),
         _ => None,
     };
     if let Some((input, row_y)) = cursor_input {
-        let label_width = 9_u16 + 1;
-        let bracket = 1_u16;
-        let visual_column = cursor_column(input).min(30);
-        let cursor_x = inner.x + label_width + bracket + visual_column;
+        let visual_column = cursor_column(input).min(VALUE_WIDTH);
+        let cursor_x = inner.x + VALUE_COLUMN_OFFSET + BRACKET_WIDTH + visual_column;
         frame.set_cursor_position((cursor_x, row_y));
     }
 
     if !modal.completions.is_empty() {
-        let popup_anchor = Rect::new(inner.x + 10, rows[0].y, 32, 1);
+        let popup_anchor = Rect::new(
+            inner.x + VALUE_COLUMN_OFFSET,
+            path_row.y,
+            BRACKETED_VALUE_WIDTH,
+            1,
+        );
         render_completions_popup(
             frame,
             popup_anchor,
@@ -161,9 +181,9 @@ fn value_span<'a>(text: &'a str, focused: bool) -> Span<'a> {
     let style = if focused {
         design::key_hint()
     } else {
-        Style::default().fg(Color::White)
+        design::body()
     };
-    let padded = format!("[{:<30}]", text);
+    let padded = format!("[{text:<width$}]", width = usize::from(VALUE_WIDTH));
     Span::styled(padded, style)
 }
 
@@ -171,7 +191,7 @@ fn unit_span(text: &str, focused: bool) -> Span<'_> {
     let style = if focused {
         design::key_hint()
     } else {
-        Style::default().fg(Color::White)
+        design::body()
     };
     Span::styled(format!(" {text} "), style)
 }
@@ -186,31 +206,28 @@ fn render_progress(
     let block = Block::default()
         .title(Span::styled(title, design::accent()))
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::Cyan));
+        .border_style(design::border_focus());
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
     let lines: Vec<Line> = steps
         .iter()
         .map(|step| {
-            let (icon, color) = match &step.status {
-                StepStatus::Pending => ("·", Color::DarkGray),
-                StepStatus::Running => ("⏳", Color::Yellow),
-                StepStatus::Done => ("✓", Color::Green),
-                StepStatus::Error(_) => ("✗", Color::Red),
+            let (icon, icon_style) = match &step.status {
+                StepStatus::Pending => ("·", design::dim()),
+                StepStatus::Running => ("⏳", design::warning()),
+                StepStatus::Done => ("✓", design::success()),
+                StepStatus::Error(_) => ("✗", design::danger()),
             };
             let mut spans = vec![
                 Span::raw("  "),
-                Span::styled(icon.to_string(), Style::default().fg(color)),
+                Span::styled(icon.to_string(), icon_style),
                 Span::raw("  "),
-                Span::styled(step.id.label(), Style::default().fg(Color::White)),
+                Span::styled(step.id.label(), design::body()),
             ];
             if let StepStatus::Error(message) = &step.status {
                 spans.push(Span::raw("  "));
-                spans.push(Span::styled(
-                    message.clone(),
-                    Style::default().fg(Color::Red),
-                ));
+                spans.push(Span::styled(message.clone(), design::danger()));
             }
             Line::from(spans)
         })
@@ -240,21 +257,19 @@ fn render_confirm_activate(frame: &mut Frame, area: Rect, path: &std::path::Path
     let block = Block::default()
         .title(Span::styled(
             " Already a swap file ",
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
+            design::warning_strong(),
         ))
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::Yellow));
+        .border_style(design::warning());
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let pretty_size = human_bytes::human_bytes(size_bytes as f64);
+    let pretty_size = design::format_bytes(size_bytes);
     let text = vec![
         Line::from(""),
         Line::from(Span::styled(
             format!("  {}", path.display()),
-            Style::default().fg(Color::White),
+            design::body(),
         )),
         Line::from(Span::styled(
             format!("  already contains a {pretty_size} swap area."),
@@ -281,14 +296,13 @@ fn render_completions_popup(
     if completions.is_empty() {
         return;
     }
-    const MAX_VISIBLE: u16 = 6;
-    let visible =
-        u16::try_from(completions.len()).map_or(MAX_VISIBLE, |count| count.min(MAX_VISIBLE));
-    let popup_width = 32_u16; // matches value span width
-    let popup_height = visible + 2; // +2 for border
-    let popup_x = anchor.x;
-    let popup_y = anchor.y + 1; // directly below the path row
-    let popup_rect = Rect::new(popup_x, popup_y, popup_width, popup_height);
+    let visible = u16::try_from(completions.len()).map_or(POPUP_MAX_VISIBLE_ROWS, |count| {
+        count.min(POPUP_MAX_VISIBLE_ROWS)
+    });
+    let popup_width = anchor.width;
+    let popup_height = visible + POPUP_BORDER_CELLS;
+    let popup_y = anchor.y + 1;
+    let popup_rect = Rect::new(anchor.x, popup_y, popup_width, popup_height);
 
     let block = Block::default()
         .borders(Borders::ALL)
@@ -302,9 +316,9 @@ fn render_completions_popup(
             let style = if Some(index) == selected_index {
                 design::key_hint()
             } else {
-                Style::default().fg(Color::White)
+                design::body()
             };
-            let inside_borders = usize::from(popup_width.saturating_sub(2));
+            let inside_borders = usize::from(popup_width.saturating_sub(POPUP_BORDER_CELLS));
             Line::styled(truncate_tail(path, inside_borders), style)
         })
         .collect();

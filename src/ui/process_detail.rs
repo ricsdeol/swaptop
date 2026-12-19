@@ -1,7 +1,6 @@
-use human_bytes::human_bytes;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
-    style::{Color, Style},
+    style::Style,
     symbols,
     text::{Line, Span, Text},
     widgets::{Axis, Block, Borders, Chart, Clear, Dataset, GraphType, Paragraph},
@@ -28,7 +27,7 @@ pub fn render(frame: &mut ratatui::Frame, state: &AppState, pid: u32, confirm_ki
     let block = Block::default()
         .title(" Process Detail ")
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::Cyan));
+        .border_style(design::border_focus());
     frame.render_widget(block.clone(), area);
 
     let inner = block.inner(area);
@@ -83,28 +82,22 @@ fn render_metadata(frame: &mut ratatui::Frame, area: Rect, state: &AppState, pid
     let lines = vec![
         Line::from(vec![
             Span::styled(format!("PID: {pid} "), design::strong()),
-            Span::styled(
-                format!("| Name: {name} "),
-                Style::default().fg(Color::White),
-            ),
+            Span::styled(format!("| Name: {name} "), design::body()),
         ]),
         Line::from(vec![
-            Span::styled(format!("User: {user} "), Style::default().fg(Color::White)),
+            Span::styled(format!("User: {user} "), design::body()),
             Span::styled("| ", design::dim()),
-            Span::styled(
-                format!("Threads: {threads} "),
-                Style::default().fg(Color::White),
-            ),
+            Span::styled(format!("Threads: {threads} "), design::body()),
             Span::styled("| ", design::dim()),
             Span::styled(
                 format!("Status: {status} ({status_description})"),
-                Style::default().fg(Color::White),
+                design::body(),
             ),
         ]),
         if let Some(ref exe) = exe_path {
             Line::from(vec![
                 Span::styled("Exec: ", design::dim()),
-                Span::styled(exe.clone(), Style::default().fg(Color::White)),
+                Span::styled(exe.clone(), design::body()),
             ])
         } else {
             Line::from("")
@@ -138,14 +131,20 @@ fn render_charts(frame: &mut ratatui::Frame, area: Rect, state: &AppState, pid: 
     let swap_points = to_points(history.map(|process_history| &process_history.swap_history));
 
     frame.render_widget(
-        history_chart(" RAM History ", "RAM", Color::Cyan, &ram_points, x_bounds),
+        history_chart(
+            " RAM History ",
+            "RAM",
+            design::ram_series(),
+            &ram_points,
+            x_bounds,
+        ),
         parts[0],
     );
     frame.render_widget(
         history_chart(
             " Swap History ",
             "Swap",
-            Color::Magenta,
+            design::process_swap_series(),
             &swap_points,
             x_bounds,
         ),
@@ -156,7 +155,7 @@ fn render_charts(frame: &mut ratatui::Frame, area: Rect, state: &AppState, pid: 
 fn history_chart<'a>(
     title: &'a str,
     name: &'a str,
-    color: Color,
+    series_style: Style,
     points: &'a [(f64, f64)],
     x_bounds: [f64; 2],
 ) -> Chart<'a> {
@@ -166,7 +165,7 @@ fn history_chart<'a>(
         .name(name)
         .marker(symbols::Marker::Braille)
         .graph_type(GraphType::Line)
-        .style(Style::default().fg(color))
+        .style(series_style)
         .data(points);
 
     Chart::new(vec![dataset])
@@ -185,9 +184,9 @@ fn history_chart<'a>(
                 .style(dim_style)
                 .bounds([0.0, y_max])
                 .labels(vec![
-                    Span::styled(human_bytes(0.0), dim_style),
-                    Span::styled(human_bytes(y_max / 2.0), dim_style),
-                    Span::styled(human_bytes(y_max), dim_style),
+                    Span::styled(human_bytes::human_bytes(0.0), dim_style),
+                    Span::styled(human_bytes::human_bytes(y_max / 2.0), dim_style),
+                    Span::styled(human_bytes::human_bytes(y_max), dim_style),
                 ]),
         )
 }
@@ -212,10 +211,7 @@ fn render_footer(
 
     let lines = if confirm_kill {
         vec![Line::from(vec![
-            Span::styled(
-                format!(" Kill PID {pid}? "),
-                Style::default().fg(Color::Red),
-            ),
+            Span::styled(format!(" Kill PID {pid}? "), design::danger()),
             Span::styled("[y]", design::strong()),
             Span::styled("es / ", design::dim()),
             Span::styled("[n]", design::strong()),
@@ -228,13 +224,13 @@ fn render_footer(
             Line::from(vec![
                 Span::styled(" Current: ", design::dim()),
                 Span::styled(
-                    format!("RSS {} ", human_bytes(rss as f64)),
-                    Style::default().fg(Color::White),
+                    format!("RSS {} ", design::format_bytes(rss)),
+                    design::body(),
                 ),
                 Span::styled("| ", design::dim()),
                 Span::styled(
-                    format!("Swap {}", human_bytes(swap as f64)),
-                    Style::default().fg(Color::White),
+                    format!("Swap {}", design::format_bytes(swap)),
+                    design::body(),
                 ),
             ]),
             Line::from(vec![
