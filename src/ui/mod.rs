@@ -302,7 +302,7 @@ mod render_tests {
     #[case::devices_column_header(Tab::Devices, Scenario::NoOverlay, "Path", (Color::DarkGray, Color::Reset, Modifier::BOLD))]
     #[case::overview_label(Tab::Overview, Scenario::NoOverlay, "Devices active: ", DIM)]
     #[case::overview_value(Tab::Overview, Scenario::NoOverlay, "Memory History", STRONG)]
-    #[case::ram_gauge_at_half(Tab::Overview, Scenario::NoOverlay, " RAM ", (Color::White, Color::Green, Modifier::BOLD))]
+    #[case::ram_gauge_at_half(Tab::Overview, Scenario::NoOverlay, " RAM ", (Color::Black, Color::Green, Modifier::BOLD))]
     #[case::tab_number(Tab::Overview, Scenario::NoOverlay, "2:", (Color::Yellow, Color::Reset, Modifier::BOLD))]
     #[case::create_swap_title(Tab::Devices, Scenario::CreateSwapForm, " New Swap File ", (Color::Cyan, Color::Reset, Modifier::BOLD))]
     #[case::device_confirm_key(Tab::Devices, Scenario::ConfirmDeviceOp, " c ", KEY_HINT)]
