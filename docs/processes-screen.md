@@ -1,40 +1,54 @@
-# Processes Screen
+# Processes Tab
 
-The Processes screen (tab `2`) shows all running user-space processes with their
-memory and CPU usage. Press `2` or `Tab` to reach it.
+The Processes tab (`2`) lists user-space processes with memory and CPU usage.
+Kernel threads are hidden. Process data is only collected while this tab is
+open, once per second.
 
 ## Columns
 
 | Column | Description |
 |--------|-------------|
 | PID    | Process ID |
-| Name   | Executable name |
-| User   | Owner of the process |
-| RSS    | Resident memory in use (RAM) |
-| Swap   | Swap space in use (Linux only) |
-| CPU%   | Current CPU usage |
+| Name   | Process name |
+| User   | Owner |
+| RSS    | Resident memory (RAM) |
+| Swap   | Swapped-out memory, from `VmSwap` in `/proc/PID/status` |
+| CPU%   | CPU usage since the previous sample |
 
-The active sort column is marked with `▾` (descending) or `▲` (ascending).
+The sort column is marked `▾`.
 
-## Navigation
+## Keys
 
 | Key | Action |
 |-----|--------|
 | `j` / `↓` | Move selection down |
 | `k` / `↑` | Move selection up |
-| `s` | Cycle sort column (Swap → CPU% → RSS → PID → Name → Swap) |
-| `/` | Open filter input |
-| `Enter` | Open process detail *(Phase 3)* |
+| `s` | Cycle the sort column, always descending (Swap → CPU% → PID → Name → User → RSS → Swap) |
+| `/` | Open the filter |
+| `Enter` | Open the detail view of the selected process |
 
-## Filtering
+## Filter
 
-Press `/` to open the filter bar. Type to narrow the list by process name.
-Press `Enter` or `Esc` to close the filter bar — the filter text stays active
-until you clear it with `Backspace`.
+`/` opens the filter bar. Typing narrows the list to processes whose name or
+executable path contains the text, ignoring case. `Enter` or `Esc` closes the
+bar and keeps the filter; open it again and use `Backspace` to change or clear it.
+
+## Detail view
+
+Shows PID, name, user, threads, state and executable path, plus RAM and swap
+history charts for the last 15 minutes. History is kept while the Processes tab
+is open and dropped when the process exits.
+
+| Key | Action |
+|-----|--------|
+| `k` | Ask to terminate the process |
+| `y` | Confirm: sends `SIGTERM`; the view closes on success |
+| `n` / `Esc` | Cancel the termination prompt |
+| `Esc` / `q` | Close the view |
+
+Signalling another user's process requires root. PID 0, PID 1 and swaptop itself
+are always refused.
 
 ## Platform notes
 
-**Linux:** All columns available. Swap per process is read from `/proc/PID/smaps`.
-
-**macOS / other:** The Swap column shows `—`. Swap per process is not available
-without private kernel APIs.
+Only Linux fills the Swap column; elsewhere it shows `—`.

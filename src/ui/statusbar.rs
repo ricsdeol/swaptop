@@ -10,27 +10,17 @@ use ratatui::{
 
 use crate::actions::OpStatus;
 use crate::app::AppState;
+use crate::ui::design;
 
-pub fn render(f: &mut Frame, area: Rect, state: &AppState) {
-    let keys: &[(&str, &str)] = &[
-        ("q", "quit"),
-        ("Tab", "next tab"),
-        ("1-4", "switch tab"),
-        ("?", "help"),
-    ];
+pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
+    let keys: &[(&str, &str)] = &[("q", "quit"), ("Tab", "next tab"), ("1-3", "switch tab")];
 
     let mut spans: Vec<Span> = keys
         .iter()
-        .flat_map(|(key, desc)| {
+        .flat_map(|(key, description)| {
             [
-                Span::styled(
-                    format!(" {key} "),
-                    Style::default()
-                        .fg(Color::Black)
-                        .bg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(format!(" {desc}  "), Style::default().fg(Color::DarkGray)),
+                design::key_span(key),
+                design::description_span(&format!(" {description}  ")),
             ]
         })
         .collect();
@@ -44,12 +34,11 @@ pub fn render(f: &mut Frame, area: Rect, state: &AppState) {
         ));
     }
 
-    if let Some(op) = &state.device_op
-        && op.status == OpStatus::Running
-        && let Some(started) = state.device_op_started
+    if let Some(running) = &state.device_op
+        && running.op.status == OpStatus::Running
     {
-        let elapsed = started.elapsed().as_secs();
-        let op_label = match &op.kind {
+        let elapsed = running.started.elapsed().as_secs();
+        let op_label = match running.op.kind {
             crate::actions::DeviceOpKind::On => "swapon",
             crate::actions::DeviceOpKind::Off => "swapoff",
             crate::actions::DeviceOpKind::OffAndDelete => "swapoff+rm",
@@ -62,12 +51,41 @@ pub fn render(f: &mut Frame, area: Rect, state: &AppState) {
         ));
     }
 
-    if let Some((err, _)) = &state.error_msg {
+    if let Some((error, _)) = &state.error_msg {
         spans.push(Span::styled(
-            format!("  ⚠ {err}"),
+            format!("  ⚠ {error}"),
             Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
         ));
     }
 
-    f.render_widget(Paragraph::new(Line::from(spans)), area);
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::test_helpers::make_caps;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn statusbar_lists_only_keys_that_exist() {
+        let state = AppState::new(make_caps(), false);
+        let mut terminal = Terminal::new(TestBackend::new(60, 1)).unwrap();
+
+        terminal
+            .draw(|frame| render(frame, frame.area(), &state))
+            .unwrap();
+
+        let line: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert_eq!(
+            line.trim_end(),
+            " q  quit   Tab  next tab   1-3  switch tab"
+        );
+    }
 }

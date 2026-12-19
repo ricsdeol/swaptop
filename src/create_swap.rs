@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use crate::platform::StepStatus;
+use crate::platform::{CreateSwapRequest, StepId, StepStatus, SwapPriority};
 
 /// Operating mode of the create-swap modal.
 #[derive(Debug)]
@@ -15,11 +15,13 @@ pub enum CreateSwapMode {
     },
     Progress {
         steps: Vec<CreateSwapStep>,
+        request: CreateSwapRequest,
     },
     /// File exists and already has swap magic — ask user to just activate it.
     ConfirmActivateOnly {
         path: PathBuf,
         size_bytes: u64,
+        priority: SwapPriority,
     },
 }
 
@@ -89,17 +91,31 @@ impl SizeUnit {
 }
 
 /// A single wizard step.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreateSwapStep {
-    pub label: String,
+    pub id: StepId,
     pub status: StepStatus,
 }
 
-impl CreateSwapStep {
-    pub fn pending(label: impl Into<String>) -> Self {
-        Self {
-            label: label.into(),
-            status: StepStatus::Pending,
+/// Where a creation stands, read from its steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CreationOutcome {
+    Running,
+    Failed,
+    Succeeded,
+}
+
+impl CreationOutcome {
+    pub fn of(steps: &[CreateSwapStep]) -> Self {
+        if steps
+            .iter()
+            .any(|step| matches!(step.status, StepStatus::Error(_)))
+        {
+            Self::Failed
+        } else if steps.iter().all(|step| step.status == StepStatus::Done) {
+            Self::Succeeded
+        } else {
+            Self::Running
         }
     }
 }
@@ -108,6 +124,7 @@ impl CreateSwapStep {
 ///
 /// Not `Clone` — contains `tui_input::Input` state that should never be
 /// duplicated. The reducer updates it in place.
+#[derive(Debug)]
 pub struct CreateSwapModal {
     pub mode: CreateSwapMode,
     pub path_input: tui_input::Input,
@@ -146,24 +163,24 @@ mod tests {
 
     #[test]
     fn default_modal_starts_in_form_mode_focused_on_path() {
-        let m = CreateSwapModal::default();
-        match m.mode {
+        let modal = CreateSwapModal::default();
+        match modal.mode {
             CreateSwapMode::Form { focused_field } => {
                 assert_eq!(focused_field, CreateSwapField::Path);
             }
             _ => panic!("expected Form mode"),
         }
-        assert_eq!(m.size_unit, SizeUnit::Gb);
-        assert!(m.activate_after);
-        assert!(m.validation_error.is_none());
+        assert_eq!(modal.size_unit, SizeUnit::Gb);
+        assert!(modal.activate_after);
+        assert!(modal.validation_error.is_none());
     }
 
     #[test]
     fn default_inputs_have_reasonable_values() {
-        let m = CreateSwapModal::default();
-        assert_eq!(m.path_input.value(), "");
-        assert_eq!(m.size_input.value(), "2");
-        assert_eq!(m.priority_input.value(), "0");
+        let modal = CreateSwapModal::default();
+        assert_eq!(modal.path_input.value(), "");
+        assert_eq!(modal.size_input.value(), "2");
+        assert_eq!(modal.priority_input.value(), "0");
     }
 
     #[test]
@@ -191,6 +208,47 @@ mod tests {
         );
     }
 
+    fn steps_with(statuses: &[StepStatus]) -> Vec<CreateSwapStep> {
+        StepId::ALL
+            .into_iter()
+            .zip(statuses.iter().cloned())
+            .map(|(id, status)| CreateSwapStep { id, status })
+            .collect()
+    }
+
+    #[rstest::rstest]
+    #[case::just_submitted(
+        &[StepStatus::Pending, StepStatus::Pending, StepStatus::Pending, StepStatus::Pending,
+          StepStatus::Pending, StepStatus::Pending, StepStatus::Pending],
+        CreationOutcome::Running
+    )]
+    #[case::midway(
+        &[StepStatus::Done, StepStatus::Done, StepStatus::Running, StepStatus::Pending,
+          StepStatus::Pending, StepStatus::Pending, StepStatus::Pending],
+        CreationOutcome::Running
+    )]
+    #[case::waiting_for_swapon(
+        &[StepStatus::Done, StepStatus::Done, StepStatus::Done, StepStatus::Done,
+          StepStatus::Done, StepStatus::Done, StepStatus::Pending],
+        CreationOutcome::Running
+    )]
+    #[case::failed(
+        &[StepStatus::Done, StepStatus::Error("no space".to_string()), StepStatus::Pending,
+          StepStatus::Pending, StepStatus::Pending, StepStatus::Pending, StepStatus::Pending],
+        CreationOutcome::Failed
+    )]
+    #[case::every_step_done(
+        &[StepStatus::Done, StepStatus::Done, StepStatus::Done, StepStatus::Done,
+          StepStatus::Done, StepStatus::Done, StepStatus::Done],
+        CreationOutcome::Succeeded
+    )]
+    fn creation_outcome_follows_the_steps(
+        #[case] statuses: &[StepStatus],
+        #[case] expected: CreationOutcome,
+    ) {
+        assert_eq!(CreationOutcome::of(&steps_with(statuses)), expected);
+    }
+
     #[test]
     fn size_unit_toggled_flips_between_mb_and_gb() {
         assert_eq!(SizeUnit::Mb.toggled(), SizeUnit::Gb);
@@ -207,12 +265,5 @@ mod tests {
     fn size_unit_multiplier_matches_variant() {
         assert_eq!(SizeUnit::Mb.multiplier(), 1024 * 1024);
         assert_eq!(SizeUnit::Gb.multiplier(), 1024 * 1024 * 1024);
-    }
-
-    #[test]
-    fn pending_step_has_correct_label_and_status() {
-        let s = CreateSwapStep::pending("Check disk space");
-        assert_eq!(s.label, "Check disk space");
-        assert_eq!(s.status, StepStatus::Pending);
     }
 }

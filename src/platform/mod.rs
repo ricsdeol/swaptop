@@ -1,18 +1,36 @@
 #[cfg(any(target_os = "freebsd", target_os = "openbsd"))]
 pub mod bsd;
+pub mod error;
 pub mod factory;
+#[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
+pub mod path_completions;
+#[cfg(target_os = "linux")]
 pub(crate) mod swap_discovery;
 pub mod types;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
+pub use error::{PlatformError, Result};
 pub use types::*;
 
-use color_eyre::Result;
 use std::path::Path;
+
+use tokio_util::sync::CancellationToken;
+
+/// Swap control and signalling other users' processes need root; the UI warns up front.
+pub fn running_as_root() -> bool {
+    #[cfg(unix)]
+    return nix::unistd::geteuid().is_root();
+    #[cfg(not(unix))]
+    return false;
+}
+
+/// Checks `cancel` between steps and stops, removing what it created, once it is set.
+pub type CreateSwapJob =
+    Box<dyn FnOnce(&CancellationToken, &mut dyn FnMut(CreateSwapProgress)) + Send>;
 
 pub trait PlatformProvider: Send + Sync {
     fn system_swap(&mut self) -> Result<SwapInfo>;
@@ -21,23 +39,40 @@ pub trait PlatformProvider: Send + Sync {
     fn process_list(&mut self) -> Result<Vec<ProcessRow>> {
         Ok(vec![])
     }
-    fn swap_on(&self, device: &Path) -> Result<()>;
+    fn swap_on(&self, device: &Path, priority: Option<i16>) -> Result<()>;
     fn swap_off(&self, device: &Path) -> Result<()>;
-    fn swap_reset(&self, device: &Path) -> Result<()> {
+    fn swap_reset(&self, device: &Path, priority: Option<i16>) -> Result<()> {
         self.swap_off(device)?;
-        self.swap_on(device)
+        self.swap_on(device, priority)
     }
     fn kill_process(&self, pid: u32) -> Result<()>;
+    /// Refuses anything but a regular file, before a swapoff that would precede its deletion.
+    fn check_swap_file_deletable(&self, _path: &Path) -> Result<()> {
+        Err(PlatformError::Unsupported(
+            "deleting swap files is not supported on this platform",
+        ))
+    }
+    fn delete_swap_file(&self, _path: &Path) -> Result<()> {
+        Err(PlatformError::Unsupported(
+            "deleting swap files is not supported on this platform",
+        ))
+    }
     fn capabilities(&self) -> Capabilities;
-    fn create_swap_file(
-        &self,
-        _path: std::path::PathBuf,
-        _size_bytes: u64,
-        _priority: i16,
-        _activate_after: bool,
-        _activate_only: bool,
-    ) -> std::sync::mpsc::Receiver<CreateSwapProgress> {
-        let (_tx, rx) = std::sync::mpsc::channel();
-        rx
+    /// Drops any cached device discovery so the next `swap_devices` sees the current system.
+    fn invalidate_device_cache(&self) {}
+    /// Builds the self-contained work of one swap-file creation. The bridge runs it on its own
+    /// thread, so the backend never learns about the channel that carries the progress.
+    fn prepare_create_swap(&self, _request: CreateSwapRequest) -> CreateSwapJob {
+        Box::new(|_cancel, report| {
+            report(CreateSwapProgress::StepUpdate {
+                step: StepId::TargetFile,
+                status: StepStatus::Error(
+                    PlatformError::Unsupported(
+                        "creating swap files is not supported on this platform",
+                    )
+                    .to_string(),
+                ),
+            });
+        })
     }
 }

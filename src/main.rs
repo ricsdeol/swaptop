@@ -1,191 +1,121 @@
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
 use std::time::{Duration, Instant};
 
 use color_eyre::Result;
 use crossterm::event::{Event as CrosstermEvent, EventStream};
-use futures::{FutureExt, StreamExt};
+use futures::StreamExt;
 use tokio::sync::mpsc;
-use tokio::time::interval;
+use tokio::time::{MissedTickBehavior, interval};
 use tokio_util::sync::CancellationToken;
 
 mod actions;
 mod app;
+mod cli;
+mod commands;
 mod create_swap;
 mod input;
 mod platform;
 mod platform_bridge;
+mod shutdown;
+#[cfg(test)]
+mod test_support;
 mod tui;
 mod ui;
 
 use actions::Action;
-use app::{AppState, Tab};
-use create_swap::CreateSwapMode;
+use app::AppState;
 use platform::MemSnapshot;
-use platform_bridge::{PlatformBridge, PlatformCommand};
+use platform_bridge::{BridgeClosed, PlatformBridge};
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    if cli::parse_args(std::env::args().skip(1)) == cli::CliRequest::PrintVersion {
+        println!("{}", cli::VERSION_LINE);
+        return Ok(());
+    }
+
     color_eyre::install()?;
 
     let mut backend = platform::factory::detect()?;
-    let caps = backend.capabilities();
-    let state = Arc::new(Mutex::new(AppState::new(caps)));
-    let processes_active = Arc::new(AtomicBool::new(false));
-
-    {
-        let ram = backend.system_ram()?;
-        let swap = backend.system_swap()?;
-        let devices = backend.swap_devices()?;
-        let snap = MemSnapshot {
-            timestamp: Instant::now(),
-            ram,
-            swap,
-            devices,
-            processes: vec![],
-        };
-        state
-            .lock()
-            .expect("state mutex poisoned")
-            .handle_action(Action::UpdateSnapshot(snap));
-    }
-
-    let mut terminal = tui::init()?;
+    let mut state = AppState::new(backend.capabilities(), platform::running_as_root());
+    let snapshot = MemSnapshot {
+        timestamp: Instant::now(),
+        ram: backend.system_ram()?,
+        swap: backend.system_swap()?,
+        devices: backend.swap_devices()?,
+        processes: vec![],
+    };
+    state.handle_action(Action::UpdateSnapshot(snapshot));
 
     let shutdown = CancellationToken::new();
-    {
-        let token = shutdown.clone();
-        tokio::spawn(async move {
-            if tokio::signal::ctrl_c().await.is_ok() {
-                token.cancel();
-            }
-        });
-    }
+    shutdown::cancel_on_termination_signals(shutdown.clone())?;
+
+    let (mut terminal, terminal_guard) = tui::init()?;
 
     let (action_tx, action_rx) = mpsc::unbounded_channel::<Action>();
-    let bridge =
-        PlatformBridge::spawn_with_backend(backend, action_tx, Arc::clone(&processes_active));
+    let bridge = PlatformBridge::spawn_with_backend(backend, action_tx);
 
-    let result = run(
-        &mut terminal,
-        state,
-        &bridge,
-        processes_active,
-        shutdown,
-        action_rx,
-    )
-    .await;
-    bridge.send(PlatformCommand::Shutdown);
-    tui::restore()?;
-    result
+    let result = run(&mut terminal, state, &bridge, shutdown, action_rx).await;
+    let restored = tui::restore();
+    drop(terminal_guard);
+    // Joins any create-swap job (bounded), so its partial file is gone before the process exits.
+    bridge.shutdown();
+    result?;
+    Ok(restored?)
 }
 
 async fn run(
     terminal: &mut tui::Tui,
-    state: Arc<Mutex<AppState>>,
+    mut state: AppState,
     bridge: &PlatformBridge,
-    processes_active: Arc<AtomicBool>,
     shutdown: CancellationToken,
     mut action_rx: mpsc::UnboundedReceiver<Action>,
 ) -> Result<()> {
     let mut tick = interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut frame_tick = interval(Duration::from_millis(33));
+    frame_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut events = EventStream::new();
 
-    loop {
-        if state.lock().expect("state mutex poisoned").should_quit {
-            break;
-        }
-
-        tokio::select! {
+    while !state.should_quit {
+        let action = tokio::select! {
             _ = shutdown.cancelled() => break,
 
-            Some(action) = action_rx.recv() => {
-                state.lock().expect("state mutex poisoned").handle_action(action);
-            }
+            action = action_rx.recv() => action.ok_or(BridgeClosed)?,
 
             _ = tick.tick() => {
-                bridge.send(PlatformCommand::Collect);
+                bridge.ensure_running()?;
+                Action::Tick
             }
 
             _ = frame_tick.tick() => {
-                let s = state.lock().expect("state mutex poisoned");
-                terminal.draw(|f| ui::render(f, &s))?;
+                if state.take_redraw() {
+                    terminal.draw(|frame| ui::render(frame, &state))?;
+                }
+                continue;
             }
 
-            Some(Ok(event)) = events.next().fuse() => {
-                if let CrosstermEvent::Key(key) = event {
-                    let ctx = {
-                        let s = state.lock().expect("state mutex poisoned");
-                        input::KeyContext::from_state(&s)
-                    };
-
-                    let action = input::resolve_key(key, &ctx);
-
-                    let action = match action {
-                        Some(Action::KillProcess { pid }) => {
-                            bridge.send(PlatformCommand::KillProcess { pid });
-                            None
-                        }
-                        other => other,
-                    };
-
-                    // Extract info before consuming action
-                    let device_op_cmd = if let Some(Action::ExecuteDeviceOp { ref path, ref kind }) = action {
-                        Some((path.clone(), kind.clone()))
-                    } else {
-                        None
-                    };
-                    let submit_activate_only = if let Some(Action::CreateSwapSubmit { activate_only }) = &action {
-                        Some(*activate_only)
-                    } else {
-                        None
-                    };
-
-                    // Send device op to bridge
-                    if let Some((path, kind)) = device_op_cmd {
-                        bridge.send(PlatformCommand::DeviceOp { path, kind });
-                    }
-
-                    // Dispatch to reducer
-                    if let Some(a) = action {
-                        let mut s = state.lock().expect("state mutex poisoned");
-                        s.handle_action(a);
-
-                        // After CreateSwapSubmit: send to bridge only if
-                        // validation passed (mode transitioned to Progress)
-                        if let Some(activate_only) = submit_activate_only
-                            && let Some(modal) = s.create_swap_modal.as_ref()
-                            && matches!(modal.mode, CreateSwapMode::Progress { .. })
-                        {
-                            let size_n: u64 = modal
-                                .size_input.value().trim().parse()
-                                .expect("validated by reducer");
-                            let size_bytes = size_n * modal.size_unit.multiplier();
-                            let prio_n: i32 = modal
-                                .priority_input.value().trim().parse()
-                                .expect("validated by reducer");
-                            let prio_i16 =
-                                prio_n.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
-                            bridge.send(PlatformCommand::CreateSwap {
-                                path: std::path::PathBuf::from(
-                                    modal.path_input.value(),
-                                ),
-                                size_bytes,
-                                priority: prio_i16,
-                                activate_after: modal.activate_after,
-                                activate_only,
-                            });
-                        }
-
-                        processes_active.store(
-                            s.active_tab == Tab::Processes,
-                            Ordering::Relaxed,
-                        );
+            event = events.next() => match event {
+                Some(Ok(CrosstermEvent::Key(key))) => {
+                    state.request_redraw();
+                    let key_context = input::KeyContext::from_state(&state);
+                    match input::resolve_key(key, &key_context) {
+                        Some(action) => action,
+                        None => continue,
                     }
                 }
-            }
+                Some(Ok(CrosstermEvent::Resize(..))) => {
+                    state.request_redraw();
+                    continue;
+                }
+                Some(Ok(_)) => continue,
+                Some(Err(error)) => return Err(error.into()),
+                None => break,
+            },
+        };
+        if let Some(command) = state.handle_action(action) {
+            bridge.send(command)?;
         }
     }
 

@@ -1,0 +1,377 @@
+# swaptop — Architecture & Module Diagrams
+
+## 1. Visão Geral das Camadas
+
+```mermaid
+flowchart TD
+    TERM["Terminal<br/>teclas · resize · sinais"]
+    MAIN["main.rs · loop tokio::select!<br/>shutdown.rs · tui.rs"]
+    INPUT["input.rs<br/>resolve_key → Action"]
+    APP["app/ · reducer puro<br/>mod · snapshot · devices<br/>processes · create_swap"]
+    UI["ui/ · render somente leitura<br/>overview · processes · process_detail<br/>devices · create_swap · statusbar"]
+    BRIDGE["platform_bridge.rs<br/>thread dedicada"]
+    PLATFORM["platform/<br/>PlatformProvider · types · error<br/>swap_discovery · path_completions"]
+    LINUX["platform/linux/<br/>proc_reader · create_swap<br/>swap_syscalls · inactive_cache"]
+
+    TERM -->|"evento"| MAIN
+    MAIN <-->|"KeyEvent ⇄ Action"| INPUT
+    MAIN <-->|"Action ⇄ PlatformCommand"| APP
+    MAIN <-->|"PlatformCommand ⇄ Action"| BRIDGE
+    BRIDGE --> PLATFORM
+    PLATFORM --> LINUX
+    MAIN -->|"render sob demanda, teto 30 fps"| UI
+    UI -.->|"lê &AppState"| APP
+```
+
+Cada caixa é uma camada; os módulos dentro dela estão listados no rótulo. O detalhe de cada tela fica na seção 3 e os backends na seção 4.
+
+---
+
+## 2. Fluxo de Dados Principal
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant main as main.rs
+    participant input as input.rs
+    participant app as AppState (reducer)
+    participant bridge as PlatformBridge (thread)
+    participant platform as PlatformProvider
+    participant ui as ui/ (render)
+
+    User->>main: KeyEvent
+    main->>input: resolve_key(event, &KeyContext)
+    input-->>main: Option<Action>
+    main->>app: handle_action(Action)
+    app-->>main: Option<PlatformCommand>
+
+    Note over main,bridge: o reducer decide o efeito, o main só repassa
+    main->>app: handle_action(Tick) a cada 1s
+    app-->>main: Some(Collect { include_processes })
+    main->>bridge: PlatformCommand::Collect { include_processes }
+    bridge->>platform: system_ram / system_swap / swap_devices / process_list
+    platform-->>bridge: data
+    bridge->>main: Action::UpdateSnapshot(MemSnapshot)
+    main->>app: handle_action(UpdateSnapshot)
+    app->>app: apply_snapshot (snapshot.rs)
+
+    Note over main,app: toda Action marca needs_redraw, assim como tecla e resize
+    main->>app: take_redraw()
+    main->>ui: render(frame, &AppState) só se houve mudança, no máximo 30 fps
+```
+
+---
+
+## 3. Relação UI → Platform por Tela
+
+### 3.1 Overview
+
+```mermaid
+flowchart LR
+    subgraph UI
+        OVER["ui/overview.rs"]
+        G["render_gauges<br/>RAM gauge · Swap gauge"]
+        C["render_chart<br/>Memory History chart"]
+        D["render_device_summary"]
+    end
+
+    subgraph State
+        AS["AppState"]
+        RAM["ram_history: UsageHistory<br/>pontos s · % prontos"]
+        SWAP["swap_history: UsageHistory<br/>pontos s · % prontos"]
+        CUR["current: MemoryUsage<br/>ram.percent · swap.percent"]
+        DEVS["devices: Vec&lt;SwapDevice&gt;"]
+    end
+
+    subgraph Platform
+        PF["PlatformProvider"]
+        LX["LinuxBackend<br/>system_ram / system_swap<br/>swap_devices"]
+        SI["SwapInfo<br/>total · used · percent"]
+        SD["SwapDevice<br/>path · total · used · kind"]
+    end
+
+    OVER --> G
+    OVER --> C
+    OVER --> D
+    G --> CUR
+    C --> RAM
+    C --> SWAP
+    D --> DEVS
+    AS --> RAM
+    AS --> SWAP
+    AS --> CUR
+    AS --> DEVS
+    CUR --> SI
+    DEVS --> SD
+    LX --> BRG["platform_bridge.rs → main.rs<br/>handle_action"]
+    BRG -->|"Action::UpdateSnapshot"| AS
+    LX -.->|"implements"| PF
+```
+
+**Dados consumidos:**
+| Widget | Campo de `AppState` | Tipo de plataforma |
+|---|---|---|
+| RAM gauge | `current.ram.percent` | `SwapInfo` |
+| Swap gauge | `current.swap.percent` | `SwapInfo` |
+| History chart | `ram_history.points()`, `swap_history.points()` | `&[(f64, f64)]` (segundos desde o início, % do total atual), calculados no `apply_snapshot` |
+| Device summary | `devices` | `Vec<SwapDevice>` |
+| Statusbar | `start_time`, `devices.len()` | — |
+
+---
+
+### 3.2 Processes
+
+```mermaid
+flowchart LR
+    subgraph UI
+        PROC["ui/processes.rs"]
+        TBL["render_table<br/>PID · Name · User · RSS · Swap · CPU"]
+        FLT["render_filter_bar"]
+        FOOT["render_footer<br/>sort hint · row count"]
+        DET["ui/process_detail.rs<br/>overlay modal"]
+    end
+
+    subgraph State
+        AS["AppState"]
+        PROCS["processes: Vec&lt;ProcessRow&gt;<br/>visible_rows: índices filtrados"]
+        FILT["filter_text · Overlay::Filter"]
+        SORT["sort_col · sort_dir"]
+        SEL["selected_row"]
+        DETAIL["Overlay::ProcessDetail { pid, confirm_kill }"]
+        PHIST["process_history: HashMap&lt;u32, ProcessHistory&gt;"]
+    end
+
+    subgraph Platform
+        PF["PlatformProvider"]
+        LX["LinuxBackend"]
+        PR["proc_reader.rs<br/>/proc/&lt;pid&gt;/status · VmSwap"]
+        ROW["ProcessRow<br/>pid · name · user<br/>rss · swap · cpu_pct · threads"]
+    end
+
+    PROC --> TBL
+    PROC --> FLT
+    PROC --> FOOT
+    TBL --> PROCS
+    TBL --> SORT
+    TBL --> SEL
+    FLT --> FILT
+    DET --> DETAIL
+    DET --> PHIST
+    PROCS --> ROW
+    LX --> PR
+    PR --> BRG["platform_bridge.rs → main.rs<br/>handle_action"]
+    BRG -->|"Action::UpdateSnapshot"| AS
+    AS --> PROCS
+    AS --> FILT
+    AS --> SORT
+    LX -.->|"implements"| PF
+```
+
+**Ações de input → reducer:**
+| Tecla | Action | Handler |
+|---|---|---|
+| `j` `k` / `↑` `↓` | `NavigateDown/Up` | `app/processes.rs` |
+| `s` | `SortBy(next column)` | `app/processes.rs` |
+| `/` | `EnterFilterMode` | `app/processes.rs` |
+| `Esc` / `Enter` (filter open) | `ExitFilterMode` | `app/processes.rs` |
+| `Backspace` (filter open) | `FilterBackspace` | `app/processes.rs` |
+| `Enter` | `OpenSelectedProcessDetail` | `app/processes.rs` |
+
+---
+
+### 3.3 Devices
+
+```mermaid
+flowchart LR
+    subgraph UI
+        DEV["ui/devices.rs"]
+        HDR["render_header"]
+        TBL["render_table<br/>Path · Type · Total · Used · Pri · Active"]
+        FOOT["render_footer"]
+        MOD["render_confirm<br/>ConfirmOp dialog"]
+        DELMOD["render_off_delete_confirm"]
+        CSMOD["ui/create_swap.rs<br/>overlay wizard"]
+    end
+
+    subgraph State
+        AS["AppState"]
+        DEVS["devices: Vec&lt;SwapDevice&gt;"]
+        SEL["selected_dev: usize"]
+        CONF["Overlay::ConfirmDeviceOp(PendingDeviceOp)"]
+        CONFOD["Overlay::ConfirmOffDelete"]
+        DEVOP["device_op: Option&lt;RunningDeviceOp&gt;"]
+        CSMODAL["Overlay::CreateSwap(Box&lt;CreateSwapModal&gt;)"]
+        ROOT["is_root: bool"]
+    end
+
+    subgraph Platform
+        PF["PlatformProvider"]
+        LX["LinuxBackend"]
+        DISC["swap_discovery.rs<br/>pattern-matched inactive files"]
+        SOD["SwapDevice<br/>path · total · used<br/>priority · kind · active"]
+        OPS["swap_on / swap_off<br/>swap_reset<br/>check_swap_file_deletable · delete_swap_file"]
+    end
+
+    DEV --> HDR
+    DEV --> TBL
+    DEV --> FOOT
+    DEV --> MOD
+    DEV --> DELMOD
+    DEV --> CSMOD
+    TBL --> DEVS
+    TBL --> SEL
+    MOD --> CONF
+    DELMOD --> CONFOD
+    TBL --> DEVOP
+    CSMOD --> CSMODAL
+    DEVS --> SOD
+    LX --> OPS
+    LX --> DISC
+    LX --> BRG["platform_bridge.rs → main.rs<br/>handle_action"]
+    BRG -->|"Action::UpdateSnapshot / DeviceOpUpdate"| AS
+    LX -.->|"implements"| PF
+```
+
+**Ações de input → reducer:**
+| Tecla | Action | Handler |
+|---|---|---|
+| `j` `k` / `↑` `↓` | `DeviceDown/Up` | `app/devices.rs` |
+| `a` | `RequestConfirm(On)` | `app/devices.rs` |
+| `d` | `RequestConfirmOffDelete` (swap file) / `RequestConfirm(Off)` (others) | `app/devices.rs` |
+| `r` | `RequestConfirm(Reset)` | `app/devices.rs` |
+| `n` | `OpenCreateSwap` | `app/create_swap.rs` |
+| `c` / `Enter` (confirmation) | `ExecuteDeviceOp` → `PlatformCommand::DeviceOp` | `app/devices.rs` → bridge |
+| `Esc` (confirmation) | `CancelConfirm` / `CancelConfirmOffDelete` | `app/devices.rs` |
+| `Space` (swap file confirmation) | `ToggleConfirmDeleteFile` | `app/devices.rs` |
+
+---
+
+### 3.4 Create Swap (modal wizard)
+
+```mermaid
+flowchart LR
+    subgraph UI
+        CS["ui/create_swap.rs"]
+        FORM["render_form<br/>Path · Size · Unit · Priority<br/>ActivateAfter · Submit"]
+        PROG["render_progress<br/>step list + status icons"]
+        CONFIRM["render_confirm_activate_only"]
+    end
+
+    subgraph State
+        AS["AppState"]
+        MODAL["Overlay::CreateSwap(Box&lt;CreateSwapModal&gt;)"]
+        MODE["CreateSwapMode<br/>Form · Progress · ConfirmActivateOnly"]
+        STEPS["Vec&lt;CreateSwapStep&gt;<br/>name · status: StepStatus"]
+    end
+
+    subgraph WizardTypes["create_swap.rs (types)"]
+        CWM["CreateSwapModal<br/>path · size · unit · priority<br/>activate_after"]
+        CSF["CreateSwapField<br/>focusable fields enum"]
+        SU["SizeUnit — GiB · MiB"]
+        CSS["CreateSwapStep<br/>StepId · StepStatus"]
+    end
+
+    subgraph Platform
+        PF["PlatformProvider"]
+        LX["LinuxBackend"]
+        CSR["linux/create_swap.rs<br/>step runner thread"]
+        PROG2["CreateSwapProgress<br/>StepId · StepStatus"]
+        SS["StepStatus<br/>Pending · Running<br/>Done · Error"]
+    end
+
+    CS --> FORM
+    CS --> PROG
+    CS --> CONFIRM
+    FORM --> MODAL
+    PROG --> STEPS
+    CONFIRM --> MODE
+    MODAL --> CWM
+    MODAL --> MODE
+    STEPS --> CSS
+    CSS --> SS
+    LX --> CSR
+    CSR -->|"CreateSwapJob callback"| BRIDGE
+    BRIDGE -->|"Action::CreateSwapProgress"| MAINLOOP["main.rs<br/>handle_action"]
+    MAINLOOP --> AS
+    AS --> MODAL
+    LX -.->|"implements"| PF
+
+    subgraph Bridge
+        BRIDGE["platform_bridge.rs<br/>one thread per CreateSwapJob<br/>cancelled on Shutdown, waited for at most 2s"]
+    end
+```
+
+**Ações de input → reducer:**
+| Tecla | Action | Handler |
+|---|---|---|
+| `↑` / `↓` | `CreateSwapFocusField(prev/next)` | `app/create_swap.rs` |
+| chars (Path, Size, Priority) | `CreateSwapInputEvent` | `app/create_swap.rs` |
+| `Tab` on Path | `RequestPathCompletions` → `PlatformCommand::ListPathCompletions` | bridge → `CreateSwapSetCompletions` |
+| `↑` / `↓` / `Tab` (completions showing) | `CreateSwapCompletionMove(-1 / +1)` | `app/create_swap.rs` |
+| `Enter` (completions showing) | `CreateSwapApplyCompletion` | `app/create_swap.rs` |
+| `Esc` (completions showing) | `CreateSwapClearCompletions`, keeps the wizard open | `app/create_swap.rs` |
+| `Space` on Unit / Activate | `CreateSwapToggleUnit` / `CreateSwapToggleActivate` | `app/create_swap.rs` |
+| `Enter` on Submit | `CreateSwapSubmit` → reducer valida e devolve `PlatformCommand::CreateSwap(CreateSwapRequest)` | `app/create_swap.rs` → bridge → `linux/create_swap.rs` |
+| `Esc` (form, activate-only prompt, or progress after every step succeeded) | `CloseCreateSwap` | `app/create_swap.rs` |
+| `Esc` (progress with a failed step) | `CreateSwapReturnToForm` | `app/create_swap.rs` |
+| `Esc` (progress while the creation runs) | nothing: `input.rs` emits no action and the reducer ignores `CloseCreateSwap` (`CreationOutcome::Running`) | `input.rs` → `app/create_swap.rs` |
+
+---
+
+## 4. Backends de Plataforma
+
+```mermaid
+graph TD
+    FACT["platform/factory.rs<br/>detect"]
+    TRAIT["PlatformProvider trait<br/>system_ram · system_swap<br/>swap_devices · process_list<br/>swap_on · swap_off · swap_reset<br/>check_swap_file_deletable · delete_swap_file<br/>prepare_create_swap · kill_process<br/>capabilities"]
+
+    LINUX["LinuxBackend<br/>sysinfo · /proc · nix"]
+    LINMOD["proc_reader.rs<br/>per-process VmSwap"]
+    LINCOL["create_swap.rs<br/>target check · disk space · create 0600<br/>allocate · mkswap on the open fd · swapon<br/>checks the cancel token between steps"]
+    LINDISC["swap_discovery.rs<br/>pattern-matched inactive swap files"]
+
+    MACOS["MacosBackend<br/>stub · Unsupported"]
+    BSD["BsdBackend<br/>stub · Unsupported"]
+    WIN["WindowsBackend<br/>stub · Unsupported"]
+
+    FACT -->|"cfg linux"| LINUX
+    FACT -->|"cfg macos"| MACOS
+    FACT -->|"cfg freebsd / openbsd"| BSD
+    FACT -->|"cfg windows"| WIN
+
+    LINUX -.->|"implements"| TRAIT
+    MACOS -.->|"implements"| TRAIT
+    BSD -.->|"implements"| TRAIT
+    WIN -.->|"implements"| TRAIT
+
+    LINUX --> LINMOD
+    LINUX --> LINCOL
+    LINUX --> LINDISC
+```
+
+---
+
+## 5. Regras de Camadas (resumo)
+
+```mermaid
+graph LR
+    UI["ui/"]:::ui -->|"read-only &AppState"| APP
+    INPUT["input.rs"]:::input -->|"Option&lt;Action&gt;"| MAIN
+    APP["app/ (reducer)"]:::app -->|"mutate AppState"| APP
+    MAIN["main.rs"]:::main -->|"PlatformCommand"| BRIDGE
+    BRIDGE["platform_bridge.rs"]:::bridge -->|"Action"| MAIN
+    BRIDGE -->|"calls"| PLAT
+    PLAT["platform/"]:::plat -->|"data types only"| BRIDGE
+
+    UI -.->|"❌ no mutation"| APP
+    INPUT -.->|"❌ no I/O"| PLAT
+    APP -.->|"❌ no I/O"| PLAT
+    MAIN -.->|"❌ no direct backend"| PLAT
+
+    classDef ui fill:#1a3a5c,color:#7ec8e3
+    classDef input fill:#2d4a1e,color:#a8d58d
+    classDef app fill:#4a2d1e,color:#d5a88d
+    classDef main fill:#3a1e4a,color:#c88dd5
+    classDef bridge fill:#1e3a3a,color:#8dd5c8
+    classDef plat fill:#3a3a1e,color:#d5d58d
+```

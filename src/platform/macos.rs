@@ -1,8 +1,6 @@
 use std::path::Path;
 
-use color_eyre::Result;
-
-use super::{Capabilities, PlatformProvider, SwapDevice, SwapInfo};
+use super::{Capabilities, PlatformError, PlatformProvider, Result, SwapDevice, SwapInfo};
 
 pub struct MacosBackend;
 
@@ -14,23 +12,33 @@ impl MacosBackend {
 
 impl PlatformProvider for MacosBackend {
     fn system_ram(&mut self) -> Result<SwapInfo> {
-        color_eyre::eyre::bail!("macOS backend not yet implemented")
+        Err(PlatformError::Unsupported(
+            "macOS backend not yet implemented",
+        ))
     }
     fn system_swap(&mut self) -> Result<SwapInfo> {
-        color_eyre::eyre::bail!("macOS backend not yet implemented")
+        Err(PlatformError::Unsupported(
+            "macOS backend not yet implemented",
+        ))
     }
     fn swap_devices(&mut self) -> Result<Vec<SwapDevice>> {
-        color_eyre::eyre::bail!("macOS backend not yet implemented")
+        Err(PlatformError::Unsupported(
+            "macOS backend not yet implemented",
+        ))
     }
-    fn swap_on(&self, _device: &Path) -> Result<()> {
-        color_eyre::eyre::bail!("controlled by dynamic_pager on macOS")
+    fn swap_on(&self, _device: &Path, _priority: Option<i16>) -> Result<()> {
+        Err(PlatformError::Unsupported(
+            "controlled by dynamic_pager on macOS",
+        ))
     }
     fn swap_off(&self, _device: &Path) -> Result<()> {
-        color_eyre::eyre::bail!("controlled by dynamic_pager on macOS")
+        Err(PlatformError::Unsupported(
+            "controlled by dynamic_pager on macOS",
+        ))
     }
     fn kill_process(&self, _pid: u32) -> Result<()> {
-        Err(color_eyre::eyre::eyre!(
-            "kill_process not supported on macOS"
+        Err(PlatformError::Unsupported(
+            "kill_process not supported on macOS",
         ))
     }
     fn capabilities(&self) -> Capabilities {

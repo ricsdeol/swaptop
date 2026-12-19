@@ -1,18 +1,95 @@
-use crate::app::AppState;
-use crate::create_swap::{CreateSwapField, CreateSwapMode};
-use crate::platform::CreateSwapProgress;
+use std::path::PathBuf;
+
+use crate::app::{AppState, Overlay};
+use crate::commands::PlatformCommand;
+use crate::create_swap::{
+    CreateSwapField, CreateSwapModal, CreateSwapMode, CreateSwapStep, CreationOutcome,
+};
+use crate::platform::{
+    CreateSwapPlan, CreateSwapProgress, CreateSwapRequest, StepId, StepStatus, SwapPriority,
+};
+
+const PRIORITY_ERROR: &str = "Priority must be an integer between -1 and 32767";
+
+fn validate_form(modal: &CreateSwapModal) -> Result<CreateSwapRequest, &'static str> {
+    let path = modal.path_input.value().trim();
+    if path.is_empty() {
+        return Err("Path is required");
+    }
+    if path
+        .chars()
+        .any(|character| character.is_whitespace() || character.is_control())
+    {
+        return Err("Path cannot contain spaces, tabs, or control characters");
+    }
+    let path = PathBuf::from(path);
+    if !path.is_absolute() {
+        return Err("Path must be absolute");
+    }
+    let size_value: u64 = modal
+        .size_input
+        .value()
+        .trim()
+        .parse()
+        .map_err(|_| "Size must be a positive integer")?;
+    if size_value == 0 {
+        return Err("Size must be greater than zero");
+    }
+    let size_bytes = size_value
+        .checked_mul(modal.size_unit.multiplier())
+        .ok_or("Size too large")?;
+    let priority = modal
+        .priority_input
+        .value()
+        .trim()
+        .parse::<i32>()
+        .ok()
+        .and_then(|value| SwapPriority::try_from(value).ok())
+        .ok_or(PRIORITY_ERROR)?;
+    Ok(CreateSwapRequest {
+        path,
+        size_bytes,
+        priority,
+        plan: CreateSwapPlan::Full {
+            activate_after: modal.activate_after,
+        },
+    })
+}
+
+/// An activation-only run starts with every creation step already done.
+fn initial_steps(plan: CreateSwapPlan) -> Vec<CreateSwapStep> {
+    StepId::ALL
+        .into_iter()
+        .map(|step| CreateSwapStep {
+            id: step,
+            status: match plan {
+                CreateSwapPlan::ActivateOnly if step != StepId::Swapon => StepStatus::Done,
+                _ => StepStatus::Pending,
+            },
+        })
+        .collect()
+}
 
 impl AppState {
     pub(crate) fn handle_open_create_swap(&mut self) {
-        self.create_swap_modal = Some(crate::create_swap::CreateSwapModal::default());
+        self.open_overlay(Overlay::CreateSwap(Box::default()));
     }
 
+    /// A running job keeps going whatever the UI does, so its progress must stay on screen.
     pub(crate) fn handle_close_create_swap(&mut self) {
-        self.create_swap_modal = None;
+        self.close_overlay_if(|overlay| match overlay {
+            Overlay::CreateSwap(modal) => match &modal.mode {
+                CreateSwapMode::Progress { steps, .. } => {
+                    CreationOutcome::of(steps) != CreationOutcome::Running
+                }
+                _ => true,
+            },
+            _ => false,
+        });
     }
 
     pub(crate) fn handle_create_swap_return_to_form(&mut self) {
-        if let Some(modal) = self.create_swap_modal.as_mut() {
+        if let Some(modal) = self.create_swap_modal_mut() {
             modal.mode = CreateSwapMode::Form {
                 focused_field: CreateSwapField::Submit,
             };
@@ -20,7 +97,7 @@ impl AppState {
     }
 
     pub(crate) fn handle_create_swap_focus_field(&mut self, field: CreateSwapField) {
-        if let Some(modal) = self.create_swap_modal.as_mut()
+        if let Some(modal) = self.create_swap_modal_mut()
             && let CreateSwapMode::Form { focused_field } = &mut modal.mode
         {
             modal.completions.clear();
@@ -30,7 +107,7 @@ impl AppState {
     }
 
     pub(crate) fn handle_create_swap_input_event(&mut self, event: crossterm::event::Event) {
-        if let Some(modal) = self.create_swap_modal.as_mut()
+        if let Some(modal) = self.create_swap_modal_mut()
             && let CreateSwapMode::Form { focused_field } = modal.mode
         {
             modal.completions.clear();
@@ -49,7 +126,7 @@ impl AppState {
     }
 
     pub(crate) fn handle_create_swap_toggle_unit(&mut self) {
-        if let Some(modal) = self.create_swap_modal.as_mut() {
+        if let Some(modal) = self.create_swap_modal_mut() {
             modal.completions.clear();
             modal.completion_sel = None;
             modal.size_unit = modal.size_unit.toggled();
@@ -57,115 +134,105 @@ impl AppState {
     }
 
     pub(crate) fn handle_create_swap_toggle_activate(&mut self) {
-        if let Some(modal) = self.create_swap_modal.as_mut() {
+        if let Some(modal) = self.create_swap_modal_mut() {
             modal.completions.clear();
             modal.completion_sel = None;
             modal.activate_after = !modal.activate_after;
         }
     }
 
-    pub(crate) fn handle_create_swap_submit(&mut self, activate_only: bool) {
-        if let Some(modal) = self.create_swap_modal.as_mut() {
-            if !activate_only {
-                let path = modal.path_input.value().trim().to_string();
-                if path.is_empty() {
-                    modal.validation_error = Some("Path is required".to_string());
-                    return;
+    pub(crate) fn handle_create_swap_submit(&mut self) -> Option<PlatformCommand> {
+        let modal = self.create_swap_modal_mut()?;
+        let request = match &modal.mode {
+            CreateSwapMode::Form { .. } => match validate_form(modal) {
+                Ok(request) => request,
+                Err(message) => {
+                    modal.validation_error = Some(message.to_string());
+                    return None;
                 }
-                if path.chars().any(|c| c.is_whitespace() || c.is_control()) {
-                    modal.validation_error =
-                        Some("Path cannot contain spaces, tabs, or control characters".to_string());
-                    return;
-                }
-                if !std::path::Path::new(&path).is_absolute() {
-                    modal.validation_error = Some("Path must be absolute".to_string());
-                    return;
-                }
-                let size_n: u64 = match modal.size_input.value().trim().parse() {
-                    Ok(n) => n,
-                    Err(_) => {
-                        modal.validation_error =
-                            Some("Size must be a positive integer".to_string());
-                        return;
-                    }
-                };
-                if size_n == 0 {
-                    modal.validation_error = Some("Size must be greater than zero".to_string());
-                    return;
-                }
-                let prio_n: i32 = match modal.priority_input.value().trim().parse() {
-                    Ok(n) => n,
-                    Err(_) => {
-                        modal.validation_error =
-                            Some("Priority must be an integer between -1 and 32767".to_string());
-                        return;
-                    }
-                };
-                if !(-1..=32767).contains(&prio_n) {
-                    modal.validation_error =
-                        Some("Priority must be an integer between -1 and 32767".to_string());
-                    return;
-                }
-            }
-            modal.validation_error = None;
-            let mut steps = vec![
-                crate::create_swap::CreateSwapStep::pending("Check disk space"),
-                crate::create_swap::CreateSwapStep::pending("Check target file"),
-                crate::create_swap::CreateSwapStep::pending("Detect filesystem"),
-                crate::create_swap::CreateSwapStep::pending("Allocate file"),
-                crate::create_swap::CreateSwapStep::pending("chmod 600"),
-                crate::create_swap::CreateSwapStep::pending("mkswap"),
-                crate::create_swap::CreateSwapStep::pending("swapon"),
-            ];
-            if activate_only {
-                for step in steps.iter_mut().take(6) {
-                    step.status = crate::platform::StepStatus::Done;
-                }
-            }
-            modal.mode = CreateSwapMode::Progress { steps };
-        }
+            },
+            CreateSwapMode::ConfirmActivateOnly {
+                path,
+                size_bytes,
+                priority,
+            } => CreateSwapRequest {
+                path: path.clone(),
+                size_bytes: *size_bytes,
+                priority: *priority,
+                plan: CreateSwapPlan::ActivateOnly,
+            },
+            CreateSwapMode::Progress { .. } => return None,
+        };
+        modal.validation_error = None;
+        modal.mode = CreateSwapMode::Progress {
+            steps: initial_steps(request.plan),
+            request: request.clone(),
+        };
+        Some(PlatformCommand::CreateSwap(request))
     }
 
     pub(crate) fn handle_create_swap_progress(&mut self, progress: CreateSwapProgress) {
-        use crate::platform::CreateSwapProgress;
-        if let Some(modal) = self.create_swap_modal.as_mut() {
-            match progress {
-                CreateSwapProgress::StepUpdate { index, status } => {
-                    if let CreateSwapMode::Progress { steps } = &mut modal.mode
-                        && let Some(step) = steps.get_mut(index)
-                    {
-                        step.status = status;
-                    }
+        let Some(modal) = self.create_swap_modal_mut() else {
+            return;
+        };
+        match progress {
+            CreateSwapProgress::StepUpdate { step, status } => {
+                if let CreateSwapMode::Progress { steps, .. } = &mut modal.mode
+                    && let Some(entry) = steps.iter_mut().find(|entry| entry.id == step)
+                {
+                    entry.status = status;
                 }
-                CreateSwapProgress::ConfirmActivateOnly { path, size_bytes } => {
-                    modal.mode = CreateSwapMode::ConfirmActivateOnly { path, size_bytes };
+            }
+            CreateSwapProgress::ConfirmActivateOnly { path, size_bytes } => {
+                if let CreateSwapMode::Progress { request, .. } = &modal.mode {
+                    modal.mode = CreateSwapMode::ConfirmActivateOnly {
+                        path,
+                        size_bytes,
+                        priority: request.priority,
+                    };
+                }
+            }
+            CreateSwapProgress::JobEnded => {
+                if let CreateSwapMode::Progress { steps, .. } = &mut modal.mode
+                    && CreationOutcome::of(steps) == CreationOutcome::Running
+                    && let Some(unfinished) = steps
+                        .iter_mut()
+                        .find(|step| step.status != StepStatus::Done)
+                {
+                    unfinished.status =
+                        StepStatus::Error("creation stopped unexpectedly".to_string());
                 }
             }
         }
     }
 
     pub(crate) fn handle_create_swap_set_completions(&mut self, items: Vec<String>) {
-        if let Some(ref mut modal) = self.create_swap_modal {
+        if let Some(modal) = self.create_swap_modal_mut() {
             modal.completion_sel = if items.is_empty() { None } else { Some(0) };
             modal.completions = items;
         }
     }
 
     pub(crate) fn handle_create_swap_completion_move(&mut self, delta: i16) {
-        if let Some(ref mut modal) = self.create_swap_modal
+        if let Some(modal) = self.create_swap_modal_mut()
             && !modal.completions.is_empty()
         {
-            let len = modal.completions.len() as i16;
-            let cur = modal.completion_sel.unwrap_or(0) as i16;
-            let next = ((cur + delta) % len + len) % len;
-            modal.completion_sel = Some(next as usize);
+            let count = modal.completions.len();
+            let current_index = modal.completion_sel.unwrap_or(0);
+            let step = usize::from(delta.unsigned_abs()) % count;
+            let next_index = if delta >= 0 {
+                (current_index + step) % count
+            } else {
+                (current_index + count - step) % count
+            };
+            modal.completion_sel = Some(next_index);
         }
     }
 
     pub(crate) fn handle_create_swap_apply_completion(&mut self) {
-        if let Some(ref mut modal) = self.create_swap_modal {
-            if let Some(sel) = modal.completion_sel
-                && let Some(value) = modal.completions.get(sel).cloned()
+        if let Some(modal) = self.create_swap_modal_mut() {
+            if let Some(selected_index) = modal.completion_sel
+                && let Some(value) = modal.completions.get(selected_index).cloned()
             {
                 modal.path_input = tui_input::Input::from(value);
             }
@@ -175,7 +242,7 @@ impl AppState {
     }
 
     pub(crate) fn handle_create_swap_clear_completions(&mut self) {
-        if let Some(ref mut modal) = self.create_swap_modal {
+        if let Some(modal) = self.create_swap_modal_mut() {
             modal.completions.clear();
             modal.completion_sel = None;
         }
@@ -189,32 +256,162 @@ mod tests {
     use super::*;
     use crate::actions::Action;
     use crate::app::test_helpers::*;
-    use crate::create_swap::{CreateSwapField, CreateSwapMode, SizeUnit};
-    use crate::platform::{CreateSwapProgress, StepStatus};
-    use std::path::PathBuf;
+    use crate::create_swap::SizeUnit;
+    use crossterm::event::{Event, KeyCode, KeyEvent};
+    use rstest::rstest;
     use tui_input::Input;
+
+    fn state_with_form(path: &str, size: &str, priority: &str) -> AppState {
+        let mut state = AppState::new(make_caps(), false);
+        state.handle_action(Action::OpenCreateSwap);
+        let modal = state.create_swap_modal_mut().unwrap();
+        modal.path_input = Input::from(path);
+        modal.size_input = Input::from(size);
+        modal.priority_input = Input::from(priority);
+        state
+    }
+
+    fn modal(state: &AppState) -> &CreateSwapModal {
+        state.create_swap_modal().unwrap()
+    }
+
+    fn priority(value: i32) -> SwapPriority {
+        SwapPriority::try_from(value).unwrap()
+    }
+
+    /// A valid submit, then the backend reporting an existing swap file at `/detected`.
+    fn state_confirming_activate_only() -> AppState {
+        let mut state = state_with_form("/swapfile", "2", "5");
+        state.handle_action(Action::CreateSwapSubmit);
+        state.handle_action(Action::CreateSwapProgress(
+            CreateSwapProgress::ConfirmActivateOnly {
+                path: PathBuf::from("/detected"),
+                size_bytes: 4096,
+            },
+        ));
+        state
+    }
+
+    fn typed(character: char) -> Action {
+        Action::CreateSwapInputEvent(Event::Key(KeyEvent::from(KeyCode::Char(character))))
+    }
 
     #[test]
     fn open_create_swap_initializes_modal() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::OpenCreateSwap);
-        assert!(state.create_swap_modal.is_some());
+        assert!(state.create_swap_modal().is_some());
     }
 
     #[test]
     fn close_create_swap_clears_modal() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::OpenCreateSwap);
         state.handle_action(Action::CloseCreateSwap);
-        assert!(state.create_swap_modal.is_none());
+        assert!(state.create_swap_modal().is_none());
+    }
+
+    fn state_creating() -> AppState {
+        let mut state = state_with_form("/swapfile", "2", "0");
+        state.handle_action(Action::CreateSwapSubmit);
+        state
+    }
+
+    fn report(state: &mut AppState, step: StepId, status: StepStatus) {
+        state.handle_action(Action::CreateSwapProgress(CreateSwapProgress::StepUpdate {
+            step,
+            status,
+        }));
+    }
+
+    fn steps_of(state: &AppState) -> Vec<(StepId, StepStatus)> {
+        match state.create_swap_modal().map(|modal| &modal.mode) {
+            Some(CreateSwapMode::Progress { steps, .. }) => steps
+                .iter()
+                .map(|step| (step.id, step.status.clone()))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_job_that_ends_mid_creation_fails_the_step_it_was_on() {
+        let mut state = state_creating();
+        report(&mut state, StepId::TargetFile, StepStatus::Done);
+        report(&mut state, StepId::DiskSpace, StepStatus::Running);
+
+        state.handle_action(Action::CreateSwapProgress(CreateSwapProgress::JobEnded));
+
+        let steps = steps_of(&state);
+        assert_eq!(steps[0], (StepId::TargetFile, StepStatus::Done));
+        assert_eq!(
+            steps[1],
+            (
+                StepId::DiskSpace,
+                StepStatus::Error("creation stopped unexpectedly".to_string())
+            )
+        );
+        assert_eq!(steps[2], (StepId::Filesystem, StepStatus::Pending));
+    }
+
+    #[test]
+    fn a_job_that_ends_after_reporting_every_step_changes_nothing() {
+        let mut state = state_creating();
+        for step in StepId::ALL {
+            report(&mut state, step, StepStatus::Done);
+        }
+        let before = steps_of(&state);
+
+        state.handle_action(Action::CreateSwapProgress(CreateSwapProgress::JobEnded));
+
+        assert_eq!(steps_of(&state), before);
+    }
+
+    #[test]
+    fn close_is_ignored_while_the_creation_runs() {
+        let mut state = state_creating();
+        report(&mut state, StepId::Allocate, StepStatus::Running);
+
+        state.handle_action(Action::CloseCreateSwap);
+
+        assert!(matches!(
+            state.create_swap_modal().map(|modal| &modal.mode),
+            Some(CreateSwapMode::Progress { .. })
+        ));
+    }
+
+    #[test]
+    fn close_works_once_every_step_is_done() {
+        let mut state = state_creating();
+        for step in StepId::ALL {
+            report(&mut state, step, StepStatus::Done);
+        }
+
+        state.handle_action(Action::CloseCreateSwap);
+
+        assert!(state.create_swap_modal().is_none());
+    }
+
+    #[test]
+    fn close_works_after_a_failed_step() {
+        let mut state = state_creating();
+        report(
+            &mut state,
+            StepId::Mkswap,
+            StepStatus::Error("boom".to_string()),
+        );
+
+        state.handle_action(Action::CloseCreateSwap);
+
+        assert!(state.create_swap_modal().is_none());
     }
 
     #[test]
     fn focus_field_updates_form_focus() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::OpenCreateSwap);
         state.handle_action(Action::CreateSwapFocusField(CreateSwapField::Size));
-        let modal = state.create_swap_modal.as_ref().unwrap();
+        let modal = state.create_swap_modal().unwrap();
         match modal.mode {
             CreateSwapMode::Form { focused_field } => {
                 assert_eq!(focused_field, CreateSwapField::Size);
@@ -225,57 +422,238 @@ mod tests {
 
     #[test]
     fn toggle_unit_flips_mb_gb() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::OpenCreateSwap);
-        let before = state.create_swap_modal.as_ref().unwrap().size_unit;
+        let before = state.create_swap_modal().unwrap().size_unit;
         assert_eq!(before, SizeUnit::Gb);
         state.handle_action(Action::CreateSwapToggleUnit);
-        assert_eq!(
-            state.create_swap_modal.as_ref().unwrap().size_unit,
-            SizeUnit::Mb
-        );
+        assert_eq!(state.create_swap_modal().unwrap().size_unit, SizeUnit::Mb);
     }
 
     #[test]
     fn toggle_activate_flips_boolean() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::OpenCreateSwap);
-        assert!(state.create_swap_modal.as_ref().unwrap().activate_after);
+        assert!(state.create_swap_modal().unwrap().activate_after);
         state.handle_action(Action::CreateSwapToggleActivate);
-        assert!(!state.create_swap_modal.as_ref().unwrap().activate_after);
+        assert!(!state.create_swap_modal().unwrap().activate_after);
     }
 
     #[test]
-    fn submit_transitions_to_progress_with_seven_steps() {
-        let mut state = AppState::new(make_caps());
-        state.handle_action(Action::OpenCreateSwap);
-        state.create_swap_modal.as_mut().unwrap().path_input = Input::from("/swapfile");
-        state.handle_action(Action::CreateSwapSubmit {
-            activate_only: false,
-        });
-        let modal = state.create_swap_modal.as_ref().unwrap();
-        match &modal.mode {
-            CreateSwapMode::Progress { steps } => assert_eq!(steps.len(), 7),
+    fn submit_lists_every_step_id_as_pending() {
+        let mut state = state_with_form("/swapfile", "2", "0");
+        state.handle_action(Action::CreateSwapSubmit);
+        match &modal(&state).mode {
+            CreateSwapMode::Progress { steps, .. } => {
+                let ids: Vec<StepId> = steps.iter().map(|step| step.id).collect();
+                assert_eq!(ids, StepId::ALL.to_vec());
+                assert!(steps.iter().all(|step| step.status == StepStatus::Pending));
+            }
             _ => panic!("expected Progress mode"),
         }
     }
 
     #[test]
-    fn step_update_replaces_status_at_index() {
-        let mut state = AppState::new(make_caps());
+    fn submit_returns_the_validated_create_swap_request() {
+        let mut state = state_with_form("  /swapfile  ", "2", "5");
+        let command = state.handle_action(Action::CreateSwapSubmit);
+        assert_eq!(
+            command,
+            Some(PlatformCommand::CreateSwap(CreateSwapRequest {
+                path: PathBuf::from("/swapfile"),
+                size_bytes: 2_147_483_648,
+                priority: priority(5),
+                plan: CreateSwapPlan::Full {
+                    activate_after: true
+                },
+            }))
+        );
+    }
+
+    #[test]
+    fn submit_in_megabytes_without_activation_builds_the_matching_request() {
+        let mut state = state_with_form("/swapfile", "512", "0");
+        state.handle_action(Action::CreateSwapToggleUnit);
+        state.handle_action(Action::CreateSwapToggleActivate);
+        let command = state.handle_action(Action::CreateSwapSubmit);
+        assert_eq!(
+            command,
+            Some(PlatformCommand::CreateSwap(CreateSwapRequest {
+                path: PathBuf::from("/swapfile"),
+                size_bytes: 536_870_912,
+                priority: priority(0),
+                plan: CreateSwapPlan::Full {
+                    activate_after: false
+                },
+            }))
+        );
+    }
+
+    #[test]
+    fn invalid_submit_returns_no_command() {
+        let mut state = state_with_form("relative", "2", "0");
+        assert_eq!(state.handle_action(Action::CreateSwapSubmit), None);
+    }
+
+    #[test]
+    fn submit_while_creation_runs_does_not_start_a_second_job() {
+        let mut state = state_with_form("/swapfile", "2", "0");
+        state.handle_action(Action::CreateSwapSubmit);
+        assert_eq!(state.handle_action(Action::CreateSwapSubmit), None);
+    }
+
+    #[test]
+    fn largest_size_that_fits_in_bytes_is_accepted() {
+        let mut state = state_with_form("/swapfile", "17179869183", "0");
+        let command = state.handle_action(Action::CreateSwapSubmit);
+        assert!(matches!(
+            command,
+            Some(PlatformCommand::CreateSwap(CreateSwapRequest {
+                size_bytes: 18_446_744_072_635_809_792,
+                ..
+            }))
+        ));
+    }
+
+    #[rstest]
+    #[case::kernel_default("-1", -1)]
+    #[case::highest("32767", 32767)]
+    fn submit_accepts_priority_at_the_range_edges(#[case] input: &str, #[case] expected: i32) {
+        let mut state = state_with_form("/swapfile", "2", input);
+        let command = state.handle_action(Action::CreateSwapSubmit);
+        assert!(
+            matches!(
+                &command,
+                Some(PlatformCommand::CreateSwap(request)) if request.priority == priority(expected)
+            ),
+            "unexpected command: {command:?}"
+        );
+    }
+
+    #[rstest]
+    #[case::above_highest("32768")]
+    #[case::below_kernel_default("-2")]
+    #[case::not_a_number("high")]
+    #[case::beyond_i32("99999999999")]
+    fn submit_rejects_priority_outside_the_range(#[case] input: &str) {
+        let mut state = state_with_form("/swapfile", "2", input);
+        let command = state.handle_action(Action::CreateSwapSubmit);
+        assert_eq!(command, None);
+        assert_eq!(
+            modal(&state).validation_error.as_deref(),
+            Some("Priority must be an integer between -1 and 32767")
+        );
+        assert!(matches!(modal(&state).mode, CreateSwapMode::Form { .. }));
+    }
+
+    #[test]
+    fn activate_only_submit_uses_the_detected_file_without_revalidating_the_form() {
+        let mut state = state_confirming_activate_only();
+        {
+            let modal = state.create_swap_modal_mut().unwrap();
+            modal.path_input = Input::from("relative path");
+            modal.size_input = Input::from("abc");
+            modal.priority_input = Input::from("99999");
+        }
+
+        let command = state.handle_action(Action::CreateSwapSubmit);
+
+        assert_eq!(
+            command,
+            Some(PlatformCommand::CreateSwap(CreateSwapRequest {
+                path: PathBuf::from("/detected"),
+                size_bytes: 4096,
+                priority: priority(5),
+                plan: CreateSwapPlan::ActivateOnly,
+            }))
+        );
+        assert!(modal(&state).validation_error.is_none());
+    }
+
+    #[test]
+    fn activate_only_submit_marks_every_step_but_swapon_done() {
+        let mut state = state_confirming_activate_only();
+        state.handle_action(Action::CreateSwapSubmit);
+        match &modal(&state).mode {
+            CreateSwapMode::Progress { steps, .. } => {
+                let pending: Vec<StepId> = steps
+                    .iter()
+                    .filter(|step| step.status != StepStatus::Done)
+                    .map(|step| step.id)
+                    .collect();
+                assert_eq!(pending, vec![StepId::Swapon]);
+            }
+            _ => panic!("expected Progress mode"),
+        }
+    }
+
+    #[test]
+    fn step_update_outside_progress_is_ignored() {
+        let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::OpenCreateSwap);
-        state.create_swap_modal.as_mut().unwrap().path_input = Input::from("/swapfile");
-        state.handle_action(Action::CreateSwapSubmit {
-            activate_only: false,
-        });
         state.handle_action(Action::CreateSwapProgress(CreateSwapProgress::StepUpdate {
-            index: 0,
+            step: StepId::Swapon,
+            status: StepStatus::Done,
+        }));
+        assert!(matches!(modal(&state).mode, CreateSwapMode::Form { .. }));
+    }
+
+    #[test]
+    fn step_update_without_modal_is_ignored() {
+        let mut state = AppState::new(make_caps(), false);
+        state.handle_action(Action::CreateSwapProgress(CreateSwapProgress::StepUpdate {
+            step: StepId::Swapon,
+            status: StepStatus::Done,
+        }));
+        assert!(state.create_swap_modal().is_none());
+    }
+
+    #[test]
+    fn input_event_types_into_the_focused_field_and_clears_completions() {
+        let mut state = AppState::new(make_caps(), false);
+        state.handle_action(Action::OpenCreateSwap);
+        state.handle_action(Action::CreateSwapSetCompletions(vec![
+            "/swapfile".to_string(),
+        ]));
+
+        state.handle_action(typed('/'));
+        state.handle_action(typed('s'));
+
+        let modal = modal(&state);
+        assert_eq!(modal.path_input.value(), "/s");
+        assert!(modal.completions.is_empty());
+        assert_eq!(modal.completion_sel, None);
+    }
+
+    #[test]
+    fn input_event_on_the_submit_field_changes_no_input() {
+        let mut state = state_with_form("/swapfile", "2", "0");
+        state.handle_action(Action::CreateSwapFocusField(CreateSwapField::Submit));
+
+        state.handle_action(typed('9'));
+
+        let modal = modal(&state);
+        assert_eq!(modal.path_input.value(), "/swapfile");
+        assert_eq!(modal.size_input.value(), "2");
+        assert_eq!(modal.priority_input.value(), "0");
+    }
+
+    #[test]
+    fn step_update_replaces_status_of_that_step() {
+        let mut state = AppState::new(make_caps(), false);
+        state.handle_action(Action::OpenCreateSwap);
+        state.create_swap_modal_mut().unwrap().path_input = Input::from("/swapfile");
+        state.handle_action(Action::CreateSwapSubmit);
+        state.handle_action(Action::CreateSwapProgress(CreateSwapProgress::StepUpdate {
+            step: StepId::Allocate,
             status: StepStatus::Running,
         }));
-        let modal = state.create_swap_modal.as_ref().unwrap();
+        let modal = state.create_swap_modal().unwrap();
         match &modal.mode {
-            CreateSwapMode::Progress { steps } => {
-                assert_eq!(steps[0].status, StepStatus::Running);
+            CreateSwapMode::Progress { steps, .. } => {
+                assert_eq!(steps[3].id, StepId::Allocate);
+                assert_eq!(steps[3].status, StepStatus::Running);
+                assert_eq!(steps[0].status, StepStatus::Pending);
             }
             _ => panic!("expected Progress mode"),
         }
@@ -283,18 +661,16 @@ mod tests {
 
     #[test]
     fn return_to_form_preserves_inputs_and_validation_error() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::OpenCreateSwap);
         {
-            let modal = state.create_swap_modal.as_mut().unwrap();
+            let modal = state.create_swap_modal_mut().unwrap();
             modal.path_input = Input::from("/swapfile");
             modal.validation_error = Some("some prior error".to_string());
         }
-        state.handle_action(Action::CreateSwapSubmit {
-            activate_only: false,
-        });
+        state.handle_action(Action::CreateSwapSubmit);
         state.handle_action(Action::CreateSwapReturnToForm);
-        let modal = state.create_swap_modal.as_ref().unwrap();
+        let modal = state.create_swap_modal().unwrap();
         match modal.mode {
             CreateSwapMode::Form { focused_field } => {
                 assert_eq!(focused_field, CreateSwapField::Submit);
@@ -304,20 +680,17 @@ mod tests {
     }
 
     #[test]
-    fn open_confirm_activate_only_switches_mode() {
-        let mut state = AppState::new(make_caps());
-        state.handle_action(Action::OpenCreateSwap);
-        state.handle_action(Action::CreateSwapProgress(
-            CreateSwapProgress::ConfirmActivateOnly {
-                path: PathBuf::from("/swapfile"),
-                size_bytes: 2_147_483_648,
-            },
-        ));
-        let modal = state.create_swap_modal.as_ref().unwrap();
-        match &modal.mode {
-            CreateSwapMode::ConfirmActivateOnly { path, size_bytes } => {
-                assert_eq!(path, &PathBuf::from("/swapfile"));
-                assert_eq!(*size_bytes, 2_147_483_648);
+    fn confirm_activate_only_keeps_the_submitted_priority() {
+        let state = state_confirming_activate_only();
+        match &modal(&state).mode {
+            CreateSwapMode::ConfirmActivateOnly {
+                path,
+                size_bytes,
+                priority: confirmed_priority,
+            } => {
+                assert_eq!(path, &PathBuf::from("/detected"));
+                assert_eq!(*size_bytes, 4096);
+                assert_eq!(*confirmed_priority, priority(5));
             }
             _ => panic!("expected ConfirmActivateOnly mode"),
         }
@@ -325,30 +698,30 @@ mod tests {
 
     #[test]
     fn set_completions_stores_and_selects_first() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::OpenCreateSwap);
         state.handle_action(Action::CreateSwapSetCompletions(vec![
             "/swapfile".to_string(),
             "/swap.img".to_string(),
         ]));
-        let modal = state.create_swap_modal.as_ref().unwrap();
+        let modal = state.create_swap_modal().unwrap();
         assert_eq!(modal.completions.len(), 2);
         assert_eq!(modal.completion_sel, Some(0));
     }
 
     #[test]
     fn set_completions_empty_sets_sel_none() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::OpenCreateSwap);
         state.handle_action(Action::CreateSwapSetCompletions(vec![]));
-        let modal = state.create_swap_modal.as_ref().unwrap();
+        let modal = state.create_swap_modal().unwrap();
         assert!(modal.completions.is_empty());
         assert_eq!(modal.completion_sel, None);
     }
 
     #[test]
     fn completion_move_wraps_forward() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::OpenCreateSwap);
         state.handle_action(Action::CreateSwapSetCompletions(vec![
             "a".to_string(),
@@ -356,40 +729,28 @@ mod tests {
             "c".to_string(),
         ]));
         state.handle_action(Action::CreateSwapCompletionMove(1));
-        assert_eq!(
-            state.create_swap_modal.as_ref().unwrap().completion_sel,
-            Some(1)
-        );
+        assert_eq!(state.create_swap_modal().unwrap().completion_sel, Some(1));
         state.handle_action(Action::CreateSwapCompletionMove(1));
-        assert_eq!(
-            state.create_swap_modal.as_ref().unwrap().completion_sel,
-            Some(2)
-        );
+        assert_eq!(state.create_swap_modal().unwrap().completion_sel, Some(2));
         state.handle_action(Action::CreateSwapCompletionMove(1));
-        assert_eq!(
-            state.create_swap_modal.as_ref().unwrap().completion_sel,
-            Some(0)
-        ); // wrap
+        assert_eq!(state.create_swap_modal().unwrap().completion_sel, Some(0)); // wrap
     }
 
     #[test]
     fn completion_move_wraps_backward() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::OpenCreateSwap);
         state.handle_action(Action::CreateSwapSetCompletions(vec![
             "a".to_string(),
             "b".to_string(),
         ]));
         state.handle_action(Action::CreateSwapCompletionMove(-1));
-        assert_eq!(
-            state.create_swap_modal.as_ref().unwrap().completion_sel,
-            Some(1)
-        ); // wrap
+        assert_eq!(state.create_swap_modal().unwrap().completion_sel, Some(1)); // wrap
     }
 
     #[test]
     fn apply_completion_sets_path_and_clears() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::OpenCreateSwap);
         state.handle_action(Action::CreateSwapSetCompletions(vec![
             "/swapfile".to_string(),
@@ -397,7 +758,7 @@ mod tests {
         ]));
         state.handle_action(Action::CreateSwapCompletionMove(1)); // select /swap.img
         state.handle_action(Action::CreateSwapApplyCompletion);
-        let modal = state.create_swap_modal.as_ref().unwrap();
+        let modal = state.create_swap_modal().unwrap();
         assert_eq!(modal.path_input.value(), "/swap.img");
         assert!(modal.completions.is_empty());
         assert_eq!(modal.completion_sel, None);
@@ -405,36 +766,32 @@ mod tests {
 
     #[test]
     fn clear_completions_resets_state() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::OpenCreateSwap);
         state.handle_action(Action::CreateSwapSetCompletions(vec!["x".to_string()]));
         state.handle_action(Action::CreateSwapClearCompletions);
-        let modal = state.create_swap_modal.as_ref().unwrap();
+        let modal = state.create_swap_modal().unwrap();
         assert!(modal.completions.is_empty());
         assert_eq!(modal.completion_sel, None);
     }
 
     #[test]
     fn create_swap_submit_rejects_empty_path() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::OpenCreateSwap);
-        state.handle_action(Action::CreateSwapSubmit {
-            activate_only: false,
-        });
-        let modal = state.create_swap_modal.as_ref().unwrap();
+        state.handle_action(Action::CreateSwapSubmit);
+        let modal = state.create_swap_modal().unwrap();
         assert!(modal.validation_error.is_some());
         assert!(matches!(modal.mode, CreateSwapMode::Form { .. }));
     }
 
     #[test]
     fn create_swap_submit_rejects_relative_path() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::OpenCreateSwap);
-        state.create_swap_modal.as_mut().unwrap().path_input = Input::from("relative/path");
-        state.handle_action(Action::CreateSwapSubmit {
-            activate_only: false,
-        });
-        let modal = state.create_swap_modal.as_ref().unwrap();
+        state.create_swap_modal_mut().unwrap().path_input = Input::from("relative/path");
+        state.handle_action(Action::CreateSwapSubmit);
+        let modal = state.create_swap_modal().unwrap();
         assert_eq!(
             modal.validation_error.as_deref(),
             Some("Path must be absolute")
@@ -443,17 +800,14 @@ mod tests {
 
     #[test]
     fn create_swap_submit_rejects_zero_size() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::OpenCreateSwap);
-        state.create_swap_modal.as_mut().unwrap().path_input = Input::from("/swapfile");
-        state.create_swap_modal.as_mut().unwrap().size_input = Input::from("0");
-        state.handle_action(Action::CreateSwapSubmit {
-            activate_only: false,
-        });
+        state.create_swap_modal_mut().unwrap().path_input = Input::from("/swapfile");
+        state.create_swap_modal_mut().unwrap().size_input = Input::from("0");
+        state.handle_action(Action::CreateSwapSubmit);
         assert_eq!(
             state
-                .create_swap_modal
-                .as_ref()
+                .create_swap_modal()
                 .unwrap()
                 .validation_error
                 .as_deref(),
@@ -463,17 +817,14 @@ mod tests {
 
     #[test]
     fn create_swap_submit_rejects_non_numeric_size() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::OpenCreateSwap);
-        state.create_swap_modal.as_mut().unwrap().path_input = Input::from("/swapfile");
-        state.create_swap_modal.as_mut().unwrap().size_input = Input::from("abc");
-        state.handle_action(Action::CreateSwapSubmit {
-            activate_only: false,
-        });
+        state.create_swap_modal_mut().unwrap().path_input = Input::from("/swapfile");
+        state.create_swap_modal_mut().unwrap().size_input = Input::from("abc");
+        state.handle_action(Action::CreateSwapSubmit);
         assert_eq!(
             state
-                .create_swap_modal
-                .as_ref()
+                .create_swap_modal()
                 .unwrap()
                 .validation_error
                 .as_deref(),
@@ -482,42 +833,32 @@ mod tests {
     }
 
     #[test]
-    fn create_swap_submit_rejects_out_of_range_priority() {
-        let mut state = AppState::new(make_caps());
+    fn create_swap_submit_rejects_size_whose_bytes_overflow() {
+        let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::OpenCreateSwap);
-        state.create_swap_modal.as_mut().unwrap().path_input = Input::from("/swapfile");
-        state.create_swap_modal.as_mut().unwrap().priority_input = Input::from("99999");
-        state.handle_action(Action::CreateSwapSubmit {
-            activate_only: false,
-        });
-        assert!(
-            state
-                .create_swap_modal
-                .as_ref()
-                .unwrap()
-                .validation_error
-                .is_some()
-        );
+        state.create_swap_modal_mut().unwrap().path_input = Input::from("/swapfile");
+        state.create_swap_modal_mut().unwrap().size_input = Input::from("17179869184");
+        state.handle_action(Action::CreateSwapSubmit);
+        let modal = state.create_swap_modal().unwrap();
+        assert_eq!(modal.validation_error.as_deref(), Some("Size too large"));
+        assert!(matches!(modal.mode, CreateSwapMode::Form { .. }));
     }
 
     #[test]
     fn create_swap_submit_valid_transitions_to_progress() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::OpenCreateSwap);
-        state.create_swap_modal.as_mut().unwrap().path_input = Input::from("/swapfile");
-        state.create_swap_modal.as_mut().unwrap().size_input = Input::from("2048");
-        state.create_swap_modal.as_mut().unwrap().priority_input = Input::from("-1");
-        state.handle_action(Action::CreateSwapSubmit {
-            activate_only: false,
-        });
+        state.create_swap_modal_mut().unwrap().path_input = Input::from("/swapfile");
+        state.create_swap_modal_mut().unwrap().size_input = Input::from("2048");
+        state.create_swap_modal_mut().unwrap().priority_input = Input::from("-1");
+        state.handle_action(Action::CreateSwapSubmit);
         assert!(matches!(
-            state.create_swap_modal.as_ref().unwrap().mode,
+            state.create_swap_modal().unwrap().mode,
             CreateSwapMode::Progress { .. }
         ));
         assert!(
             state
-                .create_swap_modal
-                .as_ref()
+                .create_swap_modal()
                 .unwrap()
                 .validation_error
                 .is_none()

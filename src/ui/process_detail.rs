@@ -1,7 +1,7 @@
 use human_bytes::human_bytes;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
-    style::{Color, Modifier, Style},
+    style::{Color, Style},
     symbols,
     text::{Line, Span, Text},
     widgets::{Axis, Block, Borders, Chart, Clear, Dataset, GraphType, Paragraph},
@@ -11,11 +11,18 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 use crate::app::{AppState, PROCESS_HISTORY_LEN};
+use crate::ui::design;
 
 const HISTORY_WINDOW_SECS: f64 = PROCESS_HISTORY_LEN as f64;
 
-pub fn render(frame: &mut ratatui::Frame, state: &AppState) {
-    let area = centered_rect(70, 70, frame.area());
+pub fn render(frame: &mut ratatui::Frame, state: &AppState, pid: u32, confirm_kill: bool) {
+    let area = design::centered_rect(
+        frame.area(),
+        design::ModalSize::Percent {
+            width: 70,
+            height: 70,
+        },
+    );
     frame.render_widget(Clear, area); // clear background
 
     let block = Block::default()
@@ -27,8 +34,6 @@ pub fn render(frame: &mut ratatui::Frame, state: &AppState) {
     let inner = block.inner(area);
     let layout = build_layout(inner);
 
-    let pid = state.selected_process_detail.unwrap_or(0);
-
     // Metadata
     render_metadata(frame, layout[0], state, pid);
 
@@ -38,27 +43,7 @@ pub fn render(frame: &mut ratatui::Frame, state: &AppState) {
     }
 
     // Footer
-    render_footer(frame, layout[2], state, pid);
-}
-
-fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
-    let popup_layout = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage((100 - percent_y) / 2),
-            Constraint::Percentage(percent_y),
-            Constraint::Percentage((100 - percent_y) / 2),
-        ])
-        .split(area);
-
-    Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage((100 - percent_x) / 2),
-            Constraint::Percentage(percent_x),
-            Constraint::Percentage((100 - percent_x) / 2),
-        ])
-        .split(popup_layout[1])[1]
+    render_footer(frame, layout[2], state, pid, confirm_kill);
 }
 
 fn build_layout(area: Rect) -> std::rc::Rc<[Rect]> {
@@ -97,12 +82,7 @@ fn render_metadata(frame: &mut ratatui::Frame, area: Rect, state: &AppState, pid
 
     let lines = vec![
         Line::from(vec![
-            Span::styled(
-                format!("PID: {pid} "),
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(format!("PID: {pid} "), design::strong()),
             Span::styled(
                 format!("| Name: {name} "),
                 Style::default().fg(Color::White),
@@ -110,12 +90,12 @@ fn render_metadata(frame: &mut ratatui::Frame, area: Rect, state: &AppState, pid
         ]),
         Line::from(vec![
             Span::styled(format!("User: {user} "), Style::default().fg(Color::White)),
-            Span::styled("| ", Style::default().fg(Color::DarkGray)),
+            Span::styled("| ", design::dim()),
             Span::styled(
                 format!("Threads: {threads} "),
                 Style::default().fg(Color::White),
             ),
-            Span::styled("| ", Style::default().fg(Color::DarkGray)),
+            Span::styled("| ", design::dim()),
             Span::styled(
                 format!("Status: {status} ({status_desc})"),
                 Style::default().fg(Color::White),
@@ -123,7 +103,7 @@ fn render_metadata(frame: &mut ratatui::Frame, area: Rect, state: &AppState, pid
         ]),
         if let Some(ref exe) = exe_path {
             Line::from(vec![
-                Span::styled("Exec: ", Style::default().fg(Color::DarkGray)),
+                Span::styled("Exec: ", design::dim()),
                 Span::styled(exe.clone(), Style::default().fg(Color::White)),
             ])
         } else {
@@ -154,8 +134,8 @@ fn render_charts(frame: &mut ratatui::Frame, area: Rect, state: &AppState, pid: 
             .map(|(at, bytes)| (at.duration_since(start).as_secs_f64(), *bytes as f64))
             .collect()
     };
-    let ram_points = to_points(history.map(|h| &h.rss_history));
-    let swap_points = to_points(history.map(|h| &h.swap_history));
+    let ram_points = to_points(history.map(|process_history| &process_history.rss_history));
+    let swap_points = to_points(history.map(|process_history| &process_history.swap_history));
 
     frame.render_widget(
         history_chart(" RAM History ", "RAM", Color::Cyan, &ram_points, x_bounds),
@@ -180,7 +160,7 @@ fn history_chart<'a>(
     points: &'a [(f64, f64)],
     x_bounds: [f64; 2],
 ) -> Chart<'a> {
-    let dim = Style::default().fg(Color::DarkGray);
+    let dim_style = design::dim();
     let y_max = y_axis_max(points);
     let dataset = Dataset::default()
         .name(name)
@@ -193,22 +173,36 @@ fn history_chart<'a>(
         .block(Block::bordered().title(title))
         .x_axis(
             Axis::default()
-                .style(dim)
+                .style(dim_style)
                 .bounds(x_bounds)
-                .labels(vec![Span::styled("-15m", dim), Span::styled("now", dim)]),
+                .labels(vec![
+                    Span::styled("-15m", dim_style),
+                    Span::styled("now", dim_style),
+                ]),
         )
-        .y_axis(Axis::default().style(dim).bounds([0.0, y_max]).labels(vec![
-            Span::styled(human_bytes(0.0), dim),
-            Span::styled(human_bytes(y_max / 2.0), dim),
-            Span::styled(human_bytes(y_max), dim),
-        ]))
+        .y_axis(
+            Axis::default()
+                .style(dim_style)
+                .bounds([0.0, y_max])
+                .labels(vec![
+                    Span::styled(human_bytes(0.0), dim_style),
+                    Span::styled(human_bytes(y_max / 2.0), dim_style),
+                    Span::styled(human_bytes(y_max), dim_style),
+                ]),
+        )
 }
 
 fn y_axis_max(points: &[(f64, f64)]) -> f64 {
     points.iter().map(|(_, bytes)| *bytes).fold(1.0, f64::max) * 1.1
 }
 
-fn render_footer(frame: &mut ratatui::Frame, area: Rect, state: &AppState, pid: u32) {
+fn render_footer(
+    frame: &mut ratatui::Frame,
+    area: Rect,
+    state: &AppState,
+    pid: u32,
+    confirm_kill: bool,
+) {
     let process_row = find_process(state, pid);
     let (rss, swap) = if let Some(process) = process_row {
         (process.rss, process.swap)
@@ -216,63 +210,38 @@ fn render_footer(frame: &mut ratatui::Frame, area: Rect, state: &AppState, pid: 
         (0, 0)
     };
 
-    let lines = if state.process_detail_confirm_kill {
+    let lines = if confirm_kill {
         vec![Line::from(vec![
             Span::styled(
                 format!(" Kill PID {pid}? "),
                 Style::default().fg(Color::Red),
             ),
-            Span::styled(
-                "[y]",
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("es / ", Style::default().fg(Color::DarkGray)),
-            Span::styled(
-                "[n]",
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("o / ", Style::default().fg(Color::DarkGray)),
-            Span::styled(
-                "[Esc]",
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" cancel", Style::default().fg(Color::DarkGray)),
+            Span::styled("[y]", design::strong()),
+            Span::styled("es / ", design::dim()),
+            Span::styled("[n]", design::strong()),
+            Span::styled("o / ", design::dim()),
+            Span::styled("[Esc]", design::strong()),
+            Span::styled(" cancel", design::dim()),
         ])]
     } else {
         vec![
             Line::from(vec![
-                Span::styled(" Current: ", Style::default().fg(Color::DarkGray)),
+                Span::styled(" Current: ", design::dim()),
                 Span::styled(
                     format!("RSS {} ", human_bytes(rss as f64)),
                     Style::default().fg(Color::White),
                 ),
-                Span::styled("| ", Style::default().fg(Color::DarkGray)),
+                Span::styled("| ", design::dim()),
                 Span::styled(
                     format!("Swap {}", human_bytes(swap as f64)),
                     Style::default().fg(Color::White),
                 ),
             ]),
             Line::from(vec![
-                Span::styled(
-                    " [k]",
-                    Style::default()
-                        .fg(Color::White)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(" kill  ", Style::default().fg(Color::DarkGray)),
-                Span::styled(
-                    "[Esc/q]",
-                    Style::default()
-                        .fg(Color::White)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(" back", Style::default().fg(Color::DarkGray)),
+                Span::styled(" [k]", design::strong()),
+                Span::styled(" kill  ", design::dim()),
+                Span::styled("[Esc/q]", design::strong()),
+                Span::styled(" back", design::dim()),
             ]),
             Line::from(""), // bottom margin
         ]
@@ -283,23 +252,12 @@ fn render_footer(frame: &mut ratatui::Frame, area: Rect, state: &AppState, pid: 
 }
 
 fn find_process(state: &AppState, pid: u32) -> Option<&crate::platform::ProcessRow> {
-    state.processes.iter().find(|process| process.pid == pid)
+    state.processes().iter().find(|process| process.pid == pid)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::layout::Rect;
-
-    #[test]
-    fn centered_rect_produces_reasonable_dimensions() {
-        let area = Rect::new(0, 0, 100, 40);
-        let popup = centered_rect(70, 70, area);
-        assert!(popup.width > 0);
-        assert!(popup.height > 0);
-        assert!(popup.width <= area.width);
-        assert!(popup.height <= area.height);
-    }
 
     #[test]
     fn y_axis_max_never_clips_the_peak() {
@@ -310,12 +268,5 @@ mod tests {
     #[test]
     fn y_axis_max_of_empty_series_is_positive() {
         assert!(y_axis_max(&[]) > 0.0);
-    }
-
-    #[test]
-    fn build_layout_splits_into_three_sections() {
-        let area = Rect::new(0, 0, 80, 24);
-        let layout = build_layout(area);
-        assert_eq!(layout.len(), 3);
     }
 }

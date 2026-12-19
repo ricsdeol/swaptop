@@ -4,52 +4,43 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
-use crate::app::AppState;
-use crate::create_swap::{CreateSwapField, CreateSwapModal, CreateSwapMode};
+use crate::create_swap::{CreateSwapField, CreateSwapModal, CreateSwapMode, CreationOutcome};
 use crate::platform::StepStatus;
+use crate::ui::design;
 
-pub fn render(f: &mut Frame, area: Rect, state: &AppState) {
-    let Some(modal) = state.create_swap_modal.as_ref() else {
-        return;
-    };
-
-    let modal_rect = centered_rect(area, 64, 18);
-    f.render_widget(Clear, modal_rect);
+pub fn render(frame: &mut Frame, area: Rect, modal: &CreateSwapModal) {
+    let modal_rect = design::centered_rect(
+        area,
+        design::ModalSize::Fixed {
+            width: 64,
+            height: 18,
+        },
+    );
+    frame.render_widget(Clear, modal_rect);
 
     match &modal.mode {
         CreateSwapMode::Form { focused_field } => {
-            render_form(f, modal_rect, modal, *focused_field);
+            render_form(frame, modal_rect, modal, *focused_field);
         }
-        CreateSwapMode::Progress { steps } => {
-            render_progress(f, modal_rect, modal, steps);
+        CreateSwapMode::Progress { steps, request } => {
+            render_progress(frame, modal_rect, &request.path, steps);
         }
-        CreateSwapMode::ConfirmActivateOnly { path, size_bytes } => {
-            render_confirm_activate(f, modal_rect, path, *size_bytes);
+        CreateSwapMode::ConfirmActivateOnly {
+            path, size_bytes, ..
+        } => {
+            render_confirm_activate(frame, modal_rect, path, *size_bytes);
         }
     }
 }
 
-fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
-    let w = width.min(area.width);
-    let h = height.min(area.height);
-    let x = area.x + (area.width.saturating_sub(w)) / 2;
-    let y = area.y + (area.height.saturating_sub(h)) / 2;
-    Rect::new(x, y, w, h)
-}
-
-fn render_form(f: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: CreateSwapField) {
+fn render_form(frame: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: CreateSwapField) {
     let block = Block::default()
-        .title(Span::styled(
-            " New Swap File ",
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ))
+        .title(Span::styled(" New Swap File ", design::accent()))
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::Cyan));
 
     let inner = block.inner(area);
-    f.render_widget(block, area);
+    frame.render_widget(block, area);
 
     let rows = Layout::default()
         .direction(Direction::Vertical)
@@ -66,7 +57,7 @@ fn render_form(f: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: Crea
         ])
         .split(inner);
 
-    f.render_widget(
+    frame.render_widget(
         Paragraph::new(field_line(
             "Path:    ",
             modal.path_input.value(),
@@ -84,8 +75,8 @@ fn render_form(f: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: Crea
             focused == CreateSwapField::SizeUnit,
         ),
     ]);
-    f.render_widget(Paragraph::new(size_line), rows[1]);
-    f.render_widget(
+    frame.render_widget(Paragraph::new(size_line), rows[1]);
+    frame.render_widget(
         Paragraph::new(field_line(
             "Priority:",
             modal.priority_input.value(),
@@ -101,42 +92,33 @@ fn render_form(f: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: Crea
         Span::styled(
             format!("{checkbox} activate after create"),
             if focused == CreateSwapField::ActivateAfter {
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD)
+                design::key_hint()
             } else {
                 Style::default().fg(Color::White)
             },
         ),
     ]);
-    f.render_widget(Paragraph::new(activate_line), rows[3]);
+    frame.render_widget(Paragraph::new(activate_line), rows[3]);
 
     let submit_label = if focused == CreateSwapField::Submit {
-        Span::styled(
-            " ▶ [  Create  ] ",
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        )
+        Span::styled(" ▶ [  Create  ] ", design::key_hint())
     } else {
         Span::styled("   [  Create  ] ", Style::default().fg(Color::White))
     };
-    f.render_widget(Paragraph::new(Line::from(submit_label)), rows[5]);
+    frame.render_widget(Paragraph::new(Line::from(submit_label)), rows[5]);
 
-    let hint_or_error = if let Some(err) = &modal.validation_error {
+    let hint_or_error = if let Some(error) = &modal.validation_error {
         Line::from(Span::styled(
-            format!("  {err}"),
+            format!("  {error}"),
             Style::default().fg(Color::Red),
         ))
     } else {
         Line::from(Span::styled(
             "  ↑/↓ navigate · Space toggle · Enter submit · Esc cancel",
-            Style::default().fg(Color::DarkGray),
+            design::dim(),
         ))
     };
-    f.render_widget(Paragraph::new(hint_or_error), rows[7]);
+    frame.render_widget(Paragraph::new(hint_or_error), rows[7]);
 
     // Place the real terminal cursor on the focused text field.
     let cursor_input: Option<(&tui_input::Input, u16)> = match focused {
@@ -150,16 +132,21 @@ fn render_form(f: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: Crea
         let label_width = 9_u16 + 1; // label + space
         let bracket = 1_u16; // opening "["
         // Clamp to the visible field width (30 chars) so the cursor stays inside the "[]" span.
-        let vis_col = cursor_visual_col(input.value(), input.cursor()).min(30);
-        let cursor_x = inner.x + label_width + bracket + vis_col;
-        f.set_cursor_position((cursor_x, row_y));
+        let visual_col = cursor_column(input).min(30);
+        let cursor_x = inner.x + label_width + bracket + visual_col;
+        frame.set_cursor_position((cursor_x, row_y));
     }
 
     // Render autocomplete popup if completions are showing.
     if !modal.completions.is_empty() {
         // Anchor = the Path value span area (row 0), offset for label+space+bracket
         let popup_anchor = Rect::new(inner.x + 10, rows[0].y, 32, 1);
-        render_completions_popup(f, popup_anchor, &modal.completions, modal.completion_sel);
+        render_completions_popup(
+            frame,
+            popup_anchor,
+            &modal.completions,
+            modal.completion_sel,
+        );
     }
 }
 
@@ -171,58 +158,47 @@ fn field_line<'a>(label: &'a str, value: &'a str, focused: bool) -> Line<'a> {
     ])
 }
 
-fn label_span(s: &str) -> Span<'_> {
-    Span::styled(s.to_string(), Style::default().fg(Color::DarkGray))
+fn label_span(text: &str) -> Span<'_> {
+    Span::styled(text.to_string(), design::dim())
 }
 
-fn value_span<'a>(s: &'a str, focused: bool) -> Span<'a> {
+fn value_span<'a>(text: &'a str, focused: bool) -> Span<'a> {
     let style = if focused {
-        Style::default()
-            .fg(Color::Black)
-            .bg(Color::Cyan)
-            .add_modifier(Modifier::BOLD)
+        design::key_hint()
     } else {
         Style::default().fg(Color::White)
     };
-    let padded = format!("[{:<30}]", s);
+    let padded = format!("[{:<30}]", text);
     Span::styled(padded, style)
 }
 
-fn unit_span(s: &str, focused: bool) -> Span<'_> {
+fn unit_span(text: &str, focused: bool) -> Span<'_> {
     let style = if focused {
-        Style::default()
-            .fg(Color::Black)
-            .bg(Color::Cyan)
-            .add_modifier(Modifier::BOLD)
+        design::key_hint()
     } else {
         Style::default().fg(Color::White)
     };
-    Span::styled(format!(" {s} "), style)
+    Span::styled(format!(" {text} "), style)
 }
 
 fn render_progress(
-    f: &mut Frame,
+    frame: &mut Frame,
     area: Rect,
-    modal: &CreateSwapModal,
+    path: &std::path::Path,
     steps: &[crate::create_swap::CreateSwapStep],
 ) {
-    let title = format!(" Creating {} ", modal.path_input.value());
+    let title = format!(" Creating {} ", path.display());
     let block = Block::default()
-        .title(Span::styled(
-            title,
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ))
+        .title(Span::styled(title, design::accent()))
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::Cyan));
     let inner = block.inner(area);
-    f.render_widget(block, area);
+    frame.render_widget(block, area);
 
     let lines: Vec<Line> = steps
         .iter()
-        .map(|s| {
-            let (icon, color) = match &s.status {
+        .map(|step| {
+            let (icon, color) = match &step.status {
                 StepStatus::Pending => ("·", Color::DarkGray),
                 StepStatus::Running => ("⏳", Color::Yellow),
                 StepStatus::Done => ("✓", Color::Green),
@@ -232,9 +208,9 @@ fn render_progress(
                 Span::raw("  "),
                 Span::styled(icon.to_string(), Style::default().fg(color)),
                 Span::raw("  "),
-                Span::styled(s.label.clone(), Style::default().fg(Color::White)),
+                Span::styled(step.id.label(), Style::default().fg(Color::White)),
             ];
-            if let StepStatus::Error(msg) = &s.status {
+            if let StepStatus::Error(msg) = &step.status {
                 spans.push(Span::raw("  "));
                 spans.push(Span::styled(msg.clone(), Style::default().fg(Color::Red)));
             }
@@ -242,29 +218,27 @@ fn render_progress(
         })
         .collect();
 
-    let has_error = steps
-        .iter()
-        .any(|s| matches!(s.status, StepStatus::Error(_)));
-    let footer = if has_error {
-        Line::from(Span::styled(
-            "  Esc return to form",
-            Style::default().fg(Color::DarkGray),
-        ))
-    } else {
-        Line::from(Span::styled(
-            "  Esc cancel (before file write)",
-            Style::default().fg(Color::DarkGray),
-        ))
-    };
+    let footer = Line::from(Span::styled(
+        progress_footer(CreationOutcome::of(steps)),
+        design::dim(),
+    ));
 
     let mut full = lines;
     full.push(Line::from(""));
     full.push(footer);
 
-    f.render_widget(Paragraph::new(full), inner);
+    frame.render_widget(Paragraph::new(full), inner);
 }
 
-fn render_confirm_activate(f: &mut Frame, area: Rect, path: &std::path::Path, size_bytes: u64) {
+fn progress_footer(outcome: CreationOutcome) -> &'static str {
+    match outcome {
+        CreationOutcome::Running => "  Creating the swap file...",
+        CreationOutcome::Failed => "  Esc return to form",
+        CreationOutcome::Succeeded => "  Esc close",
+    }
+}
+
+fn render_confirm_activate(frame: &mut Frame, area: Rect, path: &std::path::Path, size_bytes: u64) {
     let block = Block::default()
         .title(Span::styled(
             " Already a swap file ",
@@ -275,7 +249,7 @@ fn render_confirm_activate(f: &mut Frame, area: Rect, path: &std::path::Path, si
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::Yellow));
     let inner = block.inner(area);
-    f.render_widget(block, area);
+    frame.render_widget(block, area);
 
     let pretty_size = human_bytes::human_bytes(size_bytes as f64);
     let text = vec![
@@ -286,85 +260,76 @@ fn render_confirm_activate(f: &mut Frame, area: Rect, path: &std::path::Path, si
         )),
         Line::from(Span::styled(
             format!("  already contains a {pretty_size} swap area."),
-            Style::default().fg(Color::DarkGray),
+            design::dim(),
         )),
         Line::from(""),
         Line::from(vec![
             Span::raw("  "),
-            Span::styled(
-                " c ",
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" activate    ", Style::default().fg(Color::DarkGray)),
-            Span::styled(
-                " Esc ",
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" cancel", Style::default().fg(Color::DarkGray)),
+            Span::styled(" c ", design::key_hint()),
+            Span::styled(" activate    ", design::dim()),
+            Span::styled(" Esc ", design::key_hint()),
+            Span::styled(" cancel", design::dim()),
         ]),
     ];
-    f.render_widget(Paragraph::new(text), inner);
+    frame.render_widget(Paragraph::new(text), inner);
 }
 
 fn render_completions_popup(
-    f: &mut Frame,
+    frame: &mut Frame,
     anchor: Rect,
     completions: &[String],
-    sel: Option<usize>,
+    selected_index: Option<usize>,
 ) {
     if completions.is_empty() {
         return;
     }
-    let visible = completions.len().min(6);
+    const MAX_VISIBLE: u16 = 6;
+    let visible =
+        u16::try_from(completions.len()).map_or(MAX_VISIBLE, |count| count.min(MAX_VISIBLE));
     let popup_width = 32_u16; // matches value span width
-    let popup_height = visible as u16 + 2; // +2 for border
+    let popup_height = visible + 2; // +2 for border
     let popup_x = anchor.x;
     let popup_y = anchor.y + 1; // directly below the path row
     let popup_rect = Rect::new(popup_x, popup_y, popup_width, popup_height);
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::DarkGray));
+        .border_style(design::dim());
 
     let items: Vec<Line> = completions
         .iter()
-        .take(visible)
+        .take(usize::from(visible))
         .enumerate()
-        .map(|(i, path)| {
-            let style = if Some(i) == sel {
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD)
+        .map(|(index, path)| {
+            let style = if Some(index) == selected_index {
+                design::key_hint()
             } else {
                 Style::default().fg(Color::White)
             };
-            // Truncate to fit within popup width minus borders.
-            // Use char-boundary-safe slicing to handle non-ASCII paths.
-            let max_chars = (popup_width - 2) as usize;
-            let char_count = path.chars().count();
-            let display: String = if char_count > max_chars {
-                let tail: String = path.chars().skip(char_count - (max_chars - 2)).collect();
-                format!("..{tail}")
-            } else {
-                path.clone()
-            };
-            Line::styled(display, style)
+            let inside_borders = usize::from(popup_width.saturating_sub(2));
+            Line::styled(truncate_tail(path, inside_borders), style)
         })
         .collect();
 
-    f.render_widget(Clear, popup_rect);
-    f.render_widget(Paragraph::new(items).block(block), popup_rect);
+    frame.render_widget(Clear, popup_rect);
+    frame.render_widget(Paragraph::new(items).block(block), popup_rect);
 }
 
-fn cursor_visual_col(value: &str, byte_cursor: usize) -> u16 {
-    value[..byte_cursor].chars().count() as u16
+/// Keeps the end of `path`, where the file name is, prefixed by `..` when it was cut.
+fn truncate_tail(path: &str, max_chars: usize) -> String {
+    const MARKER: &str = "..";
+    let char_count = path.chars().count();
+    if char_count <= max_chars {
+        return path.to_string();
+    }
+    let marker = if max_chars > MARKER.len() { MARKER } else { "" };
+    let kept_chars = max_chars - marker.len();
+    let tail: String = path.chars().skip(char_count - kept_chars).collect();
+    format!("{marker}{tail}")
+}
+
+fn cursor_column(input: &tui_input::Input) -> u16 {
+    u16::try_from(input.visual_cursor()).unwrap_or(u16::MAX)
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -372,69 +337,78 @@ fn cursor_visual_col(value: &str, byte_cursor: usize) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::layout::Rect;
+    use proptest::prelude::*;
+    use rstest::rstest;
 
-    #[test]
-    fn cursor_visual_col_ascii() {
-        assert_eq!(cursor_visual_col("/var/swap", 4), 4);
-        assert_eq!(cursor_visual_col("/var/swap", 0), 0);
-        assert_eq!(cursor_visual_col("/var/swap", 9), 9);
+    fn input_with_cursor(value: &str, cursor: usize) -> tui_input::Input {
+        tui_input::Input::new(value.to_string()).with_cursor(cursor)
     }
 
-    #[test]
-    fn cursor_visual_col_empty() {
-        assert_eq!(cursor_visual_col("", 0), 0);
+    #[rstest]
+    #[case("/var/swap", 0, 0)]
+    #[case("/var/swap", 4, 4)]
+    #[case("/var/swap", 9, 9)]
+    #[case("", 0, 0)]
+    #[case("éé", 0, 0)]
+    #[case("éé", 1, 1)]
+    #[case("éé", 2, 2)]
+    #[case("/home/rené/swap", 11, 11)]
+    fn cursor_column_counts_characters_not_bytes(
+        #[case] value: &str,
+        #[case] cursor: usize,
+        #[case] expected_column: u16,
+    ) {
+        assert_eq!(
+            cursor_column(&input_with_cursor(value, cursor)),
+            expected_column
+        );
     }
 
-    #[test]
-    fn centered_rect_stays_within_bounds() {
-        let area = Rect::new(0, 0, 100, 40);
-        let r = centered_rect(area, 60, 20);
-        assert_eq!(r.width, 60);
-        assert_eq!(r.height, 20);
-        assert!(r.x + r.width <= area.x + area.width);
-        assert!(r.y + r.height <= area.y + area.height);
+    proptest! {
+        #[test]
+        fn cursor_column_never_panics(value in ".*", cursor in 0_usize..64) {
+            let _ = cursor_column(&input_with_cursor(&value, cursor));
+        }
     }
 
-    #[test]
-    fn centered_rect_clamps_when_area_smaller_than_requested() {
-        let area = Rect::new(0, 0, 30, 10);
-        let r = centered_rect(area, 60, 20);
-        assert_eq!(r.width, 30);
-        assert_eq!(r.height, 10);
+    #[rstest]
+    #[case::long_ascii(
+        "/very/long/path/that/exceeds/thirty/characters/swapfile",
+        30,
+        "..s/thirty/characters/swapfile"
+    )]
+    #[case::non_ascii(
+        "/home/rénata/swap/fichier-échange-très-long-nom",
+        30,
+        "..ichier-échange-très-long-nom"
+    )]
+    #[case::short_is_kept("/swapfile", 30, "/swapfile")]
+    #[case::exact_fit_is_kept("/swap", 5, "/swap")]
+    #[case::no_room_for_the_marker("/swapfile", 2, "le")]
+    #[case::zero_width("/swapfile", 0, "")]
+    fn truncate_tail_keeps_the_end_of_the_path(
+        #[case] path: &str,
+        #[case] max_chars: usize,
+        #[case] expected: &str,
+    ) {
+        assert_eq!(truncate_tail(path, max_chars), expected);
     }
 
-    #[test]
-    fn completion_display_truncates_long_paths() {
-        let long_path = "/very/long/path/that/exceeds/thirty/characters/swapfile";
-        let max_chars = 30_usize;
-        let char_count = long_path.chars().count();
-        let display: String = if char_count > max_chars {
-            let tail: String = long_path
-                .chars()
-                .skip(char_count - (max_chars - 2))
-                .collect();
-            format!("..{tail}")
-        } else {
-            long_path.to_string()
-        };
-        assert!(display.chars().count() <= max_chars);
-        assert!(display.starts_with(".."));
+    #[rstest]
+    #[case::running(CreationOutcome::Running, "  Creating the swap file...")]
+    #[case::failed(CreationOutcome::Failed, "  Esc return to form")]
+    #[case::succeeded(CreationOutcome::Succeeded, "  Esc close")]
+    fn progress_footer_offers_esc_only_once_the_creation_ended(
+        #[case] outcome: CreationOutcome,
+        #[case] expected: &str,
+    ) {
+        assert_eq!(progress_footer(outcome), expected);
     }
 
-    #[test]
-    fn completion_display_truncates_non_ascii_paths() {
-        // Non-ASCII path — byte-based slicing would panic; char-based must not.
-        let path = "/home/rénata/swap/fichier-échange-très-long-nom";
-        let max_chars = 30_usize;
-        let char_count = path.chars().count();
-        let display: String = if char_count > max_chars {
-            let tail: String = path.chars().skip(char_count - (max_chars - 2)).collect();
-            format!("..{tail}")
-        } else {
-            path.to_string()
-        };
-        assert!(display.chars().count() <= max_chars);
-        assert!(display.starts_with(".."));
+    proptest! {
+        #[test]
+        fn truncate_tail_never_exceeds_max_chars(path in ".*", max_chars in 0_usize..40) {
+            prop_assert!(truncate_tail(&path, max_chars).chars().count() <= max_chars);
+        }
     }
 }

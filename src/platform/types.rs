@@ -34,7 +34,7 @@ pub struct SwapDevice {
     pub active: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SwapKind {
     Partition,
     File,
@@ -42,11 +42,11 @@ pub enum SwapKind {
 }
 
 impl std::fmt::Display for SwapKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SwapKind::Partition => write!(f, "Partition"),
-            SwapKind::File => write!(f, "File"),
-            SwapKind::Zram => write!(f, "Zram"),
+            SwapKind::Partition => write!(formatter, "Partition"),
+            SwapKind::File => write!(formatter, "File"),
+            SwapKind::Zram => write!(formatter, "Zram"),
         }
     }
 }
@@ -64,7 +64,7 @@ pub struct ProcessRow {
     pub status: char,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capabilities {
     pub can_swap_on: bool,
     pub has_per_process: bool,
@@ -89,25 +89,104 @@ pub enum StepStatus {
     Error(String),
 }
 
+/// The steps of a swap-file creation, in the order the backend runs them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepId {
+    TargetFile,
+    DiskSpace,
+    Filesystem,
+    Allocate,
+    Permissions,
+    Mkswap,
+    Swapon,
+}
+
+impl StepId {
+    pub const ALL: [StepId; 7] = [
+        Self::TargetFile,
+        Self::DiskSpace,
+        Self::Filesystem,
+        Self::Allocate,
+        Self::Permissions,
+        Self::Mkswap,
+        Self::Swapon,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::DiskSpace => "Check disk space",
+            Self::TargetFile => "Check target file",
+            Self::Filesystem => "Detect filesystem",
+            Self::Allocate => "Create & allocate file",
+            Self::Permissions => "Set permissions (0600)",
+            Self::Mkswap => "mkswap",
+            Self::Swapon => "swapon",
+        }
+    }
+}
+
+/// Priority a user may request for a new swap area: -1 lets the kernel choose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SwapPriority(i16);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PriorityOutOfRange;
+
+impl SwapPriority {
+    pub const MIN: i32 = -1;
+    pub const MAX: i32 = 32767;
+
+    pub fn get(self) -> i16 {
+        self.0
+    }
+}
+
+impl TryFrom<i32> for SwapPriority {
+    type Error = PriorityOutOfRange;
+
+    fn try_from(value: i32) -> Result<Self, Self::Error> {
+        if (Self::MIN..=Self::MAX).contains(&value) {
+            i16::try_from(value)
+                .map(Self)
+                .map_err(|_| PriorityOutOfRange)
+        } else {
+            Err(PriorityOutOfRange)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CreateSwapPlan {
+    Full {
+        activate_after: bool,
+    },
+    /// The target already holds a swap header: only `swapon` runs.
+    ActivateOnly,
+}
+
+/// A swap-file creation validated by the reducer; the backend runs it as is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateSwapRequest {
+    pub path: PathBuf,
+    pub size_bytes: u64,
+    pub priority: SwapPriority,
+    pub plan: CreateSwapPlan,
+}
+
 /// Progress events emitted by the platform backend during create-swap.
 #[derive(Debug, Clone)]
 pub enum CreateSwapProgress {
-    StepUpdate { index: usize, status: StepStatus },
-    ConfirmActivateOnly { path: PathBuf, size_bytes: u64 },
-}
-
-/// Check the first 4096 bytes for swap header (`SWAPSPACE2` or `SWAP-SPACE`)
-/// at offset 4086..4096. Returns the file size if the header is valid.
-pub fn parse_swap_header(buf: &[u8], size_bytes: u64) -> Option<u64> {
-    if buf.len() < 4096 {
-        return None;
-    }
-    let magic = &buf[4086..4096];
-    if magic == b"SWAPSPACE2" || magic == b"SWAP-SPACE" {
-        Some(size_bytes)
-    } else {
-        None
-    }
+    StepUpdate {
+        step: StepId,
+        status: StepStatus,
+    },
+    ConfirmActivateOnly {
+        path: PathBuf,
+        size_bytes: u64,
+    },
+    /// Sent by the bridge when the job thread returns, panic included, so a job that dies
+    /// without reporting a final status cannot leave the wizard stuck in progress.
+    JobEnded,
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -118,52 +197,67 @@ mod tests {
 
     #[test]
     fn swap_info_percent_is_zero_when_total_is_zero() {
-        let info = SwapInfo::new(0, 0);
-        assert_eq!(info.percent, 0.0);
+        let swap_info = SwapInfo::new(0, 0);
+        assert_eq!(swap_info.percent, 0.0);
     }
 
     #[test]
     fn swap_info_percent_at_fifty_percent() {
-        let info = SwapInfo::new(2_000_000, 1_000_000);
-        assert!((info.percent - 50.0).abs() < 0.01, "got {}", info.percent);
+        let swap_info = SwapInfo::new(2_000_000, 1_000_000);
+        assert!(
+            (swap_info.percent - 50.0).abs() < 0.01,
+            "got {}",
+            swap_info.percent
+        );
     }
 
     #[test]
     fn swap_info_handles_used_exceeding_total() {
         // When used exceeds total, percent can exceed 100
-        let info = SwapInfo::new(100, 200);
-        assert_eq!(info.percent, 200.0);
+        let swap_info = SwapInfo::new(100, 200);
+        assert_eq!(swap_info.percent, 200.0);
     }
 
     #[test]
     fn swap_info_full_usage_gives_hundred_percent() {
-        let info = SwapInfo::new(4 * 1024 * 1024 * 1024, 4 * 1024 * 1024 * 1024);
-        assert!((info.percent - 100.0).abs() < 0.01, "got {}", info.percent);
+        let swap_info = SwapInfo::new(4 * 1024 * 1024 * 1024, 4 * 1024 * 1024 * 1024);
+        assert!(
+            (swap_info.percent - 100.0).abs() < 0.01,
+            "got {}",
+            swap_info.percent
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::kernel_default(-1, Some(-1))]
+    #[case::highest(32767, Some(32767))]
+    #[case::zero(0, Some(0))]
+    #[case::above_highest(32768, None)]
+    #[case::below_kernel_default(-2, None)]
+    fn swap_priority_accepts_only_minus_one_to_32767(
+        #[case] value: i32,
+        #[case] expected: Option<i16>,
+    ) {
+        assert_eq!(
+            SwapPriority::try_from(value).ok().map(SwapPriority::get),
+            expected
+        );
     }
 
     #[test]
-    fn parse_swap_header_returns_size_on_swapspace2() {
-        let mut buf = vec![0u8; 4096];
-        buf[4086..4096].copy_from_slice(b"SWAPSPACE2");
-        assert_eq!(parse_swap_header(&buf, 2_147_483_648), Some(2_147_483_648));
-    }
-
-    #[test]
-    fn parse_swap_header_returns_size_on_swap_space() {
-        let mut buf = vec![0u8; 4096];
-        buf[4086..4096].copy_from_slice(b"SWAP-SPACE");
-        assert_eq!(parse_swap_header(&buf, 1024), Some(1024));
-    }
-
-    #[test]
-    fn parse_swap_header_returns_none_on_unknown_bytes() {
-        let buf = vec![0u8; 4096];
-        assert_eq!(parse_swap_header(&buf, 4096), None);
-    }
-
-    #[test]
-    fn parse_swap_header_returns_none_on_short_buffer() {
-        let buf = vec![0u8; 100];
-        assert_eq!(parse_swap_header(&buf, 100), None);
+    fn step_ids_run_in_creation_order_with_their_labels() {
+        let labels: Vec<&str> = StepId::ALL.iter().map(|step| step.label()).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "Check target file",
+                "Check disk space",
+                "Detect filesystem",
+                "Create & allocate file",
+                "Set permissions (0600)",
+                "mkswap",
+                "swapon",
+            ]
+        );
     }
 }

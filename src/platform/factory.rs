@@ -1,4 +1,4 @@
-use color_eyre::Result;
+use super::Result;
 
 use super::PlatformProvider;
 

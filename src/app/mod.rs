@@ -2,22 +2,48 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::time::Instant;
 
-use crate::actions::{Action, DeviceOp, DeviceOpKind, SortColumn, SortDir};
+use crate::actions::{Action, DeviceOp, PendingDeviceOp, SortColumn, SortDir};
+use crate::commands::PlatformCommand;
 use crate::create_swap::CreateSwapModal;
-use crate::platform::{Capabilities, MemSnapshot, ProcessRow, SwapDevice};
+use crate::platform::{Capabilities, ProcessRow, SwapDevice, SwapInfo};
 
-#[derive(Debug, Clone, PartialEq)]
+pub use usage_history::UsageHistory;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Overview,
     Processes,
     Devices,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfirmOffDelete {
     pub path: PathBuf,
     pub delete_file: bool,
     pub active: bool,
+}
+
+/// The modal or exclusive mode that owns the keyboard. One at a time: opening another
+/// while one is open does nothing, and closing returns to `None`.
+#[derive(Debug, Default)]
+pub enum Overlay {
+    #[default]
+    None,
+    Filter,
+    ConfirmDeviceOp(PendingDeviceOp),
+    ConfirmOffDelete(ConfirmOffDelete),
+    CreateSwap(Box<CreateSwapModal>),
+    ProcessDetail {
+        pid: u32,
+        confirm_kill: bool,
+    },
+}
+
+/// The device operation the bridge is running, or the last one it finished.
+#[derive(Debug, Clone)]
+pub struct RunningDeviceOp {
+    pub op: DeviceOp,
+    pub started: Instant,
 }
 
 pub const PROCESS_HISTORY_LEN: usize = 900;
@@ -28,43 +54,49 @@ pub struct ProcessHistory {
     pub swap_history: VecDeque<(Instant, u64)>,
 }
 
+/// RAM and swap totals of the latest snapshot.
+#[derive(Debug, Clone)]
+pub struct MemoryUsage {
+    pub ram: SwapInfo,
+    pub swap: SwapInfo,
+}
+
 pub struct AppState {
     pub active_tab: Tab,
-    pub ram_history: VecDeque<(Instant, u64)>,
-    pub swap_history: VecDeque<(Instant, u64)>,
+    pub ram_history: UsageHistory,
+    pub swap_history: UsageHistory,
     pub max_history: usize,
-    pub current: Option<MemSnapshot>,
+    pub current: Option<MemoryUsage>,
     pub devices: Vec<SwapDevice>,
     pub capabilities: Capabilities,
     pub error_msg: Option<(String, Instant)>,
     pub start_time: Instant,
     pub should_quit: bool,
     pub selected_dev: usize,
-    pub device_op: Option<DeviceOp>,
-    pub confirm_action: Option<DeviceOpKind>,
-    pub processes: Vec<ProcessRow>,
+    pub device_op: Option<RunningDeviceOp>,
+    processes: Vec<ProcessRow>,
+    /// Indices into `processes` that pass the filter, rebuilt whenever the processes, the
+    /// filter or the sort order change, so each frame reads it without filtering again.
+    visible_rows: Vec<usize>,
     pub sort_col: SortColumn,
     pub sort_dir: SortDir,
     pub selected_row: usize,
-    pub filter_text: String,
-    pub filter_mode: bool,
-    pub create_swap_modal: Option<CreateSwapModal>,
-    pub confirm_off_delete: Option<ConfirmOffDelete>,
+    /// Kept after the filter mode closes, so the table stays filtered.
+    filter_text: String,
+    pub overlay: Overlay,
     pub is_root: bool,
     pub collect_in_progress: bool,
     pub last_collect_completed: Instant,
-    pub device_op_started: Option<Instant>,
     pub process_history: HashMap<u32, ProcessHistory>,
-    pub selected_process_detail: Option<u32>,
-    pub process_detail_confirm_kill: bool,
+    needs_redraw: bool,
 }
 
 impl AppState {
-    pub fn new(capabilities: Capabilities) -> Self {
+    pub fn new(capabilities: Capabilities, is_root: bool) -> Self {
         Self {
             active_tab: Tab::Overview,
-            ram_history: VecDeque::new(),
-            swap_history: VecDeque::new(),
+            ram_history: UsageHistory::default(),
+            swap_history: UsageHistory::default(),
             max_history: 3600,
             current: None,
             devices: Vec::new(),
@@ -74,68 +106,153 @@ impl AppState {
             should_quit: false,
             selected_dev: 0,
             device_op: None,
-            confirm_action: None,
             processes: Vec::new(),
+            visible_rows: Vec::new(),
             sort_col: SortColumn::Swap,
             sort_dir: SortDir::Desc,
             selected_row: 0,
             filter_text: String::new(),
-            filter_mode: false,
-            create_swap_modal: None,
-            confirm_off_delete: None,
-            is_root: nix::unistd::geteuid().is_root(),
+            overlay: Overlay::None,
+            is_root,
             collect_in_progress: false,
             last_collect_completed: Instant::now(),
-            device_op_started: None,
             process_history: HashMap::new(),
-            selected_process_detail: None,
-            process_detail_confirm_kill: false,
+            needs_redraw: true,
         }
     }
 
-    pub fn visible_processes(&self) -> Vec<&ProcessRow> {
-        let lower = self.filter_text.to_lowercase();
-        self.processes
-            .iter()
-            .filter(|p| {
-                lower.is_empty()
-                    || p.name.to_lowercase().contains(&lower)
-                    || p.exe_path
-                        .as_ref()
-                        .is_some_and(|e| e.to_lowercase().contains(&lower))
-            })
-            .collect()
+    /// Asks for a frame without changing state, e.g. after a terminal resize.
+    pub fn request_redraw(&mut self) {
+        self.needs_redraw = true;
+    }
+
+    /// Reports whether a frame is due and clears the request; the main loop calls it right
+    /// before drawing so the UI stays read-only.
+    pub fn take_redraw(&mut self) -> bool {
+        std::mem::take(&mut self.needs_redraw)
+    }
+
+    pub(crate) fn open_overlay(&mut self, overlay: Overlay) {
+        if matches!(self.overlay, Overlay::None) {
+            self.overlay = overlay;
+        }
+    }
+
+    /// Closes the current overlay only when `is_target` recognises it, so a late action
+    /// never closes a different modal.
+    pub(crate) fn close_overlay_if(&mut self, is_target: impl FnOnce(&Overlay) -> bool) {
+        if is_target(&self.overlay) {
+            self.overlay = Overlay::None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn create_swap_modal(&self) -> Option<&CreateSwapModal> {
+        match &self.overlay {
+            Overlay::CreateSwap(modal) => Some(modal),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn create_swap_modal_mut(&mut self) -> Option<&mut CreateSwapModal> {
+        match &mut self.overlay {
+            Overlay::CreateSwap(modal) => Some(modal),
+            _ => None,
+        }
+    }
+
+    /// Marks the collection in progress right away so the next tick does not queue another
+    /// one before the bridge reports `CollectStarted`.
+    fn handle_tick(&mut self) -> Option<PlatformCommand> {
+        if self.collect_in_progress {
+            return None;
+        }
+        self.collect_in_progress = true;
+        Some(PlatformCommand::Collect {
+            include_processes: self.active_tab == Tab::Processes,
+        })
+    }
+
+    pub fn processes(&self) -> &[ProcessRow] {
+        &self.processes
+    }
+
+    pub fn filter_text(&self) -> &str {
+        &self.filter_text
+    }
+
+    pub fn visible_processes(&self) -> impl ExactSizeIterator<Item = &ProcessRow> {
+        self.visible_rows.iter().map(|row| &self.processes[*row])
+    }
+
+    pub fn visible_process(&self, position: usize) -> Option<&ProcessRow> {
+        self.visible_rows
+            .get(position)
+            .map(|row| &self.processes[*row])
     }
 
     pub fn filtered_len(&self) -> usize {
-        self.visible_processes().len()
+        self.visible_rows.len()
+    }
+
+    pub(crate) fn refresh_visible_rows(&mut self) {
+        let filter_lower = self.filter_text.to_lowercase();
+        self.visible_rows = self
+            .processes
+            .iter()
+            .enumerate()
+            .filter(|(_, process)| {
+                filter_lower.is_empty()
+                    || process.name.to_lowercase().contains(&filter_lower)
+                    || process
+                        .exe_path
+                        .as_ref()
+                        .is_some_and(|exe_path| exe_path.to_lowercase().contains(&filter_lower))
+            })
+            .map(|(row, _)| row)
+            .collect();
     }
 
     pub(crate) fn sort_processes(&mut self) {
-        let col = self.sort_col;
-        let dir = self.sort_dir;
-        self.processes.sort_by(|a, b| {
-            let ord = match col {
-                SortColumn::Pid => a.pid.cmp(&b.pid),
-                SortColumn::Name => a.name.cmp(&b.name),
-                SortColumn::User => a.user.cmp(&b.user),
-                SortColumn::Rss => a.rss.cmp(&b.rss),
-                SortColumn::Swap => a.swap.cmp(&b.swap),
-                SortColumn::Cpu => a
+        let sort_column = self.sort_col;
+        let sort_dir = self.sort_dir;
+        self.processes.sort_by(|left, right| {
+            let ordering = match sort_column {
+                SortColumn::Pid => left.pid.cmp(&right.pid),
+                SortColumn::Name => left.name.cmp(&right.name),
+                SortColumn::User => left.user.cmp(&right.user),
+                SortColumn::Rss => left.rss.cmp(&right.rss),
+                SortColumn::Swap => left.swap.cmp(&right.swap),
+                SortColumn::Cpu => left
                     .cpu_pct
-                    .partial_cmp(&b.cpu_pct)
+                    .partial_cmp(&right.cpu_pct)
                     .unwrap_or(std::cmp::Ordering::Equal),
             };
-            if dir == SortDir::Desc {
-                ord.reverse()
+            if sort_dir == SortDir::Desc {
+                ordering.reverse()
             } else {
-                ord
+                ordering
             }
         });
+        self.refresh_visible_rows();
     }
 
-    pub fn handle_action(&mut self, action: Action) {
+    /// Applies `action` to the state and returns the platform work it calls for, if any.
+    pub fn handle_action(&mut self, action: Action) -> Option<PlatformCommand> {
+        // Even a Tick that changes nothing moves the on-screen clocks forward.
+        self.needs_redraw = true;
         match action {
+            Action::Tick => return self.handle_tick(),
+            Action::ExecuteDeviceOp {
+                path,
+                kind,
+                priority,
+            } => return Some(self.handle_execute_device_op(path, kind, priority)),
+            Action::CreateSwapSubmit => return self.handle_create_swap_submit(),
+            Action::KillProcess { pid } => return Some(PlatformCommand::KillProcess { pid }),
+            Action::RequestPathCompletions(partial) => {
+                return Some(PlatformCommand::ListPathCompletions { partial });
+            }
             Action::Quit => self.should_quit = true,
             Action::NextTab => {
                 self.active_tab = match self.active_tab {
@@ -151,14 +268,7 @@ impl AppState {
                     Tab::Devices => Tab::Processes,
                 };
             }
-            Action::SelectTab(n) => {
-                self.active_tab = match n {
-                    1 => Tab::Overview,
-                    2 => Tab::Processes,
-                    3 => Tab::Devices,
-                    _ => return,
-                };
-            }
+            Action::SelectTab(tab) => self.active_tab = tab,
             Action::UpdateSnapshot(snapshot) => self.apply_snapshot(snapshot),
             Action::SetError(msg) => {
                 self.error_msg = Some((msg, Instant::now()));
@@ -173,13 +283,12 @@ impl AppState {
             Action::DeviceDown => self.handle_device_down(),
             Action::RequestConfirm(kind) => self.handle_request_confirm(kind),
             Action::CancelConfirm => self.handle_cancel_confirm(),
-            Action::ExecuteDeviceOp { path, kind } => self.handle_execute_device_op(path, kind),
-            Action::DeviceOpUpdate(op) => self.handle_device_op_update(op),
+            Action::DeviceOpUpdate(device_op) => self.handle_device_op_update(device_op),
             Action::NavigateUp => self.handle_navigate_up(),
             Action::NavigateDown => self.handle_navigate_down(),
-            Action::SortBy(col) => self.handle_sort_by(col),
+            Action::SortBy(column) => self.handle_sort_by(column),
             Action::EnterFilterMode => self.handle_enter_filter_mode(),
-            Action::FilterChar(c) => self.handle_filter_char(c),
+            Action::FilterChar(character) => self.handle_filter_char(character),
             Action::FilterBackspace => self.handle_filter_backspace(),
             Action::ExitFilterMode => self.handle_exit_filter_mode(),
             Action::OpenCreateSwap => self.handle_open_create_swap(),
@@ -189,9 +298,6 @@ impl AppState {
             Action::CreateSwapInputEvent(event) => self.handle_create_swap_input_event(event),
             Action::CreateSwapToggleUnit => self.handle_create_swap_toggle_unit(),
             Action::CreateSwapToggleActivate => self.handle_create_swap_toggle_activate(),
-            Action::CreateSwapSubmit { activate_only } => {
-                self.handle_create_swap_submit(activate_only);
-            }
             Action::CreateSwapProgress(progress) => self.handle_create_swap_progress(progress),
             Action::CreateSwapSetCompletions(items) => {
                 self.handle_create_swap_set_completions(items);
@@ -208,13 +314,11 @@ impl AppState {
             Action::CloseProcessDetail => self.handle_close_process_detail(),
             Action::ConfirmKillProcess => self.handle_confirm_kill_process(),
             Action::CancelKillProcess => self.handle_cancel_kill_process(),
-            Action::KillProcess { .. } => {
-                // intercepted by main.rs, never reaches reducer
-            }
             Action::KillProcessResult { pid, success, msg } => {
                 self.handle_kill_process_result(pid, success, msg);
             }
         }
+        None
     }
 }
 
@@ -222,11 +326,12 @@ mod create_swap;
 mod devices;
 mod processes;
 mod snapshot;
+mod usage_history;
 
 #[cfg(test)]
 pub(crate) mod test_helpers {
     use super::*;
-    use crate::platform::{SwapInfo, SwapKind};
+    use crate::platform::{MemSnapshot, SwapKind};
 
     pub fn make_caps() -> Capabilities {
         Capabilities {
@@ -278,7 +383,7 @@ mod tests {
 
     #[test]
     fn quit_action_sets_should_quit() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         assert!(!state.should_quit);
         state.handle_action(Action::Quit);
         assert!(state.should_quit);
@@ -286,7 +391,7 @@ mod tests {
 
     #[test]
     fn next_tab_cycles_forward_through_all_tabs() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::NextTab);
         assert_eq!(state.active_tab, Tab::Processes);
         state.handle_action(Action::NextTab);
@@ -297,30 +402,212 @@ mod tests {
 
     #[test]
     fn prev_tab_wraps_backward_from_overview() {
-        let mut state = AppState::new(make_caps());
+        let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::PrevTab);
         assert_eq!(state.active_tab, Tab::Devices);
     }
 
     #[test]
     fn select_tab_jumps_directly() {
-        let mut state = AppState::new(make_caps());
-        state.handle_action(Action::SelectTab(3));
+        let mut state = AppState::new(make_caps(), false);
+        state.handle_action(Action::SelectTab(Tab::Devices));
         assert_eq!(state.active_tab, Tab::Devices);
-        state.handle_action(Action::SelectTab(1));
+        state.handle_action(Action::SelectTab(Tab::Overview));
         assert_eq!(state.active_tab, Tab::Overview);
     }
 
     #[test]
-    fn select_tab_out_of_range_is_ignored() {
-        let mut state = AppState::new(make_caps());
-        state.handle_action(Action::SelectTab(99));
-        assert_eq!(state.active_tab, Tab::Overview);
+    fn opening_an_overlay_while_another_is_open_keeps_the_first() {
+        let mut state = AppState::new(make_caps(), true);
+        let mut snapshot = make_snapshot();
+        snapshot.devices = vec![make_device("/dev/sda2")];
+        snapshot.processes = vec![make_process(42, "bash", 0)];
+        state.handle_action(Action::UpdateSnapshot(snapshot));
+        state.handle_action(Action::RequestConfirm(crate::actions::DeviceOpKind::Off));
+
+        state.handle_action(Action::OpenSelectedProcessDetail);
+        state.handle_action(Action::EnterFilterMode);
+        state.handle_action(Action::OpenCreateSwap);
+
+        assert!(
+            matches!(&state.overlay, Overlay::ConfirmDeviceOp(pending) if pending.path == std::path::Path::new("/dev/sda2")),
+            "got {:?}",
+            state.overlay
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::filter(Action::EnterFilterMode, Action::ExitFilterMode)]
+    #[case::create_swap(Action::OpenCreateSwap, Action::CloseCreateSwap)]
+    #[case::process_detail(Action::OpenSelectedProcessDetail, Action::CloseProcessDetail)]
+    #[case::device_confirm(
+        Action::RequestConfirm(crate::actions::DeviceOpKind::Off),
+        Action::CancelConfirm
+    )]
+    #[case::off_delete(Action::RequestConfirmOffDelete, Action::CancelConfirmOffDelete)]
+    fn closing_an_overlay_returns_to_none(#[case] open: Action, #[case] close: Action) {
+        let mut state = AppState::new(make_caps(), true);
+        let mut snapshot = make_snapshot();
+        snapshot.devices = vec![make_device("/swapfile")];
+        snapshot.processes = vec![make_process(42, "bash", 0)];
+        state.handle_action(Action::UpdateSnapshot(snapshot));
+        state.handle_action(open);
+        assert!(!matches!(state.overlay, Overlay::None));
+
+        state.handle_action(close);
+
+        assert!(
+            matches!(state.overlay, Overlay::None),
+            "got {:?}",
+            state.overlay
+        );
     }
 
     #[test]
-    fn is_root_field_matches_actual_euid() {
-        let state = AppState::new(make_caps());
-        assert_eq!(state.is_root, nix::unistd::geteuid().is_root());
+    fn closing_a_different_overlay_keeps_the_open_one() {
+        let mut state = AppState::new(make_caps(), true);
+        state.handle_action(Action::OpenCreateSwap);
+
+        state.handle_action(Action::ExitFilterMode);
+        state.handle_action(Action::CancelConfirm);
+        state.handle_action(Action::CloseProcessDetail);
+
+        assert!(state.create_swap_modal().is_some());
+    }
+
+    const COLLECT_WITHOUT_PROCESSES: Option<PlatformCommand> = Some(PlatformCommand::Collect {
+        include_processes: false,
+    });
+
+    #[test]
+    fn tick_when_idle_requests_a_collection_and_marks_it_in_progress() {
+        let mut state = AppState::new(make_caps(), false);
+        assert_eq!(state.handle_action(Action::Tick), COLLECT_WITHOUT_PROCESSES);
+        assert!(state.collect_in_progress);
+    }
+
+    #[test]
+    fn tick_requests_nothing_while_a_collection_is_pending() {
+        let mut state = AppState::new(make_caps(), false);
+        state.handle_action(Action::Tick);
+        assert_eq!(state.handle_action(Action::Tick), None);
+        assert_eq!(state.handle_action(Action::Tick), None);
+    }
+
+    #[test]
+    fn tick_requests_nothing_between_started_and_finished() {
+        let mut state = AppState::new(make_caps(), false);
+        state.handle_action(Action::CollectStarted);
+        assert_eq!(state.handle_action(Action::Tick), None);
+    }
+
+    #[test]
+    fn tick_requests_a_collection_again_after_collect_finished() {
+        let mut state = AppState::new(make_caps(), false);
+        state.handle_action(Action::Tick);
+        state.handle_action(Action::CollectStarted);
+        state.handle_action(Action::CollectFinished);
+        assert_eq!(state.handle_action(Action::Tick), COLLECT_WITHOUT_PROCESSES);
+    }
+
+    #[rstest::rstest]
+    #[case::overview(Tab::Overview, false)]
+    #[case::processes(Tab::Processes, true)]
+    #[case::devices(Tab::Devices, false)]
+    fn tick_collects_processes_only_on_the_processes_tab(
+        #[case] tab: Tab,
+        #[case] include_processes: bool,
+    ) {
+        let mut state = AppState::new(make_caps(), false);
+        state.handle_action(Action::SelectTab(tab));
+        assert_eq!(
+            state.handle_action(Action::Tick),
+            Some(PlatformCommand::Collect { include_processes })
+        );
+    }
+
+    #[test]
+    fn a_new_state_asks_for_its_first_frame_once() {
+        let mut state = AppState::new(make_caps(), false);
+        assert!(state.take_redraw());
+        assert!(!state.take_redraw());
+    }
+
+    #[test]
+    fn request_redraw_asks_for_one_frame() {
+        let mut state = AppState::new(make_caps(), false);
+        state.take_redraw();
+
+        state.request_redraw();
+
+        assert!(state.take_redraw());
+        assert!(!state.take_redraw());
+    }
+
+    #[rstest::rstest]
+    #[case::tick(Action::Tick)]
+    #[case::snapshot(Action::UpdateSnapshot(make_snapshot()))]
+    #[case::collect_started(Action::CollectStarted)]
+    #[case::collect_finished(Action::CollectFinished)]
+    #[case::navigate(Action::NavigateDown)]
+    #[case::next_tab(Action::NextTab)]
+    #[case::filter_char(Action::FilterChar('x'))]
+    #[case::error(Action::SetError("boom".to_string()))]
+    #[case::device_op(Action::ExecuteDeviceOp {
+        path: "/swapfile".into(),
+        kind: crate::actions::DeviceOpKind::On,
+        priority: None,
+    })]
+    #[case::kill(Action::KillProcess { pid: 4242 })]
+    #[case::create_swap_submit(Action::CreateSwapSubmit)]
+    fn every_action_asks_for_a_frame(#[case] action: Action) {
+        let mut state = AppState::new(make_caps(), true);
+        state.take_redraw();
+
+        state.handle_action(action);
+
+        assert!(state.take_redraw());
+    }
+
+    #[test]
+    fn tick_during_a_collection_still_asks_for_a_frame_for_the_clocks() {
+        let mut state = AppState::new(make_caps(), false);
+        state.handle_action(Action::Tick);
+        state.take_redraw();
+
+        assert_eq!(state.handle_action(Action::Tick), None);
+
+        assert!(state.take_redraw());
+    }
+
+    #[test]
+    fn kill_process_asks_the_bridge_to_signal_the_pid() {
+        let mut state = AppState::new(make_caps(), false);
+        assert_eq!(
+            state.handle_action(Action::KillProcess { pid: 4242 }),
+            Some(PlatformCommand::KillProcess { pid: 4242 })
+        );
+    }
+
+    #[test]
+    fn path_completion_request_asks_the_bridge_to_list_the_partial_path() {
+        let mut state = AppState::new(make_caps(), false);
+        assert_eq!(
+            state.handle_action(Action::RequestPathCompletions("/sw".to_string())),
+            Some(PlatformCommand::ListPathCompletions {
+                partial: "/sw".to_string()
+            })
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::quit(Action::Quit)]
+    #[case::next_tab(Action::NextTab)]
+    #[case::collect_finished(Action::CollectFinished)]
+    #[case::open_create_swap(Action::OpenCreateSwap)]
+    #[case::kill_result(Action::KillProcessResult { pid: 1, success: true, msg: None })]
+    fn state_only_actions_request_no_platform_work(#[case] action: Action) {
+        let mut state = AppState::new(make_caps(), false);
+        assert_eq!(state.handle_action(action), None);
     }
 }
