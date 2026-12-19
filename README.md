@@ -45,8 +45,7 @@ and the keybinding status bar at the bottom.*
 - Rust toolchain ≥ 1.85 (edition 2024)
 - Root privileges for swap control operations (`swapon`, `swapoff`, create swap)
 
-> macOS is partially supported (global swap totals + swap file list via filename pattern matching).
-> `swapon`/`swapoff`/per-process swap are unavailable on macOS due to OS restrictions.
+> macOS, BSD and Windows support is planned. Only Linux is supported today.
 
 ---
 
@@ -381,8 +380,8 @@ cargo test
 | `swapon` / `swapoff` | ✅ | 🔜 | 🔜 | 🔜 |
 | Create swap file | ✅ | 🔜 | 🔜 | 🔜 |
 
-> macOS swap is managed by `dynamic_pager`; programmatic control is not available
-> without disabling SIP.
+> On macOS, swap is managed by `dynamic_pager`, so `swapon` / `swapoff` and swap
+> file creation may remain unavailable there without disabling SIP.
 
 ---
 
