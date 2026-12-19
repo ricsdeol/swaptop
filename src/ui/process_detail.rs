@@ -154,8 +154,8 @@ fn render_charts(frame: &mut ratatui::Frame, area: Rect, state: &AppState, pid: 
             .map(|(at, bytes)| (at.duration_since(start).as_secs_f64(), *bytes as f64))
             .collect()
     };
-    let ram_points = to_points(history.map(|h| &h.rss_history));
-    let swap_points = to_points(history.map(|h| &h.swap_history));
+    let ram_points = to_points(history.map(|process_history| &process_history.rss_history));
+    let swap_points = to_points(history.map(|process_history| &process_history.swap_history));
 
     frame.render_widget(
         history_chart(" RAM History ", "RAM", Color::Cyan, &ram_points, x_bounds),
@@ -180,7 +180,7 @@ fn history_chart<'a>(
     points: &'a [(f64, f64)],
     x_bounds: [f64; 2],
 ) -> Chart<'a> {
-    let dim = Style::default().fg(Color::DarkGray);
+    let dim_style = Style::default().fg(Color::DarkGray);
     let y_max = y_axis_max(points);
     let dataset = Dataset::default()
         .name(name)
@@ -193,15 +193,23 @@ fn history_chart<'a>(
         .block(Block::bordered().title(title))
         .x_axis(
             Axis::default()
-                .style(dim)
+                .style(dim_style)
                 .bounds(x_bounds)
-                .labels(vec![Span::styled("-15m", dim), Span::styled("now", dim)]),
+                .labels(vec![
+                    Span::styled("-15m", dim_style),
+                    Span::styled("now", dim_style),
+                ]),
         )
-        .y_axis(Axis::default().style(dim).bounds([0.0, y_max]).labels(vec![
-            Span::styled(human_bytes(0.0), dim),
-            Span::styled(human_bytes(y_max / 2.0), dim),
-            Span::styled(human_bytes(y_max), dim),
-        ]))
+        .y_axis(
+            Axis::default()
+                .style(dim_style)
+                .bounds([0.0, y_max])
+                .labels(vec![
+                    Span::styled(human_bytes(0.0), dim_style),
+                    Span::styled(human_bytes(y_max / 2.0), dim_style),
+                    Span::styled(human_bytes(y_max), dim_style),
+                ]),
+        )
 }
 
 fn y_axis_max(points: &[(f64, f64)]) -> f64 {

@@ -11,7 +11,7 @@ use ratatui::{
 use crate::actions::OpStatus;
 use crate::app::AppState;
 
-pub fn render(f: &mut Frame, area: Rect, state: &AppState) {
+pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
     let keys: &[(&str, &str)] = &[
         ("q", "quit"),
         ("Tab", "next tab"),
@@ -21,7 +21,7 @@ pub fn render(f: &mut Frame, area: Rect, state: &AppState) {
 
     let mut spans: Vec<Span> = keys
         .iter()
-        .flat_map(|(key, desc)| {
+        .flat_map(|(key, description)| {
             [
                 Span::styled(
                     format!(" {key} "),
@@ -30,7 +30,10 @@ pub fn render(f: &mut Frame, area: Rect, state: &AppState) {
                         .bg(Color::Cyan)
                         .add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(format!(" {desc}  "), Style::default().fg(Color::DarkGray)),
+                Span::styled(
+                    format!(" {description}  "),
+                    Style::default().fg(Color::DarkGray),
+                ),
             ]
         })
         .collect();
@@ -44,12 +47,12 @@ pub fn render(f: &mut Frame, area: Rect, state: &AppState) {
         ));
     }
 
-    if let Some(op) = &state.device_op
-        && op.status == OpStatus::Running
+    if let Some(device_op) = &state.device_op
+        && device_op.status == OpStatus::Running
         && let Some(started) = state.device_op_started
     {
         let elapsed = started.elapsed().as_secs();
-        let op_label = match &op.kind {
+        let op_label = match &device_op.kind {
             crate::actions::DeviceOpKind::On => "swapon",
             crate::actions::DeviceOpKind::Off => "swapoff",
             crate::actions::DeviceOpKind::OffAndDelete => "swapoff+rm",
@@ -62,12 +65,12 @@ pub fn render(f: &mut Frame, area: Rect, state: &AppState) {
         ));
     }
 
-    if let Some((err, _)) = &state.error_msg {
+    if let Some((error, _)) = &state.error_msg {
         spans.push(Span::styled(
-            format!("  ⚠ {err}"),
+            format!("  ⚠ {error}"),
             Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
         ));
     }
 
-    f.render_widget(Paragraph::new(Line::from(spans)), area);
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }

@@ -10,11 +10,11 @@ use ratatui::{
 use crate::actions::{SortColumn, SortDir};
 use crate::app::AppState;
 
-pub fn render(f: &mut Frame, area: Rect, state: &AppState) {
+pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
     let layout = build_layout(area, state.filter_mode);
 
     if state.filter_mode {
-        render_filter_bar(f, layout[0], state);
+        render_filter_bar(frame, layout[0], state);
     }
 
     let table_area = layout[1];
@@ -23,14 +23,14 @@ pub fn render(f: &mut Frame, area: Rect, state: &AppState) {
             .direction(Direction::Vertical)
             .constraints([Constraint::Length(1), Constraint::Min(0)])
             .split(table_area);
-        render_platform_banner(f, parts[0]);
+        render_platform_banner(frame, parts[0]);
         parts[1]
     } else {
         table_area
     };
 
-    render_table(f, render_area, state);
-    render_footer(f, layout[2], state);
+    render_table(frame, render_area, state);
+    render_footer(frame, layout[2], state);
 }
 
 fn build_layout(area: Rect, filter_mode: bool) -> std::rc::Rc<[Rect]> {
@@ -45,9 +45,9 @@ fn build_layout(area: Rect, filter_mode: bool) -> std::rc::Rc<[Rect]> {
         .split(area)
 }
 
-fn render_filter_bar(f: &mut Frame, area: Rect, state: &AppState) {
+fn render_filter_bar(frame: &mut Frame, area: Rect, state: &AppState) {
     let text = format!(" {}_", state.filter_text);
-    let p = Paragraph::new(text)
+    let paragraph = Paragraph::new(text)
         .block(
             Block::default()
                 .title(" Filter ")
@@ -55,10 +55,10 @@ fn render_filter_bar(f: &mut Frame, area: Rect, state: &AppState) {
                 .border_style(Style::default().fg(Color::Yellow)),
         )
         .style(Style::default().fg(Color::White));
-    f.render_widget(p, area);
+    frame.render_widget(paragraph, area);
 }
 
-fn render_footer(f: &mut Frame, area: Rect, state: &AppState) {
+fn render_footer(frame: &mut Frame, area: Rect, state: &AppState) {
     let hint_line = if state.filter_mode {
         Line::from(vec![
             key_span("Enter/Esc"),
@@ -79,7 +79,7 @@ fn render_footer(f: &mut Frame, area: Rect, state: &AppState) {
         ])
     };
 
-    f.render_widget(Paragraph::new(hint_line), area);
+    frame.render_widget(Paragraph::new(hint_line), area);
 }
 
 fn key_span(key: &str) -> Span<'_> {
@@ -92,26 +92,27 @@ fn key_span(key: &str) -> Span<'_> {
     )
 }
 
-fn desc_span(desc: &str) -> Span<'_> {
-    Span::styled(desc, Style::default().fg(Color::DarkGray))
+fn desc_span(description: &str) -> Span<'_> {
+    Span::styled(description, Style::default().fg(Color::DarkGray))
 }
 
-fn render_platform_banner(f: &mut Frame, area: Rect) {
-    let p = Paragraph::new(Span::styled(
+fn render_platform_banner(frame: &mut Frame, area: Rect) {
+    let paragraph = Paragraph::new(Span::styled(
         "  Swap usage per process is not available on this platform",
         Style::default().fg(Color::Yellow),
     ));
-    f.render_widget(p, area);
+    frame.render_widget(paragraph, area);
 }
 
-fn render_table(f: &mut Frame, area: Rect, state: &AppState) {
+fn render_table(frame: &mut Frame, area: Rect, state: &AppState) {
     let has_per_process = state.capabilities.has_per_process;
 
     let visible = state.visible_processes();
 
     if visible.is_empty() {
-        let p = Paragraph::new("  No processes found").style(Style::default().fg(Color::DarkGray));
-        f.render_widget(p, area);
+        let paragraph =
+            Paragraph::new("  No processes found").style(Style::default().fg(Color::DarkGray));
+        frame.render_widget(paragraph, area);
         return;
     }
 
@@ -135,36 +136,36 @@ fn render_table(f: &mut Frame, area: Rect, state: &AppState) {
     let rows: Vec<Row> = visible
         .iter()
         .enumerate()
-        .map(|(idx, p)| {
-            let is_selected = idx == selected;
+        .map(|(row_index, process)| {
+            let is_selected = row_index == selected;
             let swap_cell = if has_per_process {
-                Cell::from(format!("{:>10}", human_bytes(p.swap as f64)))
+                Cell::from(format!("{:>10}", human_bytes(process.swap as f64)))
             } else {
                 Cell::from(format!("{:>10}", "—")).style(Style::default().fg(Color::DarkGray))
             };
 
-            let name_cell = if let Some(ref exe) = p.exe_path {
+            let name_cell = if let Some(ref exe) = process.exe_path {
                 let path_color = if is_selected {
                     Color::Gray
                 } else {
                     Color::DarkGray
                 };
                 Cell::from(Text::from(Line::from(vec![
-                    Span::raw(&p.name),
+                    Span::raw(&process.name),
                     Span::raw(" "),
                     Span::styled(exe, Style::default().fg(path_color)),
                 ])))
             } else {
-                Cell::from(p.name.clone())
+                Cell::from(process.name.clone())
             };
 
             Row::new(vec![
-                Cell::from(format!("{:>6}", p.pid)),
+                Cell::from(format!("{:>6}", process.pid)),
                 name_cell,
-                Cell::from(p.user.clone()),
-                Cell::from(format!("{:>10}", human_bytes(p.rss as f64))),
+                Cell::from(process.user.clone()),
+                Cell::from(format!("{:>10}", human_bytes(process.rss as f64))),
                 swap_cell,
-                Cell::from(format!("{:>5.1}%", p.cpu_pct)),
+                Cell::from(format!("{:>5.1}%", process.cpu_pct)),
             ])
         })
         .collect();
@@ -194,11 +195,11 @@ fn render_table(f: &mut Frame, area: Rect, state: &AppState) {
     let mut table_state = TableState::default();
     let clamped = state.selected_row.min(visible.len() - 1);
     table_state.select(Some(clamped));
-    f.render_stateful_widget(table, area, &mut table_state);
+    frame.render_stateful_widget(table, area, &mut table_state);
 }
 
-fn header_cell<'a>(label: &'a str, col: &SortColumn, state: &AppState) -> Cell<'a> {
-    let indicator = if col == &state.sort_col {
+fn header_cell<'a>(label: &'a str, column: &SortColumn, state: &AppState) -> Cell<'a> {
+    let indicator = if column == &state.sort_col {
         if state.sort_dir == SortDir::Desc {
             " ▾"
         } else {

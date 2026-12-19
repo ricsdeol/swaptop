@@ -30,15 +30,15 @@ async fn main() -> Result<()> {
     color_eyre::install()?;
 
     let mut backend = platform::factory::detect()?;
-    let caps = backend.capabilities();
-    let state = Arc::new(Mutex::new(AppState::new(caps)));
+    let capabilities = backend.capabilities();
+    let state = Arc::new(Mutex::new(AppState::new(capabilities)));
     let processes_active = Arc::new(AtomicBool::new(false));
 
     {
         let ram = backend.system_ram()?;
         let swap = backend.system_swap()?;
         let devices = backend.swap_devices()?;
-        let snap = MemSnapshot {
+        let snapshot = MemSnapshot {
             timestamp: Instant::now(),
             ram,
             swap,
@@ -48,7 +48,7 @@ async fn main() -> Result<()> {
         state
             .lock()
             .expect("state mutex poisoned")
-            .handle_action(Action::UpdateSnapshot(snap));
+            .handle_action(Action::UpdateSnapshot(snapshot));
     }
 
     let mut terminal = tui::init()?;
@@ -110,18 +110,18 @@ async fn run(
             }
 
             _ = frame_tick.tick() => {
-                let s = state.lock().expect("state mutex poisoned");
-                terminal.draw(|f| ui::render(f, &s))?;
+                let app_state = state.lock().expect("state mutex poisoned");
+                terminal.draw(|frame| ui::render(frame, &app_state))?;
             }
 
             Some(Ok(event)) = events.next().fuse() => {
                 if let CrosstermEvent::Key(key) = event {
-                    let ctx = {
-                        let s = state.lock().expect("state mutex poisoned");
-                        input::KeyContext::from_state(&s)
+                    let key_context = {
+                        let app_state = state.lock().expect("state mutex poisoned");
+                        input::KeyContext::from_state(&app_state)
                     };
 
-                    let action = input::resolve_key(key, &ctx);
+                    let action = input::resolve_key(key, &key_context);
 
                     let action = match action {
                         Some(Action::KillProcess { pid }) => {
@@ -132,7 +132,7 @@ async fn run(
                     };
 
                     // Extract info before consuming action
-                    let device_op_cmd = if let Some(Action::ExecuteDeviceOp { ref path, ref kind }) = action {
+                    let device_op_command = if let Some(Action::ExecuteDeviceOp { ref path, ref kind }) = action {
                         Some((path.clone(), kind.clone()))
                     } else {
                         None
@@ -144,43 +144,43 @@ async fn run(
                     };
 
                     // Send device op to bridge
-                    if let Some((path, kind)) = device_op_cmd {
+                    if let Some((path, kind)) = device_op_command {
                         bridge.send(PlatformCommand::DeviceOp { path, kind });
                     }
 
                     // Dispatch to reducer
-                    if let Some(a) = action {
-                        let mut s = state.lock().expect("state mutex poisoned");
-                        s.handle_action(a);
+                    if let Some(action) = action {
+                        let mut app_state = state.lock().expect("state mutex poisoned");
+                        app_state.handle_action(action);
 
                         // After CreateSwapSubmit: send to bridge only if
                         // validation passed (mode transitioned to Progress)
                         if let Some(activate_only) = submit_activate_only
-                            && let Some(modal) = s.create_swap_modal.as_ref()
+                            && let Some(modal) = app_state.create_swap_modal.as_ref()
                             && matches!(modal.mode, CreateSwapMode::Progress { .. })
                         {
-                            let size_n: u64 = modal
+                            let size_value: u64 = modal
                                 .size_input.value().trim().parse()
                                 .expect("validated by reducer");
-                            let size_bytes = size_n * modal.size_unit.multiplier();
-                            let prio_n: i32 = modal
+                            let size_bytes = size_value * modal.size_unit.multiplier();
+                            let priority_value: i32 = modal
                                 .priority_input.value().trim().parse()
                                 .expect("validated by reducer");
-                            let prio_i16 =
-                                prio_n.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+                            let priority =
+                                priority_value.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
                             bridge.send(PlatformCommand::CreateSwap {
                                 path: std::path::PathBuf::from(
                                     modal.path_input.value(),
                                 ),
                                 size_bytes,
-                                priority: prio_i16,
+                                priority,
                                 activate_after: modal.activate_after,
                                 activate_only,
                             });
                         }
 
                         processes_active.store(
-                            s.active_tab == Tab::Processes,
+                            app_state.active_tab == Tab::Processes,
                             Ordering::Relaxed,
                         );
                     }

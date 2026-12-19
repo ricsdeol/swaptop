@@ -29,15 +29,15 @@ impl AppState {
         }
     }
 
-    pub(crate) fn handle_sort_by(&mut self, col: SortColumn) {
-        if col == self.sort_col {
+    pub(crate) fn handle_sort_by(&mut self, column: SortColumn) {
+        if column == self.sort_col {
             self.sort_dir = if self.sort_dir == SortDir::Asc {
                 SortDir::Desc
             } else {
                 SortDir::Asc
             };
         } else {
-            self.sort_col = col;
+            self.sort_col = column;
             self.sort_dir = SortDir::Desc;
         }
         self.sort_processes();
@@ -47,8 +47,8 @@ impl AppState {
         self.filter_mode = true;
     }
 
-    pub(crate) fn handle_filter_char(&mut self, c: char) {
-        self.filter_text.push(c);
+    pub(crate) fn handle_filter_char(&mut self, character: char) {
+        self.filter_text.push(character);
         self.selected_row = 0;
     }
 
@@ -65,7 +65,7 @@ impl AppState {
         let Some(pid) = self
             .visible_processes()
             .get(self.selected_row)
-            .map(|p| p.pid)
+            .map(|process| process.pid)
         else {
             return;
         };
@@ -146,9 +146,9 @@ mod tests {
     #[test]
     fn navigate_down_increments_selected_row() {
         let mut state = AppState::new(make_caps());
-        let mut snap = make_snapshot();
-        snap.processes = vec![make_process(1, "a", 0), make_process(2, "b", 0)];
-        state.handle_action(Action::UpdateSnapshot(snap));
+        let mut snapshot = make_snapshot();
+        snapshot.processes = vec![make_process(1, "a", 0), make_process(2, "b", 0)];
+        state.handle_action(Action::UpdateSnapshot(snapshot));
         state.handle_action(Action::NavigateDown);
         assert_eq!(state.selected_row, 1);
     }
@@ -156,9 +156,9 @@ mod tests {
     #[test]
     fn navigate_down_clamps_at_last_row() {
         let mut state = AppState::new(make_caps());
-        let mut snap = make_snapshot();
-        snap.processes = vec![make_process(1, "a", 0), make_process(2, "b", 0)];
-        state.handle_action(Action::UpdateSnapshot(snap));
+        let mut snapshot = make_snapshot();
+        snapshot.processes = vec![make_process(1, "a", 0), make_process(2, "b", 0)];
+        state.handle_action(Action::UpdateSnapshot(snapshot));
         state.handle_action(Action::NavigateDown);
         state.handle_action(Action::NavigateDown); // beyond end
         assert_eq!(state.selected_row, 1);
@@ -167,9 +167,9 @@ mod tests {
     #[test]
     fn navigate_up_decrements_selected_row() {
         let mut state = AppState::new(make_caps());
-        let mut snap = make_snapshot();
-        snap.processes = vec![make_process(1, "a", 0), make_process(2, "b", 0)];
-        state.handle_action(Action::UpdateSnapshot(snap));
+        let mut snapshot = make_snapshot();
+        snapshot.processes = vec![make_process(1, "a", 0), make_process(2, "b", 0)];
+        state.handle_action(Action::UpdateSnapshot(snapshot));
         state.handle_action(Action::NavigateDown);
         state.handle_action(Action::NavigateUp);
         assert_eq!(state.selected_row, 0);
@@ -192,9 +192,9 @@ mod tests {
     #[test]
     fn filter_char_appends_and_resets_selection() {
         let mut state = AppState::new(make_caps());
-        let mut snap = make_snapshot();
-        snap.processes = vec![make_process(1, "a", 0), make_process(2, "b", 0)];
-        state.handle_action(Action::UpdateSnapshot(snap));
+        let mut snapshot = make_snapshot();
+        snapshot.processes = vec![make_process(1, "a", 0), make_process(2, "b", 0)];
+        state.handle_action(Action::UpdateSnapshot(snapshot));
         state.selected_row = 1;
         state.handle_action(Action::FilterChar('f'));
         assert_eq!(state.filter_text, "f");
@@ -222,18 +222,18 @@ mod tests {
     #[test]
     fn filtered_len_with_empty_filter_returns_all() {
         let mut state = AppState::new(make_caps());
-        let mut snap = make_snapshot();
-        snap.processes = vec![make_process(1, "firefox", 0), make_process(2, "bash", 0)];
-        state.handle_action(Action::UpdateSnapshot(snap));
+        let mut snapshot = make_snapshot();
+        snapshot.processes = vec![make_process(1, "firefox", 0), make_process(2, "bash", 0)];
+        state.handle_action(Action::UpdateSnapshot(snapshot));
         assert_eq!(state.filtered_len(), 2);
     }
 
     #[test]
     fn filtered_len_with_filter_returns_matches() {
         let mut state = AppState::new(make_caps());
-        let mut snap = make_snapshot();
-        snap.processes = vec![make_process(1, "firefox", 0), make_process(2, "bash", 0)];
-        state.handle_action(Action::UpdateSnapshot(snap));
+        let mut snapshot = make_snapshot();
+        snapshot.processes = vec![make_process(1, "firefox", 0), make_process(2, "bash", 0)];
+        state.handle_action(Action::UpdateSnapshot(snapshot));
         state.filter_text = "fire".to_string();
         assert_eq!(state.filtered_len(), 1);
     }
@@ -241,13 +241,13 @@ mod tests {
     #[test]
     fn filtered_len_matches_by_exe_path() {
         let mut state = AppState::new(make_caps());
-        let mut snap = make_snapshot();
+        let mut snapshot = make_snapshot();
         let mut firefox = make_process(1, "firefox", 0);
         firefox.exe_path = Some("/opt/firefox/firefox".into());
         let mut bash = make_process(2, "bash", 0);
         bash.exe_path = Some("/bin/bash".into());
-        snap.processes = vec![firefox, bash];
-        state.handle_action(Action::UpdateSnapshot(snap));
+        snapshot.processes = vec![firefox, bash];
+        state.handle_action(Action::UpdateSnapshot(snapshot));
         state.filter_text = "/opt/firefox".to_string();
         assert_eq!(state.filtered_len(), 1);
     }
@@ -255,9 +255,9 @@ mod tests {
     #[test]
     fn open_selected_process_detail_uses_selected_row() {
         let mut state = AppState::new(make_caps());
-        let mut snap = make_snapshot();
-        snap.processes = vec![make_process(10, "a", 0), make_process(42, "b", 100)];
-        state.handle_action(Action::UpdateSnapshot(snap));
+        let mut snapshot = make_snapshot();
+        snapshot.processes = vec![make_process(10, "a", 0), make_process(42, "b", 100)];
+        state.handle_action(Action::UpdateSnapshot(snapshot));
         state.process_detail_confirm_kill = true;
         state.selected_row = 1;
         state.handle_action(Action::OpenSelectedProcessDetail);
@@ -268,9 +268,9 @@ mod tests {
     #[test]
     fn open_selected_process_detail_respects_filter() {
         let mut state = AppState::new(make_caps());
-        let mut snap = make_snapshot();
-        snap.processes = vec![make_process(10, "bash", 0), make_process(42, "firefox", 0)];
-        state.handle_action(Action::UpdateSnapshot(snap));
+        let mut snapshot = make_snapshot();
+        snapshot.processes = vec![make_process(10, "bash", 0), make_process(42, "firefox", 0)];
+        state.handle_action(Action::UpdateSnapshot(snapshot));
         state.filter_text = "fire".into();
         state.selected_row = 0;
         state.handle_action(Action::OpenSelectedProcessDetail);

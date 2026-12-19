@@ -94,15 +94,16 @@ impl AppState {
     }
 
     pub fn visible_processes(&self) -> Vec<&ProcessRow> {
-        let lower = self.filter_text.to_lowercase();
+        let filter_lower = self.filter_text.to_lowercase();
         self.processes
             .iter()
-            .filter(|p| {
-                lower.is_empty()
-                    || p.name.to_lowercase().contains(&lower)
-                    || p.exe_path
+            .filter(|process| {
+                filter_lower.is_empty()
+                    || process.name.to_lowercase().contains(&filter_lower)
+                    || process
+                        .exe_path
                         .as_ref()
-                        .is_some_and(|e| e.to_lowercase().contains(&lower))
+                        .is_some_and(|exe_path| exe_path.to_lowercase().contains(&filter_lower))
             })
             .collect()
     }
@@ -112,24 +113,24 @@ impl AppState {
     }
 
     pub(crate) fn sort_processes(&mut self) {
-        let col = self.sort_col;
-        let dir = self.sort_dir;
-        self.processes.sort_by(|a, b| {
-            let ord = match col {
-                SortColumn::Pid => a.pid.cmp(&b.pid),
-                SortColumn::Name => a.name.cmp(&b.name),
-                SortColumn::User => a.user.cmp(&b.user),
-                SortColumn::Rss => a.rss.cmp(&b.rss),
-                SortColumn::Swap => a.swap.cmp(&b.swap),
-                SortColumn::Cpu => a
+        let sort_column = self.sort_col;
+        let sort_dir = self.sort_dir;
+        self.processes.sort_by(|left, right| {
+            let ordering = match sort_column {
+                SortColumn::Pid => left.pid.cmp(&right.pid),
+                SortColumn::Name => left.name.cmp(&right.name),
+                SortColumn::User => left.user.cmp(&right.user),
+                SortColumn::Rss => left.rss.cmp(&right.rss),
+                SortColumn::Swap => left.swap.cmp(&right.swap),
+                SortColumn::Cpu => left
                     .cpu_pct
-                    .partial_cmp(&b.cpu_pct)
+                    .partial_cmp(&right.cpu_pct)
                     .unwrap_or(std::cmp::Ordering::Equal),
             };
-            if dir == SortDir::Desc {
-                ord.reverse()
+            if sort_dir == SortDir::Desc {
+                ordering.reverse()
             } else {
-                ord
+                ordering
             }
         });
     }
@@ -151,8 +152,8 @@ impl AppState {
                     Tab::Devices => Tab::Processes,
                 };
             }
-            Action::SelectTab(n) => {
-                self.active_tab = match n {
+            Action::SelectTab(tab_number) => {
+                self.active_tab = match tab_number {
                     1 => Tab::Overview,
                     2 => Tab::Processes,
                     3 => Tab::Devices,
@@ -174,12 +175,12 @@ impl AppState {
             Action::RequestConfirm(kind) => self.handle_request_confirm(kind),
             Action::CancelConfirm => self.handle_cancel_confirm(),
             Action::ExecuteDeviceOp { path, kind } => self.handle_execute_device_op(path, kind),
-            Action::DeviceOpUpdate(op) => self.handle_device_op_update(op),
+            Action::DeviceOpUpdate(device_op) => self.handle_device_op_update(device_op),
             Action::NavigateUp => self.handle_navigate_up(),
             Action::NavigateDown => self.handle_navigate_down(),
-            Action::SortBy(col) => self.handle_sort_by(col),
+            Action::SortBy(column) => self.handle_sort_by(column),
             Action::EnterFilterMode => self.handle_enter_filter_mode(),
-            Action::FilterChar(c) => self.handle_filter_char(c),
+            Action::FilterChar(character) => self.handle_filter_char(character),
             Action::FilterBackspace => self.handle_filter_backspace(),
             Action::ExitFilterMode => self.handle_exit_filter_mode(),
             Action::OpenCreateSwap => self.handle_open_create_swap(),

@@ -10,22 +10,22 @@ use crate::actions::{DeviceOpKind, OpStatus};
 use crate::app::AppState;
 use crate::ui::design;
 
-pub fn render(f: &mut Frame, area: Rect, state: &AppState) {
+pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
     let layout = build_layout(area);
-    render_header(f, layout[0]);
-    render_table(f, layout[1], state);
-    render_footer(f, layout[2], state);
+    render_header(frame, layout[0]);
+    render_table(frame, layout[1], state);
+    render_footer(frame, layout[2], state);
 
     if state.confirm_action.is_some() {
-        render_modal(f, area, state);
+        render_modal(frame, area, state);
     }
 
     if state.confirm_off_delete.is_some() {
-        render_off_delete_modal(f, area, state);
+        render_off_delete_modal(frame, area, state);
     }
 
     if state.create_swap_modal.is_some() {
-        crate::ui::create_swap::render(f, area, state);
+        crate::ui::create_swap::render(frame, area, state);
     }
 }
 
@@ -41,7 +41,7 @@ fn build_layout(area: Rect) -> std::rc::Rc<[Rect]> {
         .split(area)
 }
 
-fn render_header(f: &mut Frame, area: Rect) {
+fn render_header(frame: &mut Frame, area: Rect) {
     let header = Row::new(vec![
         Cell::from("Path").style(
             Style::default()
@@ -79,34 +79,34 @@ fn render_header(f: &mut Frame, area: Rect) {
                 .add_modifier(Modifier::BOLD),
         ),
     ]);
-    let t = Table::new(vec![header], column_widths()).block(Block::default());
-    f.render_widget(t, area);
+    let header_table = Table::new(vec![header], column_widths()).block(Block::default());
+    frame.render_widget(header_table, area);
 }
 
-fn render_table(f: &mut Frame, area: Rect, state: &AppState) {
+fn render_table(frame: &mut Frame, area: Rect, state: &AppState) {
     let rows: Vec<Row> = state
         .devices
         .iter()
         .enumerate()
-        .map(|(i, dev)| {
-            let status_cell = status_cell(dev, state);
-            let percent = if dev.total > 0 {
-                dev.used as f64 / dev.total as f64 * 100.0
+        .map(|(index, device)| {
+            let status_cell = status_cell(device, state);
+            let percent = if device.total > 0 {
+                device.used as f64 / device.total as f64 * 100.0
             } else {
                 0.0
             };
 
             let row = Row::new(vec![
-                Cell::from(dev.path.to_string_lossy().to_string()),
-                Cell::from(dev.kind.to_string()),
-                Cell::from(human_bytes::human_bytes(dev.total as f64)),
-                Cell::from(human_bytes::human_bytes(dev.used as f64)),
+                Cell::from(device.path.to_string_lossy().to_string()),
+                Cell::from(device.kind.to_string()),
+                Cell::from(human_bytes::human_bytes(device.total as f64)),
+                Cell::from(human_bytes::human_bytes(device.used as f64)),
                 Cell::from(format!("{percent:.0}%")),
-                Cell::from(format!("{}", dev.priority)),
+                Cell::from(format!("{}", device.priority)),
                 status_cell,
             ]);
 
-            if i == state.selected_dev {
+            if index == state.selected_dev {
                 row.style(
                     Style::default()
                         .bg(Color::DarkGray)
@@ -133,16 +133,20 @@ fn render_table(f: &mut Frame, area: Rect, state: &AppState) {
         .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED));
 
     let mut table_state = TableState::default().with_selected(Some(state.selected_dev));
-    f.render_stateful_widget(table, area, &mut table_state);
+    frame.render_stateful_widget(table, area, &mut table_state);
 }
 
-fn status_cell<'a>(dev: &crate::platform::SwapDevice, state: &AppState) -> Cell<'a> {
-    if let Some(op) = state.device_op.as_ref().filter(|op| op.path == dev.path) {
-        return match &op.status {
+fn status_cell<'a>(device: &crate::platform::SwapDevice, state: &AppState) -> Cell<'a> {
+    if let Some(device_op) = state
+        .device_op
+        .as_ref()
+        .filter(|device_op| device_op.path == device.path)
+    {
+        return match &device_op.status {
             OpStatus::Running => {
                 let elapsed = state
                     .device_op_started
-                    .map(|s| s.elapsed().as_secs())
+                    .map(|started_at| started_at.elapsed().as_secs())
                     .unwrap_or(0);
                 Cell::from(format!("⏳ {elapsed}s")).style(Style::default().fg(Color::Yellow))
             }
@@ -150,7 +154,7 @@ fn status_cell<'a>(dev: &crate::platform::SwapDevice, state: &AppState) -> Cell<
             OpStatus::Error(_) => Cell::from("✗ ERROR").style(Style::default().fg(Color::Red)),
         };
     }
-    if dev.active {
+    if device.active {
         Cell::from("ACTIVE").style(Style::default().fg(Color::Green))
     } else {
         Cell::from("INACTIVE").style(Style::default().fg(Color::DarkGray))
@@ -169,7 +173,7 @@ fn column_widths() -> Vec<Constraint> {
     ]
 }
 
-fn render_footer(f: &mut Frame, area: Rect, state: &AppState) {
+fn render_footer(frame: &mut Frame, area: Rect, state: &AppState) {
     let hint_line = Line::from(vec![
         key_span("a"),
         desc_span(" activate  "),
@@ -192,12 +196,12 @@ fn render_footer(f: &mut Frame, area: Rect, state: &AppState) {
         Line::from("")
     };
 
-    f.render_widget(Paragraph::new(vec![hint_line, warning_line]), area);
+    frame.render_widget(Paragraph::new(vec![hint_line, warning_line]), area);
 }
 
-fn key_span(k: &str) -> Span<'static> {
+fn key_span(key: &str) -> Span<'static> {
     Span::styled(
-        format!(" {k} "),
+        format!(" {key} "),
         Style::default()
             .fg(Color::Black)
             .bg(Color::Cyan)
@@ -205,11 +209,14 @@ fn key_span(k: &str) -> Span<'static> {
     )
 }
 
-fn desc_span(d: &str) -> Span<'static> {
-    Span::styled(d.to_string(), Style::default().fg(Color::DarkGray))
+fn desc_span(description: &str) -> Span<'static> {
+    Span::styled(
+        description.to_string(),
+        Style::default().fg(Color::DarkGray),
+    )
 }
 
-fn render_modal(f: &mut Frame, area: Rect, state: &AppState) {
+fn render_modal(frame: &mut Frame, area: Rect, state: &AppState) {
     let Some(kind) = &state.confirm_action else {
         return;
     };
@@ -231,7 +238,7 @@ fn render_modal(f: &mut Frame, area: Rect, state: &AppState) {
     let dev_path = state
         .devices
         .get(state.selected_dev)
-        .map(|d| d.path.to_string_lossy().to_string())
+        .map(|device| device.path.to_string_lossy().to_string())
         .unwrap_or_default();
 
     let text = vec![
@@ -253,8 +260,8 @@ fn render_modal(f: &mut Frame, area: Rect, state: &AppState) {
         Line::from(""),
     ];
 
-    f.render_widget(Clear, modal_rect);
-    f.render_widget(
+    frame.render_widget(Clear, modal_rect);
+    frame.render_widget(
         Paragraph::new(text).block(
             Block::default()
                 .title(Span::styled(
@@ -270,7 +277,7 @@ fn render_modal(f: &mut Frame, area: Rect, state: &AppState) {
     );
 }
 
-fn render_off_delete_modal(f: &mut Frame, area: Rect, state: &AppState) {
+fn render_off_delete_modal(frame: &mut Frame, area: Rect, state: &AppState) {
     let Some(modal) = &state.confirm_off_delete else {
         return;
     };
@@ -326,8 +333,8 @@ fn render_off_delete_modal(f: &mut Frame, area: Rect, state: &AppState) {
         ]),
     ];
 
-    f.render_widget(Clear, modal_rect);
-    f.render_widget(
+    frame.render_widget(Clear, modal_rect);
+    frame.render_widget(
         Paragraph::new(text).block(
             Block::default()
                 .title(Span::styled(

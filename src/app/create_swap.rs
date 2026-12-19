@@ -72,7 +72,10 @@ impl AppState {
                     modal.validation_error = Some("Path is required".to_string());
                     return;
                 }
-                if path.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                if path
+                    .chars()
+                    .any(|character| character.is_whitespace() || character.is_control())
+                {
                     modal.validation_error =
                         Some("Path cannot contain spaces, tabs, or control characters".to_string());
                     return;
@@ -81,27 +84,27 @@ impl AppState {
                     modal.validation_error = Some("Path must be absolute".to_string());
                     return;
                 }
-                let size_n: u64 = match modal.size_input.value().trim().parse() {
-                    Ok(n) => n,
+                let size_value: u64 = match modal.size_input.value().trim().parse() {
+                    Ok(value) => value,
                     Err(_) => {
                         modal.validation_error =
                             Some("Size must be a positive integer".to_string());
                         return;
                     }
                 };
-                if size_n == 0 {
+                if size_value == 0 {
                     modal.validation_error = Some("Size must be greater than zero".to_string());
                     return;
                 }
-                let prio_n: i32 = match modal.priority_input.value().trim().parse() {
-                    Ok(n) => n,
+                let priority_value: i32 = match modal.priority_input.value().trim().parse() {
+                    Ok(value) => value,
                     Err(_) => {
                         modal.validation_error =
                             Some("Priority must be an integer between -1 and 32767".to_string());
                         return;
                     }
                 };
-                if !(-1..=32767).contains(&prio_n) {
+                if !(-1..=32767).contains(&priority_value) {
                     modal.validation_error =
                         Some("Priority must be an integer between -1 and 32767".to_string());
                     return;
@@ -156,16 +159,16 @@ impl AppState {
             && !modal.completions.is_empty()
         {
             let len = modal.completions.len() as i16;
-            let cur = modal.completion_sel.unwrap_or(0) as i16;
-            let next = ((cur + delta) % len + len) % len;
-            modal.completion_sel = Some(next as usize);
+            let current_index = modal.completion_sel.unwrap_or(0) as i16;
+            let next_index = ((current_index + delta) % len + len) % len;
+            modal.completion_sel = Some(next_index as usize);
         }
     }
 
     pub(crate) fn handle_create_swap_apply_completion(&mut self) {
         if let Some(ref mut modal) = self.create_swap_modal {
-            if let Some(sel) = modal.completion_sel
-                && let Some(value) = modal.completions.get(sel).cloned()
+            if let Some(selected_index) = modal.completion_sel
+                && let Some(value) = modal.completions.get(selected_index).cloned()
             {
                 modal.path_input = tui_input::Input::from(value);
             }

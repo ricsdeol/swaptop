@@ -38,8 +38,8 @@ impl PlatformBridge {
     ) -> Self {
         let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            while let Ok(cmd) = cmd_rx.recv() {
-                match cmd {
+            while let Ok(command) = cmd_rx.recv() {
+                match command {
                     PlatformCommand::Collect => {
                         let _ = action_tx.send(Action::CollectStarted);
                         Self::handle_collect(&mut *backend, &action_tx, &processes_active);
@@ -55,17 +55,18 @@ impl PlatformBridge {
                         activate_after,
                         activate_only,
                     } => {
-                        let rx = backend.create_swap_file(
+                        let progress_rx = backend.create_swap_file(
                             path,
                             size_bytes,
                             priority,
                             activate_after,
                             activate_only,
                         );
-                        let tx = action_tx.clone();
+                        let progress_action_tx = action_tx.clone();
                         std::thread::spawn(move || {
-                            while let Ok(progress) = rx.recv() {
-                                let _ = tx.send(Action::CreateSwapProgress(progress));
+                            while let Ok(progress) = progress_rx.recv() {
+                                let _ =
+                                    progress_action_tx.send(Action::CreateSwapProgress(progress));
                             }
                         });
                     }
@@ -77,10 +78,10 @@ impl PlatformBridge {
                                 success: true,
                                 msg: None,
                             },
-                            Err(e) => Action::KillProcessResult {
+                            Err(error) => Action::KillProcessResult {
                                 pid,
                                 success: false,
-                                msg: Some(e.to_string()),
+                                msg: Some(error.to_string()),
                             },
                         };
                         let _ = action_tx.send(action);
@@ -92,8 +93,8 @@ impl PlatformBridge {
         Self { cmd_tx }
     }
 
-    pub fn send(&self, cmd: PlatformCommand) {
-        let _ = self.cmd_tx.send(cmd);
+    pub fn send(&self, command: PlatformCommand) {
+        let _ = self.cmd_tx.send(command);
     }
 
     fn handle_collect(
@@ -119,11 +120,11 @@ impl PlatformBridge {
             })
         })();
         match result {
-            Ok(snap) => {
-                let _ = action_tx.send(Action::UpdateSnapshot(snap));
+            Ok(snapshot) => {
+                let _ = action_tx.send(Action::UpdateSnapshot(snapshot));
             }
-            Err(e) => {
-                let _ = action_tx.send(Action::SetError(e.to_string()));
+            Err(error) => {
+                let _ = action_tx.send(Action::SetError(error.to_string()));
             }
         }
     }
@@ -139,15 +140,15 @@ impl PlatformBridge {
             DeviceOpKind::Off => backend.swap_off(&path),
             DeviceOpKind::OffAndDelete => backend.swap_off(&path).and_then(|()| {
                 std::fs::remove_file(&path)
-                    .map_err(|e| color_eyre::eyre::eyre!("deactivated; delete failed: {e}"))
+                    .map_err(|error| color_eyre::eyre::eyre!("deactivated; delete failed: {error}"))
             }),
             DeviceOpKind::DeleteOnly => std::fs::remove_file(&path)
-                .map_err(|e| color_eyre::eyre::eyre!("delete failed: {e}")),
+                .map_err(|error| color_eyre::eyre::eyre!("delete failed: {error}")),
             DeviceOpKind::Reset => backend.swap_reset(&path),
         };
         let status = match result {
             Ok(_) => OpStatus::Done,
-            Err(e) => OpStatus::Error(e.to_string()),
+            Err(error) => OpStatus::Error(error.to_string()),
         };
         let _ = action_tx.send(Action::DeviceOpUpdate(DeviceOp { path, kind, status }));
     }
@@ -236,8 +237,9 @@ mod tests {
         }
     }
 
-    fn recv_action(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Action>) -> Action {
-        rx.blocking_recv()
+    fn recv_action(receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Action>) -> Action {
+        receiver
+            .blocking_recv()
             .expect("channel closed before action received")
     }
 
@@ -274,8 +276,8 @@ mod tests {
         // CollectStarted arrives first; skip it to reach the payload
         let _started = recv_action(&mut action_rx);
         let action = recv_action(&mut action_rx);
-        if let Action::UpdateSnapshot(snap) = action {
-            assert_eq!(snap.processes.len(), 1);
+        if let Action::UpdateSnapshot(snapshot) = action {
+            assert_eq!(snapshot.processes.len(), 1);
         } else {
             panic!("expected UpdateSnapshot");
         }
@@ -296,8 +298,8 @@ mod tests {
         // CollectStarted arrives first; skip it to reach the payload
         let _started = recv_action(&mut action_rx);
         let action = recv_action(&mut action_rx);
-        if let Action::UpdateSnapshot(snap) = action {
-            assert!(snap.processes.is_empty());
+        if let Action::UpdateSnapshot(snapshot) = action {
+            assert!(snapshot.processes.is_empty());
         } else {
             panic!("expected UpdateSnapshot");
         }
@@ -337,9 +339,9 @@ mod tests {
         bridge.send(PlatformCommand::Shutdown);
         drop(bridge);
         let action = recv_action(&mut action_rx);
-        if let Action::DeviceOpUpdate(op) = action {
-            assert_eq!(op.status, OpStatus::Done);
-            assert_eq!(op.kind, DeviceOpKind::On);
+        if let Action::DeviceOpUpdate(device_op) = action {
+            assert_eq!(device_op.status, OpStatus::Done);
+            assert_eq!(device_op.kind, DeviceOpKind::On);
         } else {
             panic!("expected DeviceOpUpdate, got {action:?}");
         }

@@ -41,7 +41,7 @@ impl ProcReader {
         let mut new_ticks: HashMap<u32, u64> = HashMap::new();
 
         let entries = match std::fs::read_dir("/proc") {
-            Ok(e) => e,
+            Ok(entries) => entries,
             Err(_) => return rows,
         };
 
@@ -49,28 +49,28 @@ impl ProcReader {
             let file_name = entry.file_name();
             let name_str = file_name.to_string_lossy();
             let pid: u32 = match name_str.parse() {
-                Ok(p) => p,
+                Ok(pid) => pid,
                 Err(_) => continue,
             };
 
             let status_path = format!("/proc/{pid}/status");
             let status_content = match std::fs::read_to_string(&status_path) {
-                Ok(c) => c,
+                Ok(content) => content,
                 Err(_) => continue,
             };
 
-            let info = match parse_status(&status_content) {
-                Some(i) => i,
+            let status_info = match parse_status(&status_content) {
+                Some(status_info) => status_info,
                 None => continue,
             };
 
-            if is_kernel_thread(&info.name) {
+            if is_kernel_thread(&status_info.name) {
                 continue;
             }
 
             let stat_path = format!("/proc/{pid}/stat");
             let stat_content = match std::fs::read_to_string(&stat_path) {
-                Ok(c) => c,
+                Ok(content) => content,
                 Err(_) => continue,
             };
 
@@ -79,8 +79,8 @@ impl ProcReader {
             new_ticks.insert(pid, ticks);
 
             let cpu_pct = if delta_secs > 0.0 {
-                if let Some(&prev) = self.prev_ticks.get(&pid) {
-                    let delta_ticks = ticks.saturating_sub(prev) as f64;
+                if let Some(&previous_ticks) = self.prev_ticks.get(&pid) {
+                    let delta_ticks = ticks.saturating_sub(previous_ticks) as f64;
                     (delta_ticks / self.clock_ticks / delta_secs * 100.0) as f32
                 } else {
                     0.0
@@ -89,18 +89,18 @@ impl ProcReader {
                 0.0
             };
 
-            let user = self.resolve_user(info.uid);
+            let user = self.resolve_user(status_info.uid);
             let exe_path = std::fs::read_link(format!("/proc/{pid}/exe"))
                 .ok()
-                .map(|p| p.to_string_lossy().to_string());
+                .map(|exe| exe.to_string_lossy().to_string());
 
             rows.push(ProcessRow {
                 pid,
-                name: info.name,
+                name: status_info.name,
                 exe_path,
                 user,
-                rss: info.rss,
-                swap: info.swap,
+                rss: status_info.rss,
+                swap: status_info.swap,
                 cpu_pct,
                 threads: threads as u32,
                 status: state,
@@ -120,7 +120,7 @@ impl ProcReader {
         let name = nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(uid))
             .ok()
             .flatten()
-            .map(|u| u.name)
+            .map(|user| user.name)
             .unwrap_or_default();
         self.uid_cache.insert(uid, name.clone());
         name
@@ -144,14 +144,14 @@ fn parse_status(content: &str) -> Option<StatusInfo> {
     let mut swap: u64 = 0;
 
     for line in content.lines() {
-        if let Some(v) = line.strip_prefix("Name:\t") {
-            name = Some(v.to_string());
-        } else if let Some(v) = line.strip_prefix("Uid:\t") {
-            uid = v.split_whitespace().next()?.parse().ok();
-        } else if let Some(v) = line.strip_prefix("VmRSS:") {
-            rss = parse_kb_value(v);
-        } else if let Some(v) = line.strip_prefix("VmSwap:") {
-            swap = parse_kb_value(v);
+        if let Some(value) = line.strip_prefix("Name:\t") {
+            name = Some(value.to_string());
+        } else if let Some(value) = line.strip_prefix("Uid:\t") {
+            uid = value.split_whitespace().next()?.parse().ok();
+        } else if let Some(value) = line.strip_prefix("VmRSS:") {
+            rss = parse_kb_value(value);
+        } else if let Some(value) = line.strip_prefix("VmSwap:") {
+            swap = parse_kb_value(value);
         }
     }
 
@@ -163,10 +163,10 @@ fn parse_status(content: &str) -> Option<StatusInfo> {
     })
 }
 
-fn parse_kb_value(s: &str) -> u64 {
-    s.split_whitespace()
+fn parse_kb_value(text: &str) -> u64 {
+    text.split_whitespace()
         .next()
-        .and_then(|v| v.parse::<u64>().ok())
+        .and_then(|amount| amount.parse::<u64>().ok())
         .unwrap_or(0)
         * 1024
 }
@@ -174,17 +174,17 @@ fn parse_kb_value(s: &str) -> u64 {
 fn parse_stat_cpu_ticks(content: &str) -> Option<u64> {
     let after_comm = content.rfind(')')? + 1;
     let fields: Vec<&str> = content[after_comm..].split_whitespace().collect();
-    let utime: u64 = fields.get(11)?.parse().ok()?;
-    let stime: u64 = fields.get(12)?.parse().ok()?;
-    Some(utime + stime)
+    let user_ticks: u64 = fields.get(11)?.parse().ok()?;
+    let system_ticks: u64 = fields.get(12)?.parse().ok()?;
+    Some(user_ticks + system_ticks)
 }
 
 fn parse_stat_threads(content: &str) -> Option<(char, u64)> {
     let after_comm = content.rfind(')')? + 1;
     let fields: Vec<&str> = content[after_comm..].split_whitespace().collect();
     let state = fields.first()?.chars().next()?;
-    let num_threads = fields.get(17)?.parse().ok()?;
-    Some((state, num_threads))
+    let thread_count = fields.get(17)?.parse().ok()?;
+    Some((state, thread_count))
 }
 
 #[cfg(test)]
@@ -209,11 +209,11 @@ VmRSS:\t  524288 kB
 VmSwap:\t  131072 kB
 Threads:\t4
 ";
-        let info = parse_status(content).unwrap();
-        assert_eq!(info.name, "firefox");
-        assert_eq!(info.uid, 1000);
-        assert_eq!(info.rss, 524288 * 1024);
-        assert_eq!(info.swap, 131072 * 1024);
+        let status_info = parse_status(content).unwrap();
+        assert_eq!(status_info.name, "firefox");
+        assert_eq!(status_info.uid, 1000);
+        assert_eq!(status_info.rss, 524288 * 1024);
+        assert_eq!(status_info.swap, 131072 * 1024);
     }
 
     #[test]
@@ -237,11 +237,11 @@ Uid:\t0\t0\t0\t0
 Gid:\t0\t0\t0\t0
 Threads:\t1
 ";
-        let info = parse_status(content).unwrap();
-        assert_eq!(info.name, "[kworker/0:0]");
-        assert_eq!(info.uid, 0);
-        assert_eq!(info.rss, 0);
-        assert_eq!(info.swap, 0);
+        let status_info = parse_status(content).unwrap();
+        assert_eq!(status_info.name, "[kworker/0:0]");
+        assert_eq!(status_info.uid, 0);
+        assert_eq!(status_info.rss, 0);
+        assert_eq!(status_info.swap, 0);
     }
 
     #[test]
@@ -253,8 +253,8 @@ VmSize:\t 102400 kB
 VmRSS:\t   51200 kB
 VmSwap:\t       0 kB
 ";
-        let info = parse_status(content).unwrap();
-        assert_eq!(info.swap, 0);
+        let status_info = parse_status(content).unwrap();
+        assert_eq!(status_info.swap, 0);
     }
 
     // ── parse_stat_cpu_ticks tests ────────────────────────────────────────────
@@ -332,11 +332,11 @@ VmSwap:\t       0 kB
                 let content = format!(
                     "Name:\t{name}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nVmRSS:\t 0 kB\nVmSize:\t 0 kB\nVmSwap:\t 0 kB\n"
                 );
-                let info = parse_status(&content);
-                prop_assert!(info.is_some(), "parse_status returned None for valid input");
-                let info = info.unwrap();
-                prop_assert_eq!(&info.name, &name);
-                prop_assert_eq!(info.uid, uid);
+                let status_info = parse_status(&content);
+                prop_assert!(status_info.is_some(), "parse_status returned None for valid input");
+                let status_info = status_info.unwrap();
+                prop_assert_eq!(&status_info.name, &name);
+                prop_assert_eq!(status_info.uid, uid);
             }
 
             #[test]
@@ -346,15 +346,15 @@ VmSwap:\t       0 kB
 
             #[test]
             fn parse_stat_sums_utime_and_stime(
-                utime in 0_u64..1_000_000u64,
-                stime in 0_u64..1_000_000u64,
+                user_ticks in 0_u64..1_000_000u64,
+                system_ticks in 0_u64..1_000_000u64,
             ) {
                 let content = format!(
                     "1234 (test) S 1000 1234 1234 0 -1 4194304 \
-                     1000 0 100 0 {utime} {stime} 0 0 20 0 4 0 1000 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+                     1000 0 100 0 {user_ticks} {system_ticks} 0 0 20 0 4 0 1000 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
                 );
                 let result = parse_stat_cpu_ticks(&content);
-                prop_assert_eq!(result, Some(utime + stime));
+                prop_assert_eq!(result, Some(user_ticks + system_ticks));
             }
         }
     }

@@ -27,12 +27,16 @@ pub fn detect_fs_type(mounts_content: &str, target: &std::path::Path) -> Option<
                 || mount_point == "/")
         {
             let len = mount_point.len();
-            if best.as_ref().map(|(l, _)| len > *l).unwrap_or(true) {
+            if best
+                .as_ref()
+                .map(|(best_len, _)| len > *best_len)
+                .unwrap_or(true)
+            {
                 best = Some((len, fs_type.to_string()));
             }
         }
     }
-    best.map(|(_, fs)| fs)
+    best.map(|(_, fs_type)| fs_type)
 }
 
 /// Given the filesystem type, decide whether to use `fallocate` or `dd`.
@@ -75,8 +79,11 @@ pub fn run_create_swap_steps(
     activate_only: bool,
     progress: &std::sync::mpsc::Sender<CreateSwapProgress>,
 ) {
-    let send = |idx: usize, status: StepStatus| {
-        let _ = progress.send(CreateSwapProgress::StepUpdate { index: idx, status });
+    let send = |step_index: usize, status: StepStatus| {
+        let _ = progress.send(CreateSwapProgress::StepUpdate {
+            index: step_index,
+            status,
+        });
     };
 
     // activate_only path: go straight to Step 6 (swapon).
@@ -84,7 +91,7 @@ pub fn run_create_swap_steps(
         send(6, StepStatus::Running);
         match do_swapon_with_priority(&path, priority) {
             Ok(()) => send(6, StepStatus::Done),
-            Err(e) => send(6, StepStatus::Error(e)),
+            Err(error) => send(6, StepStatus::Error(error)),
         }
         return;
     }
@@ -94,8 +101,8 @@ pub fn run_create_swap_steps(
     let parent = path.parent().unwrap_or(std::path::Path::new("/"));
     match check_disk_space(parent, size_bytes) {
         Ok(()) => send(0, StepStatus::Done),
-        Err(e) => {
-            send(0, StepStatus::Error(e));
+        Err(error) => {
+            send(0, StepStatus::Error(error));
             return;
         }
     }
@@ -121,8 +128,11 @@ pub fn run_create_swap_steps(
             );
             return;
         }
-        TargetFileCheck::IoError(e) => {
-            send(1, StepStatus::Error(format!("cannot inspect target: {e}")));
+        TargetFileCheck::IoError(error) => {
+            send(
+                1,
+                StepStatus::Error(format!("cannot inspect target: {error}")),
+            );
             return;
         }
     }
@@ -146,23 +156,23 @@ pub fn run_create_swap_steps(
                 .arg(&path),
         ),
         Allocator::Dd => {
-            let mb = size_bytes / (1024 * 1024);
-            let mb = if mb == 0 { 1 } else { mb };
+            let size_mib = size_bytes / (1024 * 1024);
+            let size_mib = if size_mib == 0 { 1 } else { size_mib };
             run_cmd(
                 StdCommand::new("dd")
                     .arg("if=/dev/zero")
                     .arg(format!("of={}", path.display()))
                     .arg("bs=1M")
-                    .arg(format!("count={mb}")),
+                    .arg(format!("count={size_mib}")),
             )
         }
     };
     match alloc_result {
         Ok(()) => send(3, StepStatus::Done),
-        Err(e) => {
+        Err(error) => {
             send(
                 3,
-                StepStatus::Error(format!("{} failed: {e}", allocator.label())),
+                StepStatus::Error(format!("{} failed: {error}", allocator.label())),
             );
             return;
         }
@@ -172,8 +182,8 @@ pub fn run_create_swap_steps(
     send(4, StepStatus::Running);
     match fs::set_permissions(&path, fs::Permissions::from_mode(0o600)) {
         Ok(()) => send(4, StepStatus::Done),
-        Err(e) => {
-            send(4, StepStatus::Error(format!("chmod failed: {e}")));
+        Err(error) => {
+            send(4, StepStatus::Error(format!("chmod failed: {error}")));
             return;
         }
     }
@@ -182,8 +192,8 @@ pub fn run_create_swap_steps(
     send(5, StepStatus::Running);
     match run_cmd(StdCommand::new("mkswap").arg(&path)) {
         Ok(()) => send(5, StepStatus::Done),
-        Err(e) => {
-            send(5, StepStatus::Error(format!("mkswap failed: {e}")));
+        Err(error) => {
+            send(5, StepStatus::Error(format!("mkswap failed: {error}")));
             return;
         }
     }
@@ -193,8 +203,8 @@ pub fn run_create_swap_steps(
         send(6, StepStatus::Running);
         match do_swapon_with_priority(&path, priority) {
             Ok(()) => send(6, StepStatus::Done),
-            Err(e) => {
-                send(6, StepStatus::Error(e));
+            Err(error) => {
+                send(6, StepStatus::Error(error));
             }
         }
     } else {
@@ -210,23 +220,25 @@ enum TargetFileCheck {
 }
 
 fn check_target_file(path: &std::path::Path) -> TargetFileCheck {
-    let meta = match fs::metadata(path) {
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return TargetFileCheck::DoesNotExist,
-        Err(e) => return TargetFileCheck::IoError(e.to_string()),
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return TargetFileCheck::DoesNotExist;
+        }
+        Err(error) => return TargetFileCheck::IoError(error.to_string()),
     };
-    if !meta.is_file() {
+    if !metadata.is_file() {
         return TargetFileCheck::ExistsNotSwap;
     }
-    let size = meta.len();
-    let mut f = match fs::File::open(path) {
-        Ok(f) => f,
-        Err(e) => return TargetFileCheck::IoError(e.to_string()),
+    let size = metadata.len();
+    let mut file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) => return TargetFileCheck::IoError(error.to_string()),
     };
-    let mut buf = vec![0u8; 4096];
-    match f.read_exact(&mut buf) {
+    let mut header = vec![0u8; 4096];
+    match file.read_exact(&mut header) {
         Ok(()) => {
-            if let Some(size) = parse_swap_header(&buf, size) {
+            if let Some(size) = parse_swap_header(&header, size) {
                 TargetFileCheck::AlreadySwap { size }
             } else {
                 TargetFileCheck::ExistsNotSwap
@@ -237,7 +249,7 @@ fn check_target_file(path: &std::path::Path) -> TargetFileCheck {
 }
 
 fn check_disk_space(parent: &std::path::Path, needed: u64) -> Result<(), String> {
-    let stat = nix::sys::statvfs::statvfs(parent).map_err(|e| e.to_string())?;
+    let stat = nix::sys::statvfs::statvfs(parent).map_err(|error| error.to_string())?;
     let available = stat.blocks_available() as u64 * stat.fragment_size() as u64;
     let required = needed + needed / 10;
     if available >= required {
@@ -251,8 +263,8 @@ fn check_disk_space(parent: &std::path::Path, needed: u64) -> Result<(), String>
     }
 }
 
-fn run_cmd(cmd: &mut StdCommand) -> Result<(), String> {
-    let output = cmd.output().map_err(|e| e.to_string())?;
+fn run_cmd(command: &mut StdCommand) -> Result<(), String> {
+    let output = command.output().map_err(|error| error.to_string())?;
     if output.status.success() {
         Ok(())
     } else {
@@ -262,7 +274,8 @@ fn run_cmd(cmd: &mut StdCommand) -> Result<(), String> {
 }
 
 fn do_swapon_with_priority(path: &std::path::Path, priority: i16) -> Result<(), String> {
-    let c = std::ffi::CString::new(path.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
+    let c_path = std::ffi::CString::new(path.to_string_lossy().as_bytes())
+        .map_err(|error| error.to_string())?;
     // SYS_swapon flags: SWAP_FLAG_PREFER(=0x8000) | (priority & SWAP_FLAG_PRIO_MASK=0x7fff)
     // If priority == -1, omit the prefer flag (kernel-default priority).
     let flags: i32 = if priority < 0 {
@@ -270,9 +283,9 @@ fn do_swapon_with_priority(path: &std::path::Path, priority: i16) -> Result<(), 
     } else {
         0x8000 | (priority as i32 & 0x7fff)
     };
-    // SAFETY: `c` is a valid NUL-terminated C string pointing to a valid path.
-    let ret = unsafe { nix::libc::swapon(c.as_ptr(), flags) };
-    if ret == 0 {
+    // SAFETY: `c_path` is a valid NUL-terminated C string pointing to a valid path.
+    let return_code = unsafe { nix::libc::swapon(c_path.as_ptr(), flags) };
+    if return_code == 0 {
         Ok(())
     } else {
         Err(format!(
@@ -295,8 +308,8 @@ mod tests {
 proc /proc proc rw 0 0
 tmpfs /tmp tmpfs rw 0 0
 ";
-        let fs = detect_fs_type(mounts, std::path::Path::new("/swapfile"));
-        assert_eq!(fs.as_deref(), Some("ext4"));
+        let fs_type = detect_fs_type(mounts, std::path::Path::new("/swapfile"));
+        assert_eq!(fs_type.as_deref(), Some("ext4"));
     }
 
     #[test]
@@ -305,15 +318,15 @@ tmpfs /tmp tmpfs rw 0 0
 /dev/sda1 / ext4 rw 0 0
 tmpfs /home/user/ramdisk tmpfs rw 0 0
 ";
-        let fs = detect_fs_type(mounts, std::path::Path::new("/home/user/ramdisk/swapfile"));
-        assert_eq!(fs.as_deref(), Some("tmpfs"));
+        let fs_type = detect_fs_type(mounts, std::path::Path::new("/home/user/ramdisk/swapfile"));
+        assert_eq!(fs_type.as_deref(), Some("tmpfs"));
     }
 
     #[test]
     fn detect_fs_type_ignores_unrelated_mount_point() {
         let mounts = "/dev/sda1 / ext4 rw 0 0\ntmpfs /tmp tmpfs rw 0 0\n";
-        let fs = detect_fs_type(mounts, std::path::Path::new("/var/swapfile"));
-        assert_eq!(fs.as_deref(), Some("ext4"));
+        let fs_type = detect_fs_type(mounts, std::path::Path::new("/var/swapfile"));
+        assert_eq!(fs_type.as_deref(), Some("ext4"));
     }
 
     #[test]

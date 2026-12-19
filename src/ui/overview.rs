@@ -11,11 +11,11 @@ use ratatui::{
 use crate::app::AppState;
 use crate::ui::design;
 
-pub fn render(f: &mut Frame, area: Rect, state: &AppState) {
+pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
     let layout = build_overview_layout(area);
-    render_gauges(f, layout[0], state);
-    render_chart(f, layout[1], state);
-    render_device_summary(f, layout[2], state);
+    render_gauges(frame, layout[0], state);
+    render_chart(frame, layout[1], state);
+    render_device_summary(frame, layout[2], state);
 }
 
 fn build_overview_layout(area: Rect) -> std::rc::Rc<[Rect]> {
@@ -32,29 +32,29 @@ fn build_overview_layout(area: Rect) -> std::rc::Rc<[Rect]> {
 
 // ── Gauges ────────────────────────────────────────────────────────────────────
 
-fn render_gauges(f: &mut Frame, area: Rect, state: &AppState) {
+fn render_gauges(frame: &mut Frame, area: Rect, state: &AppState) {
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(1), Constraint::Length(1)])
         .split(area);
 
-    let Some(snap) = &state.current else {
-        let p =
+    let Some(snapshot) = &state.current else {
+        let placeholder =
             Paragraph::new(" Waiting for first tick…").style(Style::default().fg(Color::DarkGray));
-        f.render_widget(p, area);
+        frame.render_widget(placeholder, area);
         return;
     };
 
     // RAM
-    let ram_ratio = (snap.ram.percent as f64 / 100.0).clamp(0.0, 1.0);
-    let ram_color = usage_color(snap.ram.percent);
+    let ram_ratio = (snapshot.ram.percent as f64 / 100.0).clamp(0.0, 1.0);
+    let ram_color = usage_color(snapshot.ram.percent);
     let ram_label = format!(
         " RAM   {}  /  {}   ({:.0}%)",
-        human_bytes(snap.ram.used as f64),
-        human_bytes(snap.ram.total as f64),
-        snap.ram.percent,
+        human_bytes(snapshot.ram.used as f64),
+        human_bytes(snapshot.ram.total as f64),
+        snapshot.ram.percent,
     );
-    f.render_widget(
+    frame.render_widget(
         Gauge::default()
             .gauge_style(
                 Style::default()
@@ -73,19 +73,19 @@ fn render_gauges(f: &mut Frame, area: Rect, state: &AppState) {
     );
 
     // Swap
-    let swap_ratio = (snap.swap.percent as f64 / 100.0).clamp(0.0, 1.0);
-    let swap_color = usage_color(snap.swap.percent);
-    let swap_label = if snap.swap.total == 0 {
+    let swap_ratio = (snapshot.swap.percent as f64 / 100.0).clamp(0.0, 1.0);
+    let swap_color = usage_color(snapshot.swap.percent);
+    let swap_label = if snapshot.swap.total == 0 {
         " Swap  no swap configured".to_string()
     } else {
         format!(
             " Swap  {}  /  {}   ({:.0}%)",
-            human_bytes(snap.swap.used as f64),
-            human_bytes(snap.swap.total as f64),
-            snap.swap.percent,
+            human_bytes(snapshot.swap.used as f64),
+            human_bytes(snapshot.swap.total as f64),
+            snapshot.swap.percent,
         )
     };
-    f.render_widget(
+    frame.render_widget(
         Gauge::default()
             .gauge_style(
                 Style::default()
@@ -116,20 +116,20 @@ fn usage_color(percent: f32) -> Color {
 
 // ── Combined history chart ────────────────────────────────────────────────────
 
-fn render_chart(f: &mut Frame, area: Rect, state: &AppState) {
+fn render_chart(frame: &mut Frame, area: Rect, state: &AppState) {
     let start = state.start_time;
     let now_secs = start.elapsed().as_secs_f64();
 
     let ram_total = state
         .current
         .as_ref()
-        .map(|s| s.ram.total)
+        .map(|snapshot| snapshot.ram.total)
         .unwrap_or(1)
         .max(1);
     let swap_total = state
         .current
         .as_ref()
-        .map(|s| s.swap.total)
+        .map(|snapshot| snapshot.swap.total)
         .unwrap_or(1)
         .max(1);
 
@@ -137,20 +137,20 @@ fn render_chart(f: &mut Frame, area: Rect, state: &AppState) {
     let ram_data: Vec<(f64, f64)> = state
         .ram_history
         .iter()
-        .map(|(t, bytes)| {
-            let x = t.duration_since(start).as_secs_f64();
-            let y = (*bytes as f64 / ram_total as f64 * 100.0).clamp(0.0, 100.0);
-            (x, y)
+        .map(|(sampled_at, bytes)| {
+            let elapsed_secs = sampled_at.duration_since(start).as_secs_f64();
+            let usage_pct = (*bytes as f64 / ram_total as f64 * 100.0).clamp(0.0, 100.0);
+            (elapsed_secs, usage_pct)
         })
         .collect();
 
     let swap_data: Vec<(f64, f64)> = state
         .swap_history
         .iter()
-        .map(|(t, bytes)| {
-            let x = t.duration_since(start).as_secs_f64();
-            let y = (*bytes as f64 / swap_total as f64 * 100.0).clamp(0.0, 100.0);
-            (x, y)
+        .map(|(sampled_at, bytes)| {
+            let elapsed_secs = sampled_at.duration_since(start).as_secs_f64();
+            let usage_pct = (*bytes as f64 / swap_total as f64 * 100.0).clamp(0.0, 100.0);
+            (elapsed_secs, usage_pct)
         })
         .collect();
 
@@ -221,24 +221,24 @@ fn render_chart(f: &mut Frame, area: Rect, state: &AppState) {
                 ]),
         );
 
-    f.render_widget(chart, area);
+    frame.render_widget(chart, area);
 }
 
 // ── Device summary line ───────────────────────────────────────────────────────
 
-fn render_device_summary(f: &mut Frame, area: Rect, state: &AppState) {
+fn render_device_summary(frame: &mut Frame, area: Rect, state: &AppState) {
     let (count, total_bytes) = state
         .current
         .as_ref()
-        .map(|s| {
-            let n: usize = s.devices.len();
-            let t: u64 = s.devices.iter().map(|d| d.total).sum();
-            (n, t)
+        .map(|snapshot| {
+            let device_count: usize = snapshot.devices.len();
+            let device_total: u64 = snapshot.devices.iter().map(|device| device.total).sum();
+            (device_count, device_total)
         })
         .unwrap_or((0, 0));
 
     let uptime = state.start_time.elapsed().as_secs();
-    let (h, m, s) = (uptime / 3600, (uptime % 3600) / 60, uptime % 60);
+    let (hours, minutes, seconds) = (uptime / 3600, (uptime % 3600) / 60, uptime % 60);
 
     let line = Line::from(vec![
         Span::raw("  "),
@@ -258,12 +258,12 @@ fn render_device_summary(f: &mut Frame, area: Rect, state: &AppState) {
         ),
         Span::styled("   Uptime: ", Style::default().fg(Color::DarkGray)),
         Span::styled(
-            format!("{h:02}:{m:02}:{s:02}"),
+            format!("{hours:02}:{minutes:02}:{seconds:02}"),
             Style::default().fg(Color::Cyan),
         ),
     ]);
 
-    f.render_widget(Paragraph::new(line), area);
+    frame.render_widget(Paragraph::new(line), area);
 }
 
 #[cfg(test)]

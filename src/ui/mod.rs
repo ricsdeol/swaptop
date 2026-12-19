@@ -19,21 +19,21 @@ use ratatui::{
 
 use crate::app::{AppState, Tab};
 
-pub fn render(f: &mut Frame, state: &AppState) {
-    let layout = build_layout(f.area());
+pub fn render(frame: &mut Frame, state: &AppState) {
+    let layout = build_layout(frame.area());
 
-    render_tabbar(f, layout[0], state);
+    render_tabbar(frame, layout[0], state);
 
     match state.active_tab {
-        Tab::Overview => overview::render(f, layout[1], state),
-        Tab::Processes => processes::render(f, layout[1], state),
-        Tab::Devices => devices::render(f, layout[1], state),
+        Tab::Overview => overview::render(frame, layout[1], state),
+        Tab::Processes => processes::render(frame, layout[1], state),
+        Tab::Devices => devices::render(frame, layout[1], state),
     }
 
-    statusbar::render(f, layout[2], state);
+    statusbar::render(frame, layout[2], state);
 
     if state.selected_process_detail.is_some() {
-        process_detail::render(f, state);
+        process_detail::render(frame, state);
     }
 }
 
@@ -49,7 +49,7 @@ fn build_layout(area: Rect) -> Rc<[Rect]> {
         .split(area)
 }
 
-fn render_tabbar(f: &mut Frame, area: Rect, state: &AppState) {
+fn render_tabbar(frame: &mut Frame, area: Rect, state: &AppState) {
     let titles = vec![
         Line::from(vec![
             Span::styled(
@@ -107,7 +107,7 @@ fn render_tabbar(f: &mut Frame, area: Rect, state: &AppState) {
         )
         .divider(Span::styled(" │ ", Style::default().fg(Color::DarkGray)));
 
-    f.render_widget(tabs, area);
+    frame.render_widget(tabs, area);
 }
 
 #[cfg(test)]

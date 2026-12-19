@@ -8,36 +8,36 @@ use crate::app::AppState;
 use crate::create_swap::{CreateSwapField, CreateSwapModal, CreateSwapMode};
 use crate::platform::StepStatus;
 
-pub fn render(f: &mut Frame, area: Rect, state: &AppState) {
+pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
     let Some(modal) = state.create_swap_modal.as_ref() else {
         return;
     };
 
     let modal_rect = centered_rect(area, 64, 18);
-    f.render_widget(Clear, modal_rect);
+    frame.render_widget(Clear, modal_rect);
 
     match &modal.mode {
         CreateSwapMode::Form { focused_field } => {
-            render_form(f, modal_rect, modal, *focused_field);
+            render_form(frame, modal_rect, modal, *focused_field);
         }
         CreateSwapMode::Progress { steps } => {
-            render_progress(f, modal_rect, modal, steps);
+            render_progress(frame, modal_rect, modal, steps);
         }
         CreateSwapMode::ConfirmActivateOnly { path, size_bytes } => {
-            render_confirm_activate(f, modal_rect, path, *size_bytes);
+            render_confirm_activate(frame, modal_rect, path, *size_bytes);
         }
     }
 }
 
 fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
-    let w = width.min(area.width);
-    let h = height.min(area.height);
-    let x = area.x + (area.width.saturating_sub(w)) / 2;
-    let y = area.y + (area.height.saturating_sub(h)) / 2;
-    Rect::new(x, y, w, h)
+    let clamped_width = width.min(area.width);
+    let clamped_height = height.min(area.height);
+    let left = area.x + (area.width.saturating_sub(clamped_width)) / 2;
+    let top = area.y + (area.height.saturating_sub(clamped_height)) / 2;
+    Rect::new(left, top, clamped_width, clamped_height)
 }
 
-fn render_form(f: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: CreateSwapField) {
+fn render_form(frame: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: CreateSwapField) {
     let block = Block::default()
         .title(Span::styled(
             " New Swap File ",
@@ -49,7 +49,7 @@ fn render_form(f: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: Crea
         .border_style(Style::default().fg(Color::Cyan));
 
     let inner = block.inner(area);
-    f.render_widget(block, area);
+    frame.render_widget(block, area);
 
     let rows = Layout::default()
         .direction(Direction::Vertical)
@@ -66,7 +66,7 @@ fn render_form(f: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: Crea
         ])
         .split(inner);
 
-    f.render_widget(
+    frame.render_widget(
         Paragraph::new(field_line(
             "Path:    ",
             modal.path_input.value(),
@@ -84,8 +84,8 @@ fn render_form(f: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: Crea
             focused == CreateSwapField::SizeUnit,
         ),
     ]);
-    f.render_widget(Paragraph::new(size_line), rows[1]);
-    f.render_widget(
+    frame.render_widget(Paragraph::new(size_line), rows[1]);
+    frame.render_widget(
         Paragraph::new(field_line(
             "Priority:",
             modal.priority_input.value(),
@@ -110,7 +110,7 @@ fn render_form(f: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: Crea
             },
         ),
     ]);
-    f.render_widget(Paragraph::new(activate_line), rows[3]);
+    frame.render_widget(Paragraph::new(activate_line), rows[3]);
 
     let submit_label = if focused == CreateSwapField::Submit {
         Span::styled(
@@ -123,11 +123,11 @@ fn render_form(f: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: Crea
     } else {
         Span::styled("   [  Create  ] ", Style::default().fg(Color::White))
     };
-    f.render_widget(Paragraph::new(Line::from(submit_label)), rows[5]);
+    frame.render_widget(Paragraph::new(Line::from(submit_label)), rows[5]);
 
-    let hint_or_error = if let Some(err) = &modal.validation_error {
+    let hint_or_error = if let Some(error) = &modal.validation_error {
         Line::from(Span::styled(
-            format!("  {err}"),
+            format!("  {error}"),
             Style::default().fg(Color::Red),
         ))
     } else {
@@ -136,7 +136,7 @@ fn render_form(f: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: Crea
             Style::default().fg(Color::DarkGray),
         ))
     };
-    f.render_widget(Paragraph::new(hint_or_error), rows[7]);
+    frame.render_widget(Paragraph::new(hint_or_error), rows[7]);
 
     // Place the real terminal cursor on the focused text field.
     let cursor_input: Option<(&tui_input::Input, u16)> = match focused {
@@ -150,16 +150,21 @@ fn render_form(f: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: Crea
         let label_width = 9_u16 + 1; // label + space
         let bracket = 1_u16; // opening "["
         // Clamp to the visible field width (30 chars) so the cursor stays inside the "[]" span.
-        let vis_col = cursor_visual_col(input.value(), input.cursor()).min(30);
-        let cursor_x = inner.x + label_width + bracket + vis_col;
-        f.set_cursor_position((cursor_x, row_y));
+        let visual_col = cursor_visual_col(input.value(), input.cursor()).min(30);
+        let cursor_x = inner.x + label_width + bracket + visual_col;
+        frame.set_cursor_position((cursor_x, row_y));
     }
 
     // Render autocomplete popup if completions are showing.
     if !modal.completions.is_empty() {
         // Anchor = the Path value span area (row 0), offset for label+space+bracket
         let popup_anchor = Rect::new(inner.x + 10, rows[0].y, 32, 1);
-        render_completions_popup(f, popup_anchor, &modal.completions, modal.completion_sel);
+        render_completions_popup(
+            frame,
+            popup_anchor,
+            &modal.completions,
+            modal.completion_sel,
+        );
     }
 }
 
@@ -171,11 +176,11 @@ fn field_line<'a>(label: &'a str, value: &'a str, focused: bool) -> Line<'a> {
     ])
 }
 
-fn label_span(s: &str) -> Span<'_> {
-    Span::styled(s.to_string(), Style::default().fg(Color::DarkGray))
+fn label_span(text: &str) -> Span<'_> {
+    Span::styled(text.to_string(), Style::default().fg(Color::DarkGray))
 }
 
-fn value_span<'a>(s: &'a str, focused: bool) -> Span<'a> {
+fn value_span<'a>(text: &'a str, focused: bool) -> Span<'a> {
     let style = if focused {
         Style::default()
             .fg(Color::Black)
@@ -184,11 +189,11 @@ fn value_span<'a>(s: &'a str, focused: bool) -> Span<'a> {
     } else {
         Style::default().fg(Color::White)
     };
-    let padded = format!("[{:<30}]", s);
+    let padded = format!("[{:<30}]", text);
     Span::styled(padded, style)
 }
 
-fn unit_span(s: &str, focused: bool) -> Span<'_> {
+fn unit_span(text: &str, focused: bool) -> Span<'_> {
     let style = if focused {
         Style::default()
             .fg(Color::Black)
@@ -197,11 +202,11 @@ fn unit_span(s: &str, focused: bool) -> Span<'_> {
     } else {
         Style::default().fg(Color::White)
     };
-    Span::styled(format!(" {s} "), style)
+    Span::styled(format!(" {text} "), style)
 }
 
 fn render_progress(
-    f: &mut Frame,
+    frame: &mut Frame,
     area: Rect,
     modal: &CreateSwapModal,
     steps: &[crate::create_swap::CreateSwapStep],
@@ -217,12 +222,12 @@ fn render_progress(
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::Cyan));
     let inner = block.inner(area);
-    f.render_widget(block, area);
+    frame.render_widget(block, area);
 
     let lines: Vec<Line> = steps
         .iter()
-        .map(|s| {
-            let (icon, color) = match &s.status {
+        .map(|step| {
+            let (icon, color) = match &step.status {
                 StepStatus::Pending => ("·", Color::DarkGray),
                 StepStatus::Running => ("⏳", Color::Yellow),
                 StepStatus::Done => ("✓", Color::Green),
@@ -232,9 +237,9 @@ fn render_progress(
                 Span::raw("  "),
                 Span::styled(icon.to_string(), Style::default().fg(color)),
                 Span::raw("  "),
-                Span::styled(s.label.clone(), Style::default().fg(Color::White)),
+                Span::styled(step.label.clone(), Style::default().fg(Color::White)),
             ];
-            if let StepStatus::Error(msg) = &s.status {
+            if let StepStatus::Error(msg) = &step.status {
                 spans.push(Span::raw("  "));
                 spans.push(Span::styled(msg.clone(), Style::default().fg(Color::Red)));
             }
@@ -244,7 +249,7 @@ fn render_progress(
 
     let has_error = steps
         .iter()
-        .any(|s| matches!(s.status, StepStatus::Error(_)));
+        .any(|step| matches!(step.status, StepStatus::Error(_)));
     let footer = if has_error {
         Line::from(Span::styled(
             "  Esc return to form",
@@ -261,10 +266,10 @@ fn render_progress(
     full.push(Line::from(""));
     full.push(footer);
 
-    f.render_widget(Paragraph::new(full), inner);
+    frame.render_widget(Paragraph::new(full), inner);
 }
 
-fn render_confirm_activate(f: &mut Frame, area: Rect, path: &std::path::Path, size_bytes: u64) {
+fn render_confirm_activate(frame: &mut Frame, area: Rect, path: &std::path::Path, size_bytes: u64) {
     let block = Block::default()
         .title(Span::styled(
             " Already a swap file ",
@@ -275,7 +280,7 @@ fn render_confirm_activate(f: &mut Frame, area: Rect, path: &std::path::Path, si
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::Yellow));
     let inner = block.inner(area);
-    f.render_widget(block, area);
+    frame.render_widget(block, area);
 
     let pretty_size = human_bytes::human_bytes(size_bytes as f64);
     let text = vec![
@@ -309,14 +314,14 @@ fn render_confirm_activate(f: &mut Frame, area: Rect, path: &std::path::Path, si
             Span::styled(" cancel", Style::default().fg(Color::DarkGray)),
         ]),
     ];
-    f.render_widget(Paragraph::new(text), inner);
+    frame.render_widget(Paragraph::new(text), inner);
 }
 
 fn render_completions_popup(
-    f: &mut Frame,
+    frame: &mut Frame,
     anchor: Rect,
     completions: &[String],
-    sel: Option<usize>,
+    selected_index: Option<usize>,
 ) {
     if completions.is_empty() {
         return;
@@ -336,8 +341,8 @@ fn render_completions_popup(
         .iter()
         .take(visible)
         .enumerate()
-        .map(|(i, path)| {
-            let style = if Some(i) == sel {
+        .map(|(index, path)| {
+            let style = if Some(index) == selected_index {
                 Style::default()
                     .fg(Color::Black)
                     .bg(Color::Cyan)
@@ -359,8 +364,8 @@ fn render_completions_popup(
         })
         .collect();
 
-    f.render_widget(Clear, popup_rect);
-    f.render_widget(Paragraph::new(items).block(block), popup_rect);
+    frame.render_widget(Clear, popup_rect);
+    frame.render_widget(Paragraph::new(items).block(block), popup_rect);
 }
 
 fn cursor_visual_col(value: &str, byte_cursor: usize) -> u16 {
@@ -389,19 +394,19 @@ mod tests {
     #[test]
     fn centered_rect_stays_within_bounds() {
         let area = Rect::new(0, 0, 100, 40);
-        let r = centered_rect(area, 60, 20);
-        assert_eq!(r.width, 60);
-        assert_eq!(r.height, 20);
-        assert!(r.x + r.width <= area.x + area.width);
-        assert!(r.y + r.height <= area.y + area.height);
+        let rect = centered_rect(area, 60, 20);
+        assert_eq!(rect.width, 60);
+        assert_eq!(rect.height, 20);
+        assert!(rect.x + rect.width <= area.x + area.width);
+        assert!(rect.y + rect.height <= area.y + area.height);
     }
 
     #[test]
     fn centered_rect_clamps_when_area_smaller_than_requested() {
         let area = Rect::new(0, 0, 30, 10);
-        let r = centered_rect(area, 60, 20);
-        assert_eq!(r.width, 30);
-        assert_eq!(r.height, 10);
+        let rect = centered_rect(area, 60, 20);
+        assert_eq!(rect.width, 30);
+        assert_eq!(rect.height, 10);
     }
 
     #[test]

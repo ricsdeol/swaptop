@@ -146,24 +146,24 @@ mod tests {
 
     #[test]
     fn default_modal_starts_in_form_mode_focused_on_path() {
-        let m = CreateSwapModal::default();
-        match m.mode {
+        let modal = CreateSwapModal::default();
+        match modal.mode {
             CreateSwapMode::Form { focused_field } => {
                 assert_eq!(focused_field, CreateSwapField::Path);
             }
             _ => panic!("expected Form mode"),
         }
-        assert_eq!(m.size_unit, SizeUnit::Gb);
-        assert!(m.activate_after);
-        assert!(m.validation_error.is_none());
+        assert_eq!(modal.size_unit, SizeUnit::Gb);
+        assert!(modal.activate_after);
+        assert!(modal.validation_error.is_none());
     }
 
     #[test]
     fn default_inputs_have_reasonable_values() {
-        let m = CreateSwapModal::default();
-        assert_eq!(m.path_input.value(), "");
-        assert_eq!(m.size_input.value(), "2");
-        assert_eq!(m.priority_input.value(), "0");
+        let modal = CreateSwapModal::default();
+        assert_eq!(modal.path_input.value(), "");
+        assert_eq!(modal.size_input.value(), "2");
+        assert_eq!(modal.priority_input.value(), "0");
     }
 
     #[test]
@@ -211,8 +211,8 @@ mod tests {
 
     #[test]
     fn pending_step_has_correct_label_and_status() {
-        let s = CreateSwapStep::pending("Check disk space");
-        assert_eq!(s.label, "Check disk space");
-        assert_eq!(s.status, StepStatus::Pending);
+        let step = CreateSwapStep::pending("Check disk space");
+        assert_eq!(step.label, "Check disk space");
+        assert_eq!(step.status, StepStatus::Pending);
     }
 }

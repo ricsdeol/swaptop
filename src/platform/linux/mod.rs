@@ -52,9 +52,9 @@ impl PlatformProvider for LinuxBackend {
 
         let active_paths: std::collections::HashSet<PathBuf> = devices
             .iter()
-            .flat_map(|d| {
-                let canonical = std::fs::canonicalize(&d.path).ok();
-                std::iter::once(d.path.clone()).chain(canonical)
+            .flat_map(|device| {
+                let canonical = std::fs::canonicalize(&device.path).ok();
+                std::iter::once(device.path.clone()).chain(canonical)
             })
             .collect();
 
@@ -62,13 +62,13 @@ impl PlatformProvider for LinuxBackend {
 
         // Probe block devices in /dev/ for inactive swap partitions
         if let Ok(entries) = std::fs::read_dir("/dev/") {
-            for entry in entries.filter_map(|e| e.ok()) {
+            for entry in entries.filter_map(|entry| entry.ok()) {
                 let path = entry.path();
                 if active_paths.contains(&path) {
                     continue;
                 }
-                if let Some(dev) = probe_swap_device(&path) {
-                    devices.push(dev);
+                if let Some(device) = probe_swap_device(&path) {
+                    devices.push(device);
                 }
             }
         }
@@ -82,10 +82,10 @@ impl PlatformProvider for LinuxBackend {
 
     fn swap_on(&self, device: &Path) -> Result<()> {
         let path = std::ffi::CString::new(device.to_string_lossy().as_bytes())
-            .map_err(|e| color_eyre::eyre::eyre!("invalid path: {e}"))?;
+            .map_err(|error| color_eyre::eyre::eyre!("invalid path: {error}"))?;
         // SAFETY: path is a valid NUL-terminated C string; 0 = no special flags.
-        let ret = unsafe { nix::libc::swapon(path.as_ptr(), 0) };
-        if ret == 0 {
+        let return_code = unsafe { nix::libc::swapon(path.as_ptr(), 0) };
+        if return_code == 0 {
             Ok(())
         } else {
             Err(color_eyre::eyre::eyre!(
@@ -97,10 +97,10 @@ impl PlatformProvider for LinuxBackend {
 
     fn swap_off(&self, device: &Path) -> Result<()> {
         let path = std::ffi::CString::new(device.to_string_lossy().as_bytes())
-            .map_err(|e| color_eyre::eyre::eyre!("invalid path: {e}"))?;
+            .map_err(|error| color_eyre::eyre::eyre!("invalid path: {error}"))?;
         // SAFETY: path is a valid NUL-terminated C string.
-        let ret = unsafe { nix::libc::swapoff(path.as_ptr()) };
-        if ret == 0 {
+        let return_code = unsafe { nix::libc::swapoff(path.as_ptr()) };
+        if return_code == 0 {
             Ok(())
         } else {
             Err(color_eyre::eyre::eyre!(
@@ -122,7 +122,7 @@ impl PlatformProvider for LinuxBackend {
         use nix::sys::signal::{Signal, kill};
         use nix::unistd::Pid;
         kill(Pid::from_raw(pid as i32), Signal::SIGTERM)
-            .map_err(|e| color_eyre::eyre::eyre!("kill failed: {e}"))
+            .map_err(|error| color_eyre::eyre::eyre!("kill failed: {error}"))
     }
 
     fn capabilities(&self) -> Capabilities {
@@ -203,13 +203,13 @@ fn probe_swap_device(path: &Path) -> Option<SwapDevice> {
     if !is_block_device(path) {
         return None;
     }
-    let mut f = std::fs::File::open(path).ok()?;
-    let mut buf = [0u8; 4096];
-    std::io::Read::read_exact(&mut f, &mut buf).ok()?;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut header = [0u8; 4096];
+    std::io::Read::read_exact(&mut file, &mut header).ok()?;
     // `metadata().len()` returns 0 for block devices on Linux, so query the
     // real size via the BLKGETSIZE64 ioctl on the open fd.
-    let size = block_device_size(&f)?;
-    parse_swap_header(&buf, size)?;
+    let size = block_device_size(&file)?;
+    parse_swap_header(&header, size)?;
     Some(SwapDevice {
         path: path.to_path_buf(),
         total: size,
@@ -229,14 +229,16 @@ fn block_device_size(file: &std::fs::File) -> Option<u64> {
     let mut size: u64 = 0;
     // SAFETY: `fd` is a valid open file descriptor for a block device;
     // `size` is a valid mutable u64 pointer matching the ioctl's size_t out-param.
-    let ret = unsafe { nix::libc::ioctl(fd, BLKGETSIZE64, &mut size as *mut u64) };
-    if ret == 0 { Some(size) } else { None }
+    let return_code = unsafe { nix::libc::ioctl(fd, BLKGETSIZE64, &mut size as *mut u64) };
+    if return_code == 0 { Some(size) } else { None }
 }
 
 fn is_block_device(path: &Path) -> bool {
     use nix::sys::stat::SFlag;
     nix::sys::stat::stat(path)
-        .map(|s| SFlag::from_bits_truncate(s.st_mode) & SFlag::S_IFMT == SFlag::S_IFBLK)
+        .map(|file_stat| {
+            SFlag::from_bits_truncate(file_stat.st_mode) & SFlag::S_IFMT == SFlag::S_IFBLK
+        })
         .unwrap_or(false)
 }
 
@@ -318,10 +320,10 @@ mod tests {
             fn valid_line_always_produces_device(
                 total_kb in 1_u64..10_000_000u64,
                 used_kb in 0_u64..10_000_000u64,
-                prio in -100_i16..100i16,
+                priority in -100_i16..100i16,
             ) {
                 let used_kb = used_kb.min(total_kb);
-                let line = format!("/dev/sda2\t\tpartition\t{total_kb}\t{used_kb}\t{prio}\n");
+                let line = format!("/dev/sda2\t\tpartition\t{total_kb}\t{used_kb}\t{priority}\n");
                 let content = format!("{HEADER}{line}");
                 let devices = parse_proc_swaps(&content);
                 prop_assert_eq!(devices.len(), 1);

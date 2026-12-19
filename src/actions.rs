@@ -112,41 +112,43 @@ mod tests {
 
     #[test]
     fn device_op_kind_is_clone_and_partialeq() {
-        let a = DeviceOpKind::On;
-        assert_eq!(a.clone(), DeviceOpKind::On);
-        assert_ne!(a, DeviceOpKind::Off);
+        let kind = DeviceOpKind::On;
+        assert_eq!(kind.clone(), DeviceOpKind::On);
+        assert_ne!(kind, DeviceOpKind::Off);
     }
 
     #[test]
     fn op_status_error_holds_message() {
-        let s = OpStatus::Error("swapon failed: EPERM".to_string());
-        assert!(matches!(s, OpStatus::Error(ref m) if m == "swapon failed: EPERM"));
+        let status = OpStatus::Error("swapon failed: EPERM".to_string());
+        assert!(
+            matches!(status, OpStatus::Error(ref message) if message == "swapon failed: EPERM")
+        );
     }
 
     #[test]
     fn device_op_fields_are_accessible() {
-        let op = DeviceOp {
+        let device_op = DeviceOp {
             path: PathBuf::from("/dev/sda2"),
             kind: DeviceOpKind::Off,
             status: OpStatus::Running,
         };
-        assert_eq!(op.path, PathBuf::from("/dev/sda2"));
-        assert_eq!(op.kind, DeviceOpKind::Off);
-        assert_eq!(op.status, OpStatus::Running);
+        assert_eq!(device_op.path, PathBuf::from("/dev/sda2"));
+        assert_eq!(device_op.kind, DeviceOpKind::Off);
+        assert_eq!(device_op.status, OpStatus::Running);
     }
 
     #[test]
     fn open_create_swap_is_constructible() {
-        let a = Action::OpenCreateSwap;
-        assert!(matches!(a, Action::OpenCreateSwap));
+        let action = Action::OpenCreateSwap;
+        assert!(matches!(action, Action::OpenCreateSwap));
     }
 
     #[test]
     fn create_swap_submit_carries_activate_only_flag() {
-        let a = Action::CreateSwapSubmit {
+        let action = Action::CreateSwapSubmit {
             activate_only: true,
         };
-        match a {
+        match action {
             Action::CreateSwapSubmit { activate_only } => assert!(activate_only),
             _ => panic!("wrong variant"),
         }
@@ -155,11 +157,11 @@ mod tests {
     #[test]
     fn create_swap_progress_carries_step_update() {
         use crate::platform::StepStatus;
-        let a = Action::CreateSwapProgress(CreateSwapProgress::StepUpdate {
+        let action = Action::CreateSwapProgress(CreateSwapProgress::StepUpdate {
             index: 3,
             status: StepStatus::Done,
         });
-        match a {
+        match action {
             Action::CreateSwapProgress(CreateSwapProgress::StepUpdate { index, status }) => {
                 assert_eq!(index, 3);
                 assert_eq!(status, StepStatus::Done);

@@ -47,19 +47,19 @@ impl AppState {
         });
     }
 
-    pub(crate) fn handle_device_op_update(&mut self, op: DeviceOp) {
-        if let OpStatus::Error(ref msg) = op.status {
+    pub(crate) fn handle_device_op_update(&mut self, device_op: DeviceOp) {
+        if let OpStatus::Error(ref msg) = device_op.status {
             self.error_msg = Some((msg.clone(), Instant::now()));
         }
-        self.device_op = Some(op);
+        self.device_op = Some(device_op);
     }
 
     pub(crate) fn handle_request_confirm_off_delete(&mut self) {
-        if let Some(dev) = self.devices.get(self.selected_dev) {
+        if let Some(device) = self.devices.get(self.selected_dev) {
             self.confirm_off_delete = Some(ConfirmOffDelete {
-                path: dev.path.clone(),
+                path: device.path.clone(),
                 delete_file: false,
-                active: dev.active,
+                active: device.active,
             });
         }
     }
@@ -130,9 +130,9 @@ mod tests {
             kind: DeviceOpKind::Off,
         });
         assert!(state.confirm_action.is_none());
-        let op = state.device_op.as_ref().unwrap();
-        assert_eq!(op.status, OpStatus::Running);
-        assert_eq!(op.path, PathBuf::from("/dev/sda2"));
+        let device_op = state.device_op.as_ref().unwrap();
+        assert_eq!(device_op.status, OpStatus::Running);
+        assert_eq!(device_op.path, PathBuf::from("/dev/sda2"));
     }
 
     #[test]
@@ -143,8 +143,8 @@ mod tests {
             kind: DeviceOpKind::Off,
             status: OpStatus::Done,
         }));
-        let op = state.device_op.as_ref().unwrap();
-        assert_eq!(op.status, OpStatus::Done);
+        let device_op = state.device_op.as_ref().unwrap();
+        assert_eq!(device_op.status, OpStatus::Done);
     }
 
     #[test]

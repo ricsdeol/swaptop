@@ -11,9 +11,9 @@ pub type Tui = Terminal<CrosstermBackend<Stdout>>;
 pub fn init() -> Result<Tui> {
     // Ensure terminal is always restored even if a panic occurs mid-render.
     let original_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
+    std::panic::set_hook(Box::new(move |panic_info| {
         let _ = restore_raw();
-        original_hook(info);
+        original_hook(panic_info);
     }));
 
     enable_raw_mode()?;

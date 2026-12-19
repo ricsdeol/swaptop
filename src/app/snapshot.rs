@@ -44,20 +44,27 @@ impl AppState {
         if snapshot.processes.is_empty() {
             return;
         }
-        let live: HashSet<u32> = snapshot.processes.iter().map(|p| p.pid).collect();
-        self.process_history.retain(|pid, _| live.contains(pid));
+        let live_pids: HashSet<u32> = snapshot
+            .processes
+            .iter()
+            .map(|process| process.pid)
+            .collect();
+        self.process_history
+            .retain(|pid, _| live_pids.contains(pid));
 
-        for proc in &snapshot.processes {
-            let entry = self.process_history.entry(proc.pid).or_default();
-            entry.rss_history.push_back((snapshot.timestamp, proc.rss));
-            entry
+        for process in &snapshot.processes {
+            let history = self.process_history.entry(process.pid).or_default();
+            history
+                .rss_history
+                .push_back((snapshot.timestamp, process.rss));
+            history
                 .swap_history
-                .push_back((snapshot.timestamp, proc.swap));
-            if entry.rss_history.len() > PROCESS_HISTORY_LEN {
-                entry.rss_history.pop_front();
+                .push_back((snapshot.timestamp, process.swap));
+            if history.rss_history.len() > PROCESS_HISTORY_LEN {
+                history.rss_history.pop_front();
             }
-            if entry.swap_history.len() > PROCESS_HISTORY_LEN {
-                entry.swap_history.pop_front();
+            if history.swap_history.len() > PROCESS_HISTORY_LEN {
+                history.swap_history.pop_front();
             }
         }
     }
@@ -66,7 +73,7 @@ impl AppState {
         if self
             .error_msg
             .as_ref()
-            .is_some_and(|(_, t)| t.elapsed().as_secs() >= 5)
+            .is_some_and(|(_, raised_at)| raised_at.elapsed().as_secs() >= 5)
         {
             self.error_msg = None;
         }
@@ -128,8 +135,8 @@ mod tests {
     #[test]
     fn update_snapshot_stores_current_devices() {
         let mut state = AppState::new(make_caps());
-        let mut snap = make_snapshot();
-        snap.devices = vec![SwapDevice {
+        let mut snapshot = make_snapshot();
+        snapshot.devices = vec![SwapDevice {
             path: "/dev/sda2".into(),
             total: 4 * 1024 * 1024 * 1024,
             used: 1024 * 1024 * 1024,
@@ -137,17 +144,17 @@ mod tests {
             kind: SwapKind::Partition,
             active: true,
         }];
-        state.handle_action(Action::UpdateSnapshot(snap));
+        state.handle_action(Action::UpdateSnapshot(snapshot));
         assert_eq!(state.devices.len(), 1);
     }
 
     #[test]
     fn history_values_match_snapshot_used_bytes() {
         let mut state = AppState::new(make_caps());
-        let snap = make_snapshot();
-        let expected_ram = snap.ram.used;
-        let expected_swap = snap.swap.used;
-        state.handle_action(Action::UpdateSnapshot(snap));
+        let snapshot = make_snapshot();
+        let expected_ram = snapshot.ram.used;
+        let expected_swap = snapshot.swap.used;
+        state.handle_action(Action::UpdateSnapshot(snapshot));
         assert_eq!(
             state.ram_history.back().map(|(_, v)| *v),
             Some(expected_ram)
@@ -161,13 +168,13 @@ mod tests {
     #[test]
     fn update_snapshot_sorts_by_swap_desc_by_default() {
         let mut state = AppState::new(make_caps());
-        let mut snap = make_snapshot();
-        snap.processes = vec![
+        let mut snapshot = make_snapshot();
+        snapshot.processes = vec![
             make_process(1, "a", 100),
             make_process(2, "b", 500),
             make_process(3, "c", 200),
         ];
-        state.handle_action(Action::UpdateSnapshot(snap));
+        state.handle_action(Action::UpdateSnapshot(snapshot));
         assert_eq!(state.processes[0].swap, 500);
         assert_eq!(state.processes[1].swap, 200);
         assert_eq!(state.processes[2].swap, 100);
@@ -176,18 +183,18 @@ mod tests {
     #[test]
     fn update_snapshot_clamps_selected_row_when_list_shrinks() {
         let mut state = AppState::new(make_caps());
-        let mut snap = make_snapshot();
-        snap.processes = vec![
+        let mut snapshot = make_snapshot();
+        snapshot.processes = vec![
             make_process(1, "a", 0),
             make_process(2, "b", 0),
             make_process(3, "c", 0),
         ];
-        state.handle_action(Action::UpdateSnapshot(snap));
+        state.handle_action(Action::UpdateSnapshot(snapshot));
         state.selected_row = 2;
         // Now snapshot with only 1 process
-        let mut snap2 = make_snapshot();
-        snap2.processes = vec![make_process(1, "a", 0)];
-        state.handle_action(Action::UpdateSnapshot(snap2));
+        let mut next_snapshot = make_snapshot();
+        next_snapshot.processes = vec![make_process(1, "a", 0)];
+        state.handle_action(Action::UpdateSnapshot(next_snapshot));
         assert_eq!(state.selected_row, 0);
     }
 
@@ -197,18 +204,18 @@ mod tests {
         state.devices = vec![make_device("/dev/sda2"), make_device("/swapfile")];
         state.selected_dev = 1;
         // Snapshot with only 1 device
-        let mut snap = make_snapshot();
-        snap.devices = vec![make_device("/dev/sda2")];
-        state.handle_action(Action::UpdateSnapshot(snap));
+        let mut snapshot = make_snapshot();
+        snapshot.devices = vec![make_device("/dev/sda2")];
+        state.handle_action(Action::UpdateSnapshot(snapshot));
         assert_eq!(state.selected_dev, 0);
     }
 
     #[test]
     fn snapshot_appends_process_history_for_each_row() {
         let mut state = AppState::new(make_caps());
-        let mut snap = make_snapshot();
-        snap.processes = vec![make_process(1, "a", 100), make_process(2, "b", 200)];
-        state.handle_action(Action::UpdateSnapshot(snap));
+        let mut snapshot = make_snapshot();
+        snapshot.processes = vec![make_process(1, "a", 100), make_process(2, "b", 200)];
+        state.handle_action(Action::UpdateSnapshot(snapshot));
         assert!(state.process_history.contains_key(&1));
         assert!(state.process_history.contains_key(&2));
         assert_eq!(state.process_history[&1].rss_history.len(), 1);
@@ -219,9 +226,9 @@ mod tests {
     fn process_history_capped_at_history_len() {
         let mut state = AppState::new(make_caps());
         for _ in 0..1000 {
-            let mut snap = make_snapshot();
-            snap.processes = vec![make_process(1, "a", 100)];
-            state.handle_action(Action::UpdateSnapshot(snap));
+            let mut snapshot = make_snapshot();
+            snapshot.processes = vec![make_process(1, "a", 100)];
+            state.handle_action(Action::UpdateSnapshot(snapshot));
         }
         assert_eq!(state.process_history[&1].rss_history.len(), 900);
         assert_eq!(state.process_history[&1].swap_history.len(), 900);
@@ -230,13 +237,13 @@ mod tests {
     #[test]
     fn process_history_evicts_pids_missing_from_process_list() {
         let mut state = AppState::new(make_caps());
-        let mut snap = make_snapshot();
-        snap.processes = vec![make_process(1, "a", 100), make_process(2, "b", 100)];
-        state.handle_action(Action::UpdateSnapshot(snap));
+        let mut snapshot = make_snapshot();
+        snapshot.processes = vec![make_process(1, "a", 100), make_process(2, "b", 100)];
+        state.handle_action(Action::UpdateSnapshot(snapshot));
 
-        let mut snap2 = make_snapshot();
-        snap2.processes = vec![make_process(2, "b", 100)];
-        state.handle_action(Action::UpdateSnapshot(snap2));
+        let mut next_snapshot = make_snapshot();
+        next_snapshot.processes = vec![make_process(2, "b", 100)];
+        state.handle_action(Action::UpdateSnapshot(next_snapshot));
 
         assert!(!state.process_history.contains_key(&1));
         assert_eq!(state.process_history[&2].rss_history.len(), 2);
@@ -245,12 +252,12 @@ mod tests {
     #[test]
     fn process_history_retained_when_snapshot_has_no_processes() {
         let mut state = AppState::new(make_caps());
-        let mut snap = make_snapshot();
-        snap.processes = vec![make_process(1, "a", 100)];
-        state.handle_action(Action::UpdateSnapshot(snap));
+        let mut snapshot = make_snapshot();
+        snapshot.processes = vec![make_process(1, "a", 100)];
+        state.handle_action(Action::UpdateSnapshot(snapshot));
 
-        let snap2 = make_snapshot(); // processes = vec![]
-        state.handle_action(Action::UpdateSnapshot(snap2));
+        let next_snapshot = make_snapshot(); // processes = vec![]
+        state.handle_action(Action::UpdateSnapshot(next_snapshot));
 
         assert!(state.process_history.contains_key(&1));
         assert_eq!(state.process_history[&1].rss_history.len(), 1);
@@ -259,11 +266,11 @@ mod tests {
     #[test]
     fn process_history_resumed_when_pid_returns() {
         let mut state = AppState::new(make_caps());
-        let mut snap = make_snapshot();
-        snap.processes = vec![make_process(1, "a", 100)];
-        state.handle_action(Action::UpdateSnapshot(snap.clone()));
+        let mut snapshot = make_snapshot();
+        snapshot.processes = vec![make_process(1, "a", 100)];
+        state.handle_action(Action::UpdateSnapshot(snapshot.clone()));
         state.handle_action(Action::UpdateSnapshot(make_snapshot())); // empty
-        state.handle_action(Action::UpdateSnapshot(snap)); // returns
+        state.handle_action(Action::UpdateSnapshot(snapshot)); // returns
 
         assert_eq!(state.process_history[&1].rss_history.len(), 2);
     }
