@@ -47,7 +47,7 @@ jobs:
         run: cargo build
 
       - name: Clippy (deny warnings)
-        run: cargo clippy -- -D warnings
+        run: cargo clippy --all-targets -- -D warnings
 
       - name: Tests
         run: cargo test
@@ -55,4 +55,4 @@ jobs:
       - uses: taiki-e/install-action@cargo-llvm-cov
 
       - name: Coverage
-        run: cargo llvm-cov --ignore-filename-regex '/src/(main|tui)\.rs$|/src/ui/' --fail-under-lines 80
+        run: cargo coverage

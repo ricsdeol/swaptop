@@ -38,13 +38,15 @@ Without root the tab is read-only; the control keys show a "run with sudo" messa
 |-----|--------|
 | `j` / `↓` | Move selection down |
 | `k` / `↑` | Move selection up |
-| `a` | Activate the selected device (`swapon`, keeps its priority) |
+| `a` | Activate the selected inactive device (`swapon`, kernel-assigned priority) |
 | `d` | Deactivate the selected device (`swapoff`); on a swap file opens the deactivate/delete modal |
 | `r` | Reset an active device (`swapoff`, then `swapon` with the same priority) |
 | `n` | Open the create swap wizard |
 
-Every operation asks for confirmation first. The confirmation is tied to the
-device shown in it, even if the list changes while it is open.
+Every device operation (`a`, `d`, `r`) asks for confirmation first. The
+confirmation is tied to the device shown in it, even if the list changes while
+it is open. Creating a swap file has no separate confirmation: submitting a
+valid form starts the job.
 
 | Key in a confirmation | Action |
 |-----------------------|--------|
@@ -77,8 +79,10 @@ default, up to `32767`) and "activate after creation".
 
 The steps run one by one with live status: disk space, target check, filesystem,
 create and allocate, permissions, `mkswap`, `swapon`. The file is created
-exclusively with mode `0600` and never through a symlink; if a later step fails,
-the file created by this run is removed. If the path already holds a swap file,
+exclusively with mode `0600` and never through a symlink. A failure while
+allocating, setting permissions or running `mkswap` removes the file created by
+this run; a `swapon` failure leaves the finished swap file in place, ready to
+activate later. If the path already holds a swap file,
 the wizard offers to activate it instead of overwriting.
 
 ## Platform notes

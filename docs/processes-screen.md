@@ -15,7 +15,7 @@ open, once per second.
 | Swap   | Swapped-out memory, from `VmSwap` in `/proc/PID/status` |
 | CPU%   | CPU usage since the previous sample |
 
-The sort column is marked `▾` (descending) or `▲` (ascending).
+The sort column is marked `▾`.
 
 ## Keys
 
@@ -23,7 +23,7 @@ The sort column is marked `▾` (descending) or `▲` (ascending).
 |-----|--------|
 | `j` / `↓` | Move selection down |
 | `k` / `↑` | Move selection up |
-| `s` | Cycle the sort column (Swap → CPU% → RSS → PID → Name); the same column twice flips the direction |
+| `s` | Cycle the sort column, always descending (Swap → CPU% → PID → Name → User → RSS → Swap) |
 | `/` | Open the filter |
 | `Enter` | Open the detail view of the selected process |
 

@@ -152,8 +152,8 @@ else
 fi
 echo ""
 
-info "[2/3] cargo clippy -- -D warnings"
-if cargo clippy -- -D warnings; then
+info "[2/3] cargo clippy --all-targets -- -D warnings"
+if cargo clippy --all-targets -- -D warnings; then
     ok "Clippy passed (zero warnings)"
 else
     err "Clippy found warnings — fix them before releasing"

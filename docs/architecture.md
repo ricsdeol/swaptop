@@ -103,7 +103,8 @@ flowchart LR
     AS --> DEVS
     CUR --> SI
     DEVS --> SD
-    LX -->|"via bridge → Action::UpdateSnapshot"| AS
+    LX --> BRG["platform_bridge.rs → main.rs<br/>handle_action"]
+    BRG -->|"Action::UpdateSnapshot"| AS
     LX -.->|"implements"| PF
 ```
 
@@ -158,7 +159,8 @@ flowchart LR
     DET --> PHIST
     PROCS --> ROW
     LX --> PR
-    PR -->|"Action::UpdateSnapshot"| AS
+    PR --> BRG["platform_bridge.rs → main.rs<br/>handle_action"]
+    BRG -->|"Action::UpdateSnapshot"| AS
     AS --> PROCS
     AS --> FILT
     AS --> SORT
@@ -168,10 +170,11 @@ flowchart LR
 **Ações de input → reducer:**
 | Tecla | Action | Handler |
 |---|---|---|
-| `↑` / `↓` | `NavigateUp/Down` | `app/processes.rs` |
-| `s` / `S` | `SortBy(col)` | `app/processes.rs` |
+| `j` `k` / `↑` `↓` | `NavigateDown/Up` | `app/processes.rs` |
+| `s` | `SortBy(next column)` | `app/processes.rs` |
 | `/` | `EnterFilterMode` | `app/processes.rs` |
-| `Esc` | `ExitFilterMode` | `app/processes.rs` |
+| `Esc` / `Enter` (filter open) | `ExitFilterMode` | `app/processes.rs` |
+| `Backspace` (filter open) | `FilterBackspace` | `app/processes.rs` |
 | `Enter` | `OpenSelectedProcessDetail` | `app/processes.rs` |
 
 ---
@@ -224,20 +227,22 @@ flowchart LR
     DEVS --> SOD
     LX --> OPS
     LX --> DISC
-    LX -->|"Action::UpdateSnapshot / DeviceOpUpdate"| AS
+    LX --> BRG["platform_bridge.rs → main.rs<br/>handle_action"]
+    BRG -->|"Action::UpdateSnapshot / DeviceOpUpdate"| AS
     LX -.->|"implements"| PF
 ```
 
 **Ações de input → reducer:**
 | Tecla | Action | Handler |
 |---|---|---|
-| `↑` / `↓` | `DeviceUp/Down` | `app/devices.rs` |
+| `j` `k` / `↑` `↓` | `DeviceDown/Up` | `app/devices.rs` |
 | `a` | `RequestConfirm(On)` | `app/devices.rs` |
-| `d` | `RequestConfirm(Off)` | `app/devices.rs` |
+| `d` | `RequestConfirmOffDelete` (swap file) / `RequestConfirm(Off)` (others) | `app/devices.rs` |
 | `r` | `RequestConfirm(Reset)` | `app/devices.rs` |
-| `Enter` | `ExecuteDeviceOp` | `app/devices.rs` → bridge |
 | `n` | `OpenCreateSwap` | `app/create_swap.rs` |
-| `Esc` | `CancelConfirm` | `app/devices.rs` |
+| `c` / `Enter` (confirmation) | `ExecuteDeviceOp` → `PlatformCommand::DeviceOp` | `app/devices.rs` → bridge |
+| `Esc` (confirmation) | `CancelConfirm` / `CancelConfirmOffDelete` | `app/devices.rs` |
+| `Space` (swap file confirmation) | `ToggleConfirmDeleteFile` | `app/devices.rs` |
 
 ---
 
@@ -286,7 +291,8 @@ flowchart LR
     CSS --> SS
     LX --> CSR
     CSR -->|"CreateSwapJob callback"| BRIDGE
-    BRIDGE -->|"Action::CreateSwapProgress"| AS
+    BRIDGE -->|"Action::CreateSwapProgress"| MAINLOOP["main.rs<br/>handle_action"]
+    MAINLOOP --> AS
     AS --> MODAL
     LX -.->|"implements"| PF
 
@@ -298,13 +304,13 @@ flowchart LR
 **Ações de input → reducer:**
 | Tecla | Action | Handler |
 |---|---|---|
-| `Tab` | `CreateSwapFocusField(next)` | `app/create_swap.rs` |
-| chars | `CreateSwapInputEvent` | `app/create_swap.rs` |
-| `u` | `CreateSwapToggleUnit` | `app/create_swap.rs` |
-| `Space` | `CreateSwapToggleActivate` | `app/create_swap.rs` |
+| `↑` / `↓` | `CreateSwapFocusField(prev/next)` | `app/create_swap.rs` |
+| chars (Path, Size, Priority) | `CreateSwapInputEvent` | `app/create_swap.rs` |
+| `Tab` on Path | `RequestPathCompletions` → `PlatformCommand::ListPathCompletions` | bridge → `CreateSwapSetCompletions` |
+| `Space` on Unit / Activate | `CreateSwapToggleUnit` / `CreateSwapToggleActivate` | `app/create_swap.rs` |
 | `Enter` on Submit | `CreateSwapSubmit` → reducer valida e devolve `PlatformCommand::CreateSwap(CreateSwapRequest)` | `app/create_swap.rs` → bridge → `linux/create_swap.rs` |
 | `Esc` | `CloseCreateSwap` | `app/create_swap.rs` |
-| `b` (on progress) | `CreateSwapReturnToForm` | `app/create_swap.rs` |
+| `Esc` (progress with a failed step) | `CreateSwapReturnToForm` | `app/create_swap.rs` |
 
 ---
 
@@ -320,9 +326,9 @@ graph TD
     LINCOL["create_swap.rs<br/>create 0600 · allocate · mkswap · swapon"]
     LINDISC["swap_discovery.rs<br/>pattern-matched inactive swap files"]
 
-    MACOS["MacosBackend<br/>vm_stat · sysctl"]
-    BSD["BsdBackend<br/>kvm · swapctl"]
-    WIN["WindowsBackend<br/>GlobalMemoryStatusEx"]
+    MACOS["MacosBackend<br/>stub · Unsupported"]
+    BSD["BsdBackend<br/>stub · Unsupported"]
+    WIN["WindowsBackend<br/>stub · Unsupported"]
 
     FACT -->|"cfg linux"| LINUX
     FACT -->|"cfg macos"| MACOS

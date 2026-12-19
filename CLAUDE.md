@@ -10,7 +10,7 @@ rtk cargo build --release         # build release
 rtk cargo run                     # run (requires Linux for full functionality)
 rtk cargo test                    # run all tests
 rtk cargo test <test_name>        # run a single test
-rtk cargo clippy -- -D warnings   # lint
+rtk cargo clippy --all-targets -- -D warnings   # lint
 rtk cargo fmt                     # format
 bin/release --dry-run             # simulate the release flow (needs a clean git tree)
 ```
@@ -41,13 +41,13 @@ User keypress / 1s tick (Action::Tick) / bridge result
 | `ui/` | read `&AppState` | mutate state, call platform, send commands |
 | `input.rs` | return `Option<Action>` | lock mutex, do I/O, call platform |
 | `app/` (reducer) | mutate `AppState`, return `Option<PlatformCommand>` | do I/O, call platform, send commands |
-| `main.rs` | own `AppState`, dispatch `Action`, forward the returned `PlatformCommand` | decide effects, call `PlatformProvider` directly |
+| `main.rs` | own `AppState`, dispatch `Action`, forward the returned `PlatformCommand` | decide effects; call `PlatformProvider` only for the one-time startup snapshot, before the bridge starts |
 | `platform_bridge.rs` | call `PlatformProvider`, send `Action` | read `AppState`, touch UI |
 | `platform/` | system calls, `/proc`, `nix` | know about `Action`, `AppState`, UI |
 
 ### Modules
 
-- **`main.rs`** — `run` owns the `AppState` (no mutex). `tokio::select!` with 5 arms turns each source into one `Action`: shutdown, action_rx, tick (1s → `bridge.ensure_running()?`, then `Action::Tick`), frame_tick (30fps cap → draws only when `state.take_redraw()` is true), events (key → `request_redraw` + resolve, resize → `request_redraw`). `handle_action` marks `needs_redraw` for every action, Tick included, so the uptime and device-op clocks still move once a second. The action goes to `handle_action`, and the returned `PlatformCommand`, if any, goes to the bridge.
+- **`main.rs`** — `run` owns the `AppState` (no mutex). `tokio::select!` with 5 arms: shutdown breaks the loop, frame_tick draws and continues, and action_rx, tick and key events each become one `Action`. The arms are: shutdown, action_rx, tick (1s → `bridge.ensure_running()?`, then `Action::Tick`), frame_tick (30fps cap → draws only when `state.take_redraw()` is true), events (key → `request_redraw` + resolve, resize → `request_redraw`). `handle_action` marks `needs_redraw` for every action, Tick included, so the uptime and device-op clocks still move once a second. The action goes to `handle_action`, and the returned `PlatformCommand`, if any, goes to the bridge.
 - **`commands.rs`** — `PlatformCommand` (`Collect { include_processes }`, `DeviceOp`, `CreateSwap(CreateSwapRequest)`, `KillProcess`, `ListPathCompletions`, `Shutdown`): plain data the reducer returns and the bridge runs. `Tick` yields `Collect` only when no collection is pending, with `include_processes` true on the Processes tab.
 - **`platform_bridge.rs`** — owns `Box<dyn PlatformProvider>` on a `std::thread`. Receives `PlatformCommand` via `std::sync::mpsc`. Sends `Action`s back via `tokio::sync::mpsc`. Emits `CollectStarted`/`CollectFinished` around collect. `send` returns `Err(BridgeClosed)` once the thread is gone, and `main` then exits with an error. Each create-swap runs on its own thread from the backend's `prepare_create_swap` job.
 - **`platform/error.rs`** — `PlatformError` (`thiserror`): io, `Swapon`/`Swapoff`/`Kill` with the syscall error, `SignalRefused`, `InsufficientSpace { required, available }`, `Mkswap(CommandError)`, target checks, `Unsupported`. `platform::Result<T>` uses it. The bridge and the create-swap step runner turn it into text only where the UI shows a message (`OpStatus::Error`, `StepStatus::Error`, `SetError`); `color_eyre` lives only in `main.rs`.
@@ -65,7 +65,7 @@ User keypress / 1s tick (Action::Tick) / bridge result
   - `devices.rs` — device navigation, operations, confirmations
   - `processes.rs` — table navigation, sorting, filtering. `processes` and `filter_text` are private: `visible_rows` (indices that pass the filter) is rebuilt by `refresh_visible_rows` at the end of `sort_processes` and on each filter edit, so `visible_processes()`/`filtered_len()` never filter during render.
   - `create_swap.rs` — swap file wizard modal handlers
-- **`actions.rs`** — `Action` enum (all state mutations, `SelectTab(Tab)`) + `DeviceOpKind`, `OpStatus`, `SortColumn` (data-free enums are `Copy`)
+- **`actions.rs`** — `Action` enum (all state mutations, `SelectTab(Tab)`) + `DeviceOpKind`, `SortColumn` (data-free enums are `Copy`), `OpStatus` (carries `Error(String)`, so not `Copy`)
 - **`input.rs`** — `resolve_key(KeyEvent, &KeyContext) -> Option<Action>`. Pure function, zero mutex locks, zero I/O (Tab on the path field emits `Action::RequestPathCompletions`, answered by the bridge via `platform::path_completions`). `KeyContext.overlay: OverlayContext` mirrors `Overlay` and `resolve_key` matches it exhaustively: every overlay captures all keys, and only Ctrl+C escapes (except while a swap file is being created).
 - **`create_swap.rs`** — wizard state types: `CreateSwapModal`, `CreateSwapField`, `SizeUnit`, `CreateSwapStep`. UI state only — no I/O.
 - **`shutdown.rs`** — cancels the shutdown token on SIGINT, SIGTERM or SIGHUP
@@ -85,7 +85,7 @@ rtk cargo test           # all tests must pass
 
 `Cargo.toml` has a `[lints.clippy]` section (`unwrap_used`, `expect_used`, `cast_possible_truncation`, `redundant_clone` as warnings, so errors under `-D warnings`); `main.rs` allows `unwrap`/`expect` in test builds only. Use `try_from`/`checked_*` instead of narrowing `as`, and `#[expect(lint, reason = "...")]` rather than a bare `#[allow]`.
 
-CI (`.github/workflows/ci.yml`) also runs `cargo llvm-cov --ignore-filename-regex '/src/(main|tui)\.rs$|/src/ui/' --fail-under-lines 80`: new logic outside `main.rs`, `tui.rs` and `ui/` needs tests. Deeper architecture notes: `docs/architecture.md`.
+CI (`.github/workflows/ci.yml`) also runs `cargo coverage`, the alias in `.cargo/config.toml` that holds the exclude regex and the 80% line floor: new logic outside `main.rs`, `tui.rs` and `ui/` needs tests. Deeper architecture notes: `docs/architecture.md`.
 
 ## Naming
 
@@ -99,7 +99,7 @@ Variables, parameters, closure arguments and pattern bindings use descriptive, d
 ## Key constraints
 
 - `platform_bridge.rs` owns the `PlatformProvider` — `main.rs` never imports platform backends directly
-- Per-process swap comes from `VmSwap` in `/proc/<pid>/status` (not smaps); all `/proc` reads run on the bridge thread, never during render
+- Per-process swap comes from `VmSwap` in `/proc/<pid>/status` (not smaps); runtime `/proc` reads run on the bridge thread, never during render (the one-time startup snapshot in `main` reads `/proc/swaps` before the bridge starts)
 - The bridge skips process collection while the Processes tab is hidden (`PlatformCommand::Collect { include_processes: false }`), so `snapshot.processes` can be empty on purpose
 - `swapon`/`swapoff` require root — `main` reads `platform::running_as_root()` once into `AppState::is_root`, and `input.rs` refuses root-only keys with a message when it is false
 - Inactive swap devices (`/dev` probes, `swap*` files) are rescanned at most every 15s, or right after a device op or a create-swap; `/proc/swaps` is read on every collect
