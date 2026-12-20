@@ -88,12 +88,62 @@ pub struct Capabilities {
     pub has_per_process: bool,
 }
 
+/// Page size assumed when the platform cannot report one.
+pub const DEFAULT_PAGE_SIZE_BYTES: u64 = 4096;
+
+/// Stall time as a percentage of wall time, averaged over 10, 60 and 300 seconds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PressureAverages {
+    pub avg10: f64,
+    pub avg60: f64,
+    pub avg300: f64,
+}
+
+/// Pressure stall information for memory: `some` is the share of time at least one task
+/// stalled, `full` the share of time all non-idle tasks stalled at once.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MemoryPressure {
+    pub some: PressureAverages,
+    pub full: PressureAverages,
+}
+
+/// Cumulative page counters since boot, as `/proc/vmstat` reports them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VmCounters {
+    pub swap_in: u64,
+    pub swap_out: u64,
+    pub major_faults: u64,
+}
+
+/// Kernel memory figures that are not part of the RAM and swap totals. Each is `None` when
+/// the kernel does not expose it (PSI needs 4.20+ and `CONFIG_PSI`, and `psi=0` turns it off).
+#[derive(Debug, Clone, PartialEq)]
+pub struct KernelMemoryStats {
+    /// RAM that can be handed to applications without swapping (`MemAvailable`), in bytes.
+    pub available: Option<u64>,
+    pub pressure: Option<MemoryPressure>,
+    pub counters: Option<VmCounters>,
+    pub page_size: u64,
+}
+
+impl Default for KernelMemoryStats {
+    fn default() -> Self {
+        Self {
+            available: None,
+            pressure: None,
+            counters: None,
+            page_size: DEFAULT_PAGE_SIZE_BYTES,
+        }
+    }
+}
+
 /// Full snapshot collected every tick.
 #[derive(Debug, Clone)]
 pub struct MemSnapshot {
     pub timestamp: Instant,
     pub ram: SwapInfo,
     pub swap: SwapInfo,
+    pub kernel: KernelMemoryStats,
     pub devices: Vec<SwapDevice>,
     pub processes: Vec<ProcessRow>,
 }

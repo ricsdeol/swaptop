@@ -72,6 +72,7 @@ async fn main() -> Result<()> {
         timestamp: Instant::now(),
         ram: backend.system_ram()?,
         swap: backend.system_swap()?,
+        kernel: backend.kernel_memory_stats(),
         devices: backend.swap_devices()?,
         processes: vec![],
     };

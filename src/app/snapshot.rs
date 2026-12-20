@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::time::Instant;
 
-use crate::app::{AppState, MemoryUsage, PROCESS_HISTORY_LEN};
+use crate::app::{AppState, MemoryUsage, PROCESS_HISTORY_LEN, Verdict};
 use crate::platform::{MemSnapshot, ProcessRow};
 
 impl AppState {
@@ -10,6 +10,7 @@ impl AppState {
             timestamp,
             ram,
             swap,
+            kernel,
             devices,
             processes,
         } = snapshot;
@@ -19,6 +20,7 @@ impl AppState {
             .push(elapsed_secs, ram.used, ram.total, self.max_history);
         self.swap_history
             .push(elapsed_secs, swap.used, swap.total, self.max_history);
+        self.health.push(timestamp, &kernel, self.max_history);
         self.push_process_history(timestamp, &processes);
 
         self.devices = devices;
@@ -27,7 +29,17 @@ impl AppState {
         self.on_processes_updated();
         self.on_devices_updated();
 
-        self.current = Some(MemoryUsage { ram, swap });
+        let usage = MemoryUsage {
+            ram,
+            swap,
+            available: kernel.available,
+        };
+        self.verdict = Some(Verdict::assess(
+            self.health.pressure.as_ref(),
+            self.health.activity.as_ref(),
+            &usage,
+        ));
+        self.current = Some(usage);
         self.last_collect_completed = Instant::now();
 
         self.clear_stale_errors();
@@ -71,7 +83,8 @@ mod tests {
     use super::*;
     use crate::actions::Action;
     use crate::app::test_helpers::*;
-    use crate::platform::{SwapDevice, SwapInfo, SwapKind};
+    use crate::app::verdict::{PressureLevel, VerdictKind};
+    use crate::platform::{KernelMemoryStats, SwapDevice, SwapInfo, SwapKind, VmCounters};
 
     #[test]
     fn update_snapshot_appends_to_history() {
@@ -114,6 +127,64 @@ mod tests {
         ));
         state.handle_action(Action::UpdateSnapshot(make_snapshot()));
         assert!(state.error_message.is_none());
+    }
+
+    fn snapshot_with_counters(state: &AppState, second: u64, swap_in: u64) -> MemSnapshot {
+        let mut snapshot = make_snapshot();
+        snapshot.timestamp = state.start_time + std::time::Duration::from_secs(second);
+        snapshot.kernel = KernelMemoryStats {
+            available: Some(5 * 1024),
+            counters: Some(VmCounters {
+                swap_in,
+                swap_out: 0,
+                major_faults: 0,
+            }),
+            ..KernelMemoryStats::default()
+        };
+        snapshot
+    }
+
+    #[test]
+    fn snapshot_keeps_the_available_memory_next_to_the_totals() {
+        let mut state = AppState::new(make_caps(), false);
+
+        state.handle_action(Action::UpdateSnapshot(snapshot_with_counters(&state, 0, 0)));
+
+        assert_eq!(state.current.unwrap().available, Some(5 * 1024));
+    }
+
+    #[test]
+    fn snapshots_feed_the_health_history_and_the_verdict() {
+        let mut state = AppState::new(make_caps(), false);
+
+        state.handle_action(Action::UpdateSnapshot(snapshot_with_counters(&state, 0, 0)));
+        assert!(state.health.activity.is_none());
+        assert_eq!(
+            state.verdict.unwrap().kind,
+            VerdictKind::Measuring {
+                swap_used: 1024 * 1024 * 1024
+            }
+        );
+
+        state.handle_action(Action::UpdateSnapshot(snapshot_with_counters(
+            &state, 2, 400,
+        )));
+        assert_eq!(state.health.activity.unwrap().latest.swap_in, 200.0);
+        assert_eq!(state.verdict.unwrap().level, PressureLevel::Watch);
+    }
+
+    #[test]
+    fn health_history_is_capped_at_max_history() {
+        let mut state = AppState::new(make_caps(), false);
+        state.max_history = 3;
+        for second in 0..8 {
+            state.handle_action(Action::UpdateSnapshot(snapshot_with_counters(
+                &state,
+                second,
+                second * 10,
+            )));
+        }
+        assert_eq!(state.health.swap_in.recent(100).count(), 3);
     }
 
     #[test]

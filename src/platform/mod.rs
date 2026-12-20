@@ -32,6 +32,10 @@ pub trait PlatformProvider: Send + Sync {
     fn system_swap(&mut self) -> Result<SwapInfo>;
     fn system_ram(&mut self) -> Result<SwapInfo>;
     fn swap_devices(&mut self) -> Result<Vec<SwapDevice>>;
+    /// Figures a platform may lack; the default reports none of them.
+    fn kernel_memory_stats(&self) -> KernelMemoryStats {
+        KernelMemoryStats::default()
+    }
     fn process_list(&mut self) -> Result<Vec<ProcessRow>> {
         Ok(vec![])
     }

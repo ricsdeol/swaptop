@@ -122,6 +122,7 @@ impl PlatformBridge {
             let ram = backend.system_ram()?;
             let swap = backend.system_swap()?;
             let devices = backend.swap_devices()?;
+            let kernel = backend.kernel_memory_stats();
             let processes = if include_processes {
                 backend.process_list()?
             } else {
@@ -131,6 +132,7 @@ impl PlatformBridge {
                 timestamp: std::time::Instant::now(),
                 ram,
                 swap,
+                kernel,
                 devices,
                 processes,
             })

@@ -7,7 +7,9 @@ use crate::commands::PlatformCommand;
 use crate::create_swap::CreateSwapModal;
 use crate::platform::{Capabilities, ProcessRow, SwapDevice, SwapInfo};
 
+pub use memory_health::MemoryHealth;
 pub use usage_history::UsageHistory;
+pub use verdict::Verdict;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -59,12 +61,16 @@ pub struct ProcessHistory {
 pub struct MemoryUsage {
     pub ram: SwapInfo,
     pub swap: SwapInfo,
+    /// RAM available to applications without swapping, in bytes.
+    pub available: Option<u64>,
 }
 
 pub struct AppState {
     pub active_tab: Tab,
     pub ram_history: UsageHistory,
     pub swap_history: UsageHistory,
+    pub health: MemoryHealth,
+    pub verdict: Option<Verdict>,
     pub max_history: usize,
     pub current: Option<MemoryUsage>,
     pub devices: Vec<SwapDevice>,
@@ -97,6 +103,8 @@ impl AppState {
             active_tab: Tab::Overview,
             ram_history: UsageHistory::default(),
             swap_history: UsageHistory::default(),
+            health: MemoryHealth::default(),
+            verdict: None,
             max_history: 3600,
             current: None,
             devices: Vec::new(),
@@ -324,9 +332,11 @@ impl AppState {
 
 mod create_swap;
 mod devices;
+pub(crate) mod memory_health;
 mod processes;
 mod snapshot;
 mod usage_history;
+pub(crate) mod verdict;
 
 #[cfg(test)]
 pub(crate) mod test_helpers {
@@ -345,6 +355,7 @@ pub(crate) mod test_helpers {
             timestamp: Instant::now(),
             ram: SwapInfo::new(16 * 1024 * 1024 * 1024, 8 * 1024 * 1024 * 1024),
             swap: SwapInfo::new(4 * 1024 * 1024 * 1024, 1024 * 1024 * 1024),
+            kernel: Default::default(),
             devices: vec![],
             processes: vec![],
         }
