@@ -157,6 +157,29 @@ fn report_failure(report: &mut dyn FnMut(CreateSwapProgress), step: StepId, erro
     report_step(report, step, StepStatus::Error(error.to_string()));
 }
 
+/// Runs `work` between the step's running report and its done or error report. `None` means
+/// the run must stop: the step failed, or shutdown asked to cancel before it started.
+fn run_step<T>(
+    report: &mut dyn FnMut(CreateSwapProgress),
+    cancel: &CancellationToken,
+    step: StepId,
+    work: impl FnOnce() -> Result<T>,
+) -> Option<T> {
+    if !begin_step(report, cancel, step) {
+        return None;
+    }
+    match work() {
+        Ok(value) => {
+            report_step(report, step, StepStatus::Done);
+            Some(value)
+        }
+        Err(error) => {
+            report_failure(report, step, error);
+            None
+        }
+    }
+}
+
 fn run_steps(
     commands: &impl SwapCommands,
     request: CreateSwapRequest,
@@ -179,100 +202,109 @@ fn run_steps(
     };
 
     // The target goes first: an existing swap file needs no free space to be activated.
-    if !begin_step(report, cancel, StepId::TargetFile) {
+    if !check_target(&path, cancel, report) {
         return;
     }
-    match check_target_file(&path) {
-        Ok(TargetFileCheck::DoesNotExist) => {}
-        Ok(TargetFileCheck::AlreadySwap { size }) => {
-            report_step(report, StepId::TargetFile, StepStatus::Done);
-            report(CreateSwapProgress::ConfirmActivateOnly {
-                path: path.clone(),
-                size_bytes: size,
-            });
-            return;
-        }
-        Err(error) => {
-            report_failure(report, StepId::TargetFile, error);
-            return;
-        }
-    }
-    report_step(report, StepId::TargetFile, StepStatus::Done);
-
-    if !begin_step(report, cancel, StepId::DiskSpace) {
+    let Some(allocator) = check_space_and_filesystem(&path, size_bytes, cancel, report) else {
         return;
-    }
-    let parent = path.parent().unwrap_or(Path::new("/"));
-    if let Err(error) = check_disk_space(parent, size_bytes) {
-        report_failure(report, StepId::DiskSpace, error);
-        return;
-    }
-    report_step(report, StepId::DiskSpace, StepStatus::Done);
-
-    if !begin_step(report, cancel, StepId::Filesystem) {
-        return;
-    }
-    let allocator = match fs::read_to_string("/proc/mounts") {
-        Ok(content) => detect_filesystem(&content, &path),
-        Err(_) => Filesystem::Unknown,
-    }
-    .allocator();
-    report_step(report, StepId::Filesystem, StepStatus::Done);
-
-    // Exclusive, 0600 and no symlink at creation; allocation goes through the same fd.
-    if !begin_step(report, cancel, StepId::Allocate) {
-        return;
-    }
-    let swap_file = match create_private_file(&path) {
-        Ok(file) => file,
-        Err(error) => {
-            report_failure(report, StepId::Allocate, PlatformError::CreateFile(error));
-            return;
-        }
     };
-    let mut created_file = CreatedFileGuard::new(path.clone());
-    if let Err(source) = allocate_file(&swap_file, size_bytes, allocator, cancel) {
-        let error = if cancel.is_cancelled() {
-            PlatformError::Cancelled
-        } else {
-            PlatformError::Allocate {
-                allocator: allocator.label(),
-                source,
-            }
-        };
-        report_failure(report, StepId::Allocate, error);
+    if build_swap_file(commands, &path, size_bytes, allocator, cancel, report).is_none() {
         return;
     }
-    report_step(report, StepId::Allocate, StepStatus::Done);
-
-    // Enforced on the fd, regardless of the process umask.
-    if !begin_step(report, cancel, StepId::Permissions) {
-        return;
-    }
-    if let Err(error) = swap_file.set_permissions(fs::Permissions::from_mode(SWAPFILE_MODE)) {
-        report_failure(report, StepId::Permissions, PlatformError::Chmod(error));
-        return;
-    }
-    report_step(report, StepId::Permissions, StepStatus::Done);
-
-    // mkswap reaches the inode through our open fd, so a name swapped for a symlink after
-    // creation cannot redirect it.
-    if !begin_step(report, cancel, StepId::Mkswap) {
-        return;
-    }
-    if let Err(error) = commands.mkswap(&open_fd_path(&swap_file)) {
-        report_failure(report, StepId::Mkswap, error);
-        return;
-    }
-    report_step(report, StepId::Mkswap, StepStatus::Done);
-    drop(swap_file);
-    created_file.disarm();
 
     if activate_after {
         activate(commands, &path, priority, cancel, report);
     } else {
         report_step(report, StepId::Swapon, StepStatus::Done);
     }
+}
+
+/// Whether the creation goes on: it does not when the target is unusable or already a swap
+/// file, which is offered for activation instead.
+fn check_target(
+    path: &Path,
+    cancel: &CancellationToken,
+    report: &mut dyn FnMut(CreateSwapProgress),
+) -> bool {
+    let Some(check) = run_step(report, cancel, StepId::TargetFile, || {
+        check_target_file(path)
+    }) else {
+        return false;
+    };
+    match check {
+        TargetFileCheck::DoesNotExist => true,
+        TargetFileCheck::AlreadySwap { size } => {
+            report(CreateSwapProgress::ConfirmActivateOnly {
+                path: path.to_path_buf(),
+                size_bytes: size,
+            });
+            false
+        }
+    }
+}
+
+/// The allocator suited to the filesystem under `path`, once the disk has room for the file.
+fn check_space_and_filesystem(
+    path: &Path,
+    size_bytes: u64,
+    cancel: &CancellationToken,
+    report: &mut dyn FnMut(CreateSwapProgress),
+) -> Option<Allocator> {
+    let parent = path.parent().unwrap_or(Path::new("/"));
+    run_step(report, cancel, StepId::DiskSpace, || {
+        check_disk_space(parent, size_bytes)
+    })?;
+    run_step(report, cancel, StepId::Filesystem, || {
+        let filesystem = match fs::read_to_string("/proc/mounts") {
+            Ok(content) => detect_filesystem(&content, path),
+            Err(_) => Filesystem::Unknown,
+        };
+        Ok(filesystem.allocator())
+    })
+}
+
+/// Creates, allocates, protects and formats the file. A failure or a cancel after the file
+/// exists removes it again, through the guard.
+fn build_swap_file(
+    commands: &impl SwapCommands,
+    path: &Path,
+    size_bytes: u64,
+    allocator: Allocator,
+    cancel: &CancellationToken,
+    report: &mut dyn FnMut(CreateSwapProgress),
+) -> Option<()> {
+    // Exclusive, 0600 and no symlink at creation; allocation goes through the same fd.
+    let (swap_file, mut created_file) = run_step(report, cancel, StepId::Allocate, || {
+        let swap_file = create_private_file(path).map_err(PlatformError::CreateFile)?;
+        let created_file = CreatedFileGuard::new(path.to_path_buf());
+        allocate_file(&swap_file, size_bytes, allocator, cancel).map_err(|source| {
+            if cancel.is_cancelled() {
+                PlatformError::Cancelled
+            } else {
+                PlatformError::Allocate {
+                    allocator: allocator.label(),
+                    source,
+                }
+            }
+        })?;
+        Ok((swap_file, created_file))
+    })?;
+
+    // Enforced on the fd, regardless of the process umask.
+    run_step(report, cancel, StepId::Permissions, || {
+        swap_file
+            .set_permissions(fs::Permissions::from_mode(SWAPFILE_MODE))
+            .map_err(PlatformError::Chmod)
+    })?;
+
+    // mkswap reaches the inode through our open fd, so a name swapped for a symlink after
+    // creation cannot redirect it.
+    run_step(report, cancel, StepId::Mkswap, || {
+        commands.mkswap(&open_fd_path(&swap_file))
+    })?;
+    drop(swap_file);
+    created_file.disarm();
+    Some(())
 }
 
 fn activate(
