@@ -1139,3 +1139,20 @@ fn the_swap_panel_without_swap_still_follows_the_verdict(
     assert_eq!(explanation.assessment.level, level);
     assert!(explanation.assessment.text.starts_with(expected_start));
 }
+
+#[test]
+fn a_full_disk_names_only_the_best_device_that_still_has_room() {
+    let explanation = explain_device_in(
+        vec![
+            device("/dev/zram0", SwapKind::Zram, 10, 100),
+            device("/dev/nvme0n1p1", SwapKind::Partition, 99, -1),
+            device("/swapfile", SwapKind::File, 5, -2),
+        ],
+        "/dev/nvme0n1p1",
+    );
+
+    assert_eq!(
+        explanation.assessment.text,
+        "It is at least 95% full, but /dev/zram0 still has room, so swapping goes on there."
+    );
+}

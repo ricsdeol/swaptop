@@ -101,12 +101,18 @@ fn boot_term(status: BootStatus<'_>) -> String {
     }
 }
 
-/// The other active devices that still take pages.
+/// Where pages go instead of `device`: the other active devices that still have room, and of
+/// those only the highest priority, because the kernel fills the lower ones last.
 fn devices_with_room<'a>(state: &'a AppState, device: &SwapDevice) -> Vec<&'a SwapDevice> {
-    state
+    let with_room: Vec<&SwapDevice> = state
         .devices
         .iter()
         .filter(|other| other.active && other.path != device.path && !is_full(other))
+        .collect();
+    let best = with_room.iter().map(|other| other.priority).max();
+    with_room
+        .into_iter()
+        .filter(|other| Some(other.priority) == best)
         .collect()
 }
 

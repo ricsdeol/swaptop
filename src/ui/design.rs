@@ -5,9 +5,9 @@ use ratatui::text::Span;
 use crate::app::verdict::PressureLevel;
 use crate::format::NOTICEABLE_RATE_BYTES_PER_SEC;
 
-/// Where a popover may sit: below the tab bar and above the footer, which a long status
-/// message wraps to its full height, when the terminal has the rows for it, and over
-/// everything but one row at each edge when it does not.
+/// Where a popover may sit: below the tab bar and above the footer when the terminal has the
+/// rows for it, and over everything but one row at each edge when it does not. The footer
+/// is at most two rows tall (a longer status message is cut), and both are kept free.
 pub fn popover_area(frame: Rect) -> Rect {
     const MIN_ROWS_BELOW_TAB_BAR: u16 = 10;
     let tab_bar = super::TAB_BAR_HEIGHT;
