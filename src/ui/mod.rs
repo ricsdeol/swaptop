@@ -656,6 +656,23 @@ mod render_tests {
     }
 
     #[test]
+    fn many_destinations_are_cut_so_the_disk_qualifier_still_fits_at_80_columns() {
+        let mut state = state_with_zram(100, 0);
+        for name in ["/swap_a", "/swap_b", "/swap_c"] {
+            let mut file = make_device(name);
+            file.kind = SwapKind::File;
+            state.devices.push(file);
+        }
+
+        let text = text_lines(&state, 80, 24).join("\n");
+
+        assert!(
+            text.contains("New swap goes to /dev/nvme0n1p1, /swap_a, 2 more (disk, slower)."),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn a_zram_with_room_shows_no_warning() {
         let state = state_with_zram(40, 0);
 
