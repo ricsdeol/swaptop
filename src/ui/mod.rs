@@ -2,7 +2,9 @@ pub(crate) mod create_swap;
 mod create_swap_hints;
 mod design;
 mod devices;
+mod explain;
 mod health;
+mod help_overlay;
 mod overview;
 pub(crate) mod process_detail;
 mod processes;
@@ -21,12 +23,21 @@ use ratatui::{
 
 use crate::app::{AppState, Overlay, Tab};
 
-pub fn render(frame: &mut Frame, state: &AppState) {
-    let area = frame.area();
+fn screen_layout(area: Rect, state: &AppState) -> Rc<[Rect]> {
     let room = area
         .height
         .saturating_sub(TAB_BAR_HEIGHT + 2 * design::OUTER_GAP);
-    let layout = build_layout(area, statusbar::height(state, area.width, room));
+    build_layout(area, statusbar::height(state, area.width, room))
+}
+
+/// Whether the Overview has the rows to show the Pressure and Activity panels, so the focus
+/// does not rest on one the user cannot see.
+pub fn overview_metrics_visible(area: Rect, state: &AppState) -> bool {
+    overview::shows_metrics(screen_layout(area, state)[1].height)
+}
+
+pub fn render(frame: &mut Frame, state: &AppState) {
+    let layout = screen_layout(frame.area(), state);
 
     render_tabbar(frame, layout[0], state);
 
@@ -42,7 +53,8 @@ pub fn render(frame: &mut Frame, state: &AppState) {
     render_overlay(frame, layout[1], state);
 }
 
-/// Device and wizard modals are centred on the content area, the process detail on the frame.
+/// Device and wizard modals are centred on the content area, the process detail, the help and
+/// the explanations on the frame.
 fn render_overlay(frame: &mut Frame, content_area: Rect, state: &AppState) {
     match &state.overlay {
         Overlay::None | Overlay::Filter | Overlay::TuningEdit(_) => {}
@@ -56,10 +68,12 @@ fn render_overlay(frame: &mut Frame, content_area: Rect, state: &AppState) {
         Overlay::ProcessDetail { pid, confirm_kill } => {
             process_detail::render(frame, state, *pid, *confirm_kill);
         }
+        Overlay::Help { scroll } => help_overlay::render(frame, state.active_tab, *scroll),
+        Overlay::Explain { target, scroll } => explain::render(frame, state, target, *scroll),
     }
 }
 
-const TAB_BAR_HEIGHT: u16 = 3;
+pub(super) const TAB_BAR_HEIGHT: u16 = 3;
 
 fn build_layout(area: Rect, status_height: u16) -> Rc<[Rect]> {
     Layout::default()
@@ -123,10 +137,10 @@ mod render_tests {
     use super::*;
     use crate::actions::Action;
     use crate::actions::{DeviceOpKind, DeviceOpRequest};
-    use crate::app::ConfirmOffDelete;
     use crate::app::test_helpers::{
         make_caps, make_device, make_process, make_snapshot, make_tuning_snapshot,
     };
+    use crate::app::{ConfirmOffDelete, ExplainTarget, OverviewPanel};
     use crate::create_swap::{
         CreateSwapField, CreateSwapModal, CreateSwapMode, CreateSwapStep, PathCompletions,
     };
@@ -155,6 +169,18 @@ mod render_tests {
         ProcessDetail,
         ProcessDetailConfirmingKill,
         TuningEdit,
+        Help,
+        HelpScrolledToTheEnd,
+        ExplainProcess,
+        ExplainEndedProcess,
+        ExplainDevice,
+        ExplainGoneDevice,
+        ExplainRam,
+        ExplainSwap,
+        ExplainVerdict,
+        ExplainPressure,
+        ExplainActivity,
+        ExplainTunable,
     }
 
     fn request() -> CreateSwapRequest {
@@ -245,6 +271,54 @@ mod render_tests {
                 confirm_kill: true,
             },
             Scenario::TuningEdit => Overlay::TuningEdit("60".to_string()),
+            Scenario::Help => Overlay::Help { scroll: 0 },
+            Scenario::HelpScrolledToTheEnd => Overlay::Help {
+                scroll: crate::help::line_count(Tab::Overview) - 1,
+            },
+            Scenario::ExplainProcess => Overlay::Explain {
+                target: ExplainTarget::Process { pid: 42 },
+                scroll: 0,
+            },
+            Scenario::ExplainEndedProcess => Overlay::Explain {
+                target: ExplainTarget::Process { pid: 9999 },
+                scroll: 0,
+            },
+            Scenario::ExplainDevice => Overlay::Explain {
+                target: ExplainTarget::Device {
+                    path: "/dev/sda2".into(),
+                },
+                scroll: 0,
+            },
+            Scenario::ExplainGoneDevice => Overlay::Explain {
+                target: ExplainTarget::Device {
+                    path: "/dev/gone".into(),
+                },
+                scroll: 0,
+            },
+            Scenario::ExplainRam => Overlay::Explain {
+                target: ExplainTarget::Panel(OverviewPanel::Ram),
+                scroll: 0,
+            },
+            Scenario::ExplainSwap => Overlay::Explain {
+                target: ExplainTarget::Panel(OverviewPanel::Swap),
+                scroll: 0,
+            },
+            Scenario::ExplainVerdict => Overlay::Explain {
+                target: ExplainTarget::Panel(OverviewPanel::Verdict),
+                scroll: 0,
+            },
+            Scenario::ExplainPressure => Overlay::Explain {
+                target: ExplainTarget::Panel(OverviewPanel::Pressure),
+                scroll: 0,
+            },
+            Scenario::ExplainTunable => Overlay::Explain {
+                target: ExplainTarget::Tunable(crate::platform::TunableId::Swappiness),
+                scroll: 0,
+            },
+            Scenario::ExplainActivity => Overlay::Explain {
+                target: ExplainTarget::Panel(OverviewPanel::Activity),
+                scroll: 0,
+            },
         }
     }
 
@@ -299,7 +373,19 @@ mod render_tests {
             Scenario::CreateSwapActivateOnly,
             Scenario::ProcessDetail,
             Scenario::ProcessDetailConfirmingKill,
-            Scenario::TuningEdit
+            Scenario::TuningEdit,
+            Scenario::Help,
+            Scenario::HelpScrolledToTheEnd,
+            Scenario::ExplainProcess,
+            Scenario::ExplainEndedProcess,
+            Scenario::ExplainDevice,
+            Scenario::ExplainGoneDevice,
+            Scenario::ExplainRam,
+            Scenario::ExplainSwap,
+            Scenario::ExplainVerdict,
+            Scenario::ExplainPressure,
+            Scenario::ExplainActivity,
+            Scenario::ExplainTunable
         )]
         scenario: Scenario,
         #[values((120, 40), (80, 24), (40, 8), (1, 1))] size: (u16, u16),
@@ -440,7 +526,7 @@ mod render_tests {
     #[case::processes_header(Tab::Processes, Scenario::NoOverlay, "PID", (Color::Cyan, Color::Reset, Modifier::BOLD))]
     #[case::processes_selected_row(Tab::Processes, Scenario::NoOverlay, "firefox", (Color::White, Color::DarkGray, Modifier::BOLD))]
     #[case::devices_key(Tab::Devices, Scenario::NoOverlay, " j/k ", KEY_HINT)]
-    #[case::devices_description(Tab::Devices, Scenario::NoOverlay, " deactivate", DIM)]
+    #[case::devices_description(Tab::Devices, Scenario::NoOverlay, " on/off", DIM)]
     #[case::devices_column_header(Tab::Devices, Scenario::NoOverlay, "Path", (Color::DarkGray, Color::Reset, Modifier::BOLD))]
     #[case::overview_label(Tab::Overview, Scenario::NoOverlay, "Devices active: ", DIM)]
     #[case::overview_value(Tab::Overview, Scenario::NoOverlay, "Memory History", STRONG)]
@@ -752,63 +838,50 @@ mod render_tests {
     }
 
     #[rstest]
-    #[case::processes(
-        Tab::Processes,
-        "j/k  navigate   s  sort   g  group   /  filter   Enter  details"
-    )]
-    #[case::devices(
-        Tab::Devices,
-        "a  activate   d  deactivate   r  reset   b  fstab   n  new   j/k  navigate"
-    )]
-    fn tab_and_global_hints_share_one_line_at_120_columns(
-        #[case] tab: Tab,
-        #[case] tab_hints: &str,
-    ) {
-        let state = state_on(tab, Scenario::NoOverlay);
+    #[case::overview(Tab::Overview, "j/k  panel   i  explain")]
+    #[case::processes(Tab::Processes, "j/k  navigate   Enter  details   i  explain")]
+    #[case::devices(Tab::Devices, "j/k  navigate   a/d  on/off   i  explain")]
+    #[case::tuning(Tab::Tuning, "j/k  navigate   Enter  change   s  save on boot")]
+    fn footers_keep_a_few_hints_and_end_with_help(#[case] tab: Tab, #[case] tab_hints: &str) {
+        for (width, height) in [(120, 40), (80, 24)] {
+            let state = state_on(tab, Scenario::NoOverlay);
 
-        let lines = text_lines(&state, 120, 40);
+            let lines = text_lines(&state, width, height);
 
-        let (row, line) = line_with(&lines, tab_hints);
-        assert!(
-            line.contains("q  quit   Tab  next tab   1-4  switch tab"),
-            "{line}"
-        );
-        assert!(lines[row + 1..].iter().all(|line| line.trim().is_empty()));
+            let (row, line) = line_with(&lines, tab_hints);
+            assert!(line.trim_end().ends_with("q  quit   ?  help"), "{line}");
+            assert!(
+                lines[row + 1..].iter().all(|line| line.trim().is_empty()),
+                "{}",
+                lines.join("\n")
+            );
+        }
     }
 
     #[test]
-    fn hints_wrap_onto_a_second_line_only_when_the_width_requires_it() {
+    fn narrow_terminals_drop_tab_hints_before_the_closing_ones() {
         let state = state_on(Tab::Devices, Scenario::NoOverlay);
 
-        let lines = text_lines(&state, 80, 24);
-
-        let (tab_row, tab_line) = line_with(&lines, "navigate");
-        let (global_row, global_line) = line_with(&lines, "q  quit");
-        assert!(!tab_line.contains("q  quit"), "{tab_line}");
-        assert!(global_line.contains("1-4  switch tab"), "{global_line}");
-        assert_eq!(global_row, tab_row + 1, "{}", lines.join("\n"));
-    }
-
-    #[test]
-    fn narrow_terminals_drop_tab_hints_before_the_global_ones() {
-        let state = state_on(Tab::Devices, Scenario::NoOverlay);
-
-        let text = text_lines(&state, 60, 24).join("\n");
+        let text = text_lines(&state, 20, 24).join("\n");
 
         assert!(text.contains("q  quit"), "{text}");
-        assert!(text.contains("1-4  switch tab"), "{text}");
+        assert!(text.contains("?  help"), "{text}");
+        assert!(!text.contains("explain"), "{text}");
     }
 
     #[test]
     fn status_message_wraps_instead_of_being_cut_at_120_columns() {
+        const MESSAGE: &str =
+            "run with sudo to change swap: swapon and swapoff need root, so start swaptop again";
         let mut state = state_on(Tab::Devices, Scenario::NoOverlay);
-        state.set_error("run with sudo to change swap".to_string());
+        state.set_error(MESSAGE.to_string());
 
         let lines = text_lines(&state, 120, 40);
 
-        let (hint_row, _) = line_with(&lines, "navigate");
-        let (error_row, _) = line_with(&lines, "run with sudo to change swap");
+        let (hint_row, _) = line_with(&lines, "on/off");
+        let (error_row, error_line) = line_with(&lines, "run with sudo");
         assert_eq!(error_row, hint_row + 1, "{}", lines.join("\n"));
+        assert!(error_line.contains(MESSAGE), "{error_line}");
     }
 
     #[test]
@@ -833,12 +906,15 @@ mod render_tests {
     }
 
     #[test]
-    fn tab_hints_are_hidden_under_a_modal() {
+    fn the_footer_offers_no_help_under_a_modal_that_owns_the_keyboard() {
         let state = state_on(Tab::Processes, Scenario::ProcessDetail);
 
         let text = text_lines(&state, 120, 40).join("\n");
 
-        assert!(!text.contains("sort") && text.contains("q  quit"), "{text}");
+        assert!(
+            !text.contains("explain") && !text.contains("?  help"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -859,7 +935,10 @@ mod render_tests {
 
         let (_, line) = line_with(&lines, "Enter/Esc");
         assert!(line.contains("Backspace  delete char"), "{line}");
-        assert!(line.contains("q  quit"), "{line}");
+        assert!(
+            !line.contains("q  quit") && !line.contains("?  help"),
+            "{line}"
+        );
     }
 
     #[test]
@@ -1745,5 +1824,360 @@ mod render_tests {
             !text.contains("will be off after the next reboot"),
             "{text}"
         );
+    }
+
+    #[rstest]
+    #[case::overview(Tab::Overview, "Help \u{b7} Overview", "i  explain the selected panel")]
+    #[case::processes(
+        Tab::Processes,
+        "Help \u{b7} Processes",
+        "g  group by app, user or cgroup"
+    )]
+    #[case::devices(
+        Tab::Devices,
+        "Help \u{b7} Devices",
+        "a  activate (swapon), needs root"
+    )]
+    fn help_lists_the_keys_and_the_glossary_of_the_current_tab(
+        #[case] tab: Tab,
+        #[case] title: &str,
+        #[case] key_row: &str,
+    ) {
+        let state = state_on(tab, Scenario::Help);
+
+        for (width, height) in [(120, 40), (80, 24)] {
+            let text = text_lines(&state, width, height).join("\n");
+            let squeezed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+
+            assert!(text.contains(title), "{text}");
+            assert!(
+                squeezed.contains(&key_row.split_whitespace().collect::<Vec<_>>().join(" ")),
+                "{text}"
+            );
+            assert!(text.contains("Esc") && text.contains("scroll"), "{text}");
+        }
+    }
+
+    #[test]
+    fn help_scrolls_to_the_glossary_and_stops_on_the_last_row() {
+        let top = text_lines(&state_on(Tab::Overview, Scenario::Help), 120, 40).join("\n");
+        let end = text_lines(
+            &state_on(Tab::Overview, Scenario::HelpScrolledToTheEnd),
+            120,
+            40,
+        )
+        .join("\n");
+
+        assert!(
+            top.contains("Overview") && top.contains("select a panel"),
+            "{top}"
+        );
+        assert!(!end.contains("select a panel"), "{end}");
+        assert!(end.contains("holds still cost some RAM."), "{end}");
+    }
+
+    #[test]
+    fn the_glossary_is_cut_by_the_size_of_the_terminal_but_scrolling_reaches_it() {
+        let mut state = state_on(Tab::Processes, Scenario::Help);
+        let small = text_lines(&state, 80, 24).join("\n");
+        assert!(!small.contains("OOM score"), "{small}");
+
+        state.overlay = Overlay::Help {
+            scroll: crate::help::line_count(Tab::Processes) - 8,
+        };
+        let scrolled = text_lines(&state, 80, 24).join("\n");
+        assert!(scrolled.contains("OOM score"), "{scrolled}");
+    }
+
+    fn state_with_zram_overflow() -> AppState {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        const MIB: u64 = 1024 * 1024;
+        let mut state = state_on(Tab::Devices, Scenario::NoOverlay);
+        let mut snapshot = make_snapshot();
+        let mut zram = make_device("/dev/zram0");
+        zram.kind = SwapKind::Zram;
+        zram.priority = 100;
+        zram.total = 6 * GIB;
+        zram.used = 6 * GIB;
+        zram.compressed = Some(CompressedSwap {
+            original: 5735 * MIB,
+            ram_used: 1510 * MIB,
+            disksize: Some(6 * GIB),
+            algorithm: Some("zstd".to_string()),
+            incompressible: Some(175_500_000),
+        });
+        snapshot.devices = vec![zram, make_device("/dev/nvme0n1p1")];
+        snapshot.zswap = Some(ZswapStatus {
+            enabled: false,
+            compressor: Some("lzo".to_string()),
+            max_pool_percent: Some(20),
+            pool: None,
+            stored: None,
+        });
+        state.handle_action(Action::UpdateSnapshot(snapshot));
+        state.overlay = Overlay::Explain {
+            target: ExplainTarget::Device {
+                path: "/dev/zram0".into(),
+            },
+            scroll: 0,
+        };
+        state
+    }
+
+    fn scrolled_to(mut state: AppState, scroll: usize) -> AppState {
+        if let Overlay::Explain { target, .. } = state.overlay {
+            state.overlay = Overlay::Explain { target, scroll };
+        }
+        state
+    }
+
+    /// Every page of the popover, top to bottom, as one text with the box edges removed.
+    fn whole_explanation(state: AppState, width: u16, height: u16) -> String {
+        let Overlay::Explain { target, .. } = &state.overlay else {
+            panic!("no explanation is open");
+        };
+        let last_row = crate::app::explain::row_count(&state, target) - 1;
+        let mut pages = Vec::new();
+        let mut state = state;
+        for scroll in (0..=last_row).step_by(3) {
+            state = scrolled_to(state, scroll);
+            pages.push(text_lines(&state, width, height).join("\n"));
+        }
+        pages
+            .join("\n")
+            .replace('\u{2502}', " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn explaining_a_full_zram_shows_the_summary_and_the_verdict_before_the_detail() {
+        let state = state_with_zram_overflow();
+
+        for (width, height) in [(120, 40), (80, 24)] {
+            let text = text_lines(&state, width, height).join("\n");
+
+            assert!(text.contains("/dev/zram0"), "{text}");
+            assert!(
+                text.contains("zram is a swap disk that lives in RAM"),
+                "{text}"
+            );
+            assert!(
+                text.contains("It is full, so the kernel now swaps to"),
+                "{text}"
+            );
+            assert!(text.contains("What it is"), "{text}");
+        }
+    }
+
+    #[test]
+    fn scrolling_the_zram_explanation_reaches_every_part_of_it() {
+        let text = whole_explanation(state_with_zram_overflow(), 80, 24);
+
+        for expected in [
+            "3.8x = 5.6 GiB \u{f7} 1.5 GiB",
+            "Max size 6 GiB (disksize) limits the uncompressed size",
+            "Incompressible pages 167.4 MiB",
+            "zswap (off, compressor lzo, pool of at most 20% of RAM) is a different mechanism",
+            "zram-size in /etc/systemd/zram-generator.conf",
+            "field 1 (orig_data_size) of /sys/block/zram0/mm_stat",
+        ] {
+            assert!(text.contains(expected), "{expected:?} missing:\n{text}");
+        }
+    }
+
+    #[test]
+    fn the_popover_grows_to_the_text_on_a_tall_terminal_and_stops_short_of_the_edges() {
+        let lines = text_lines(&state_with_zram_overflow(), 120, 60);
+
+        let (top, _) = line_with(&lines, "\u{250c} /dev/zram0");
+        let (bottom, _) = line_with(&lines, "scroll");
+        assert!(bottom - top > 30, "{}", lines.join("\n"));
+        assert!(top >= usize::from(TAB_BAR_HEIGHT), "{}", lines.join("\n"));
+        assert!(bottom < lines.len() - 1, "{}", lines.join("\n"));
+    }
+
+    #[test]
+    fn the_concern_of_an_explanation_is_marked_by_its_level() {
+        let state = state_with_zram_overflow();
+
+        let terminal = draw(&state, 120, 40);
+
+        let (foreground, _, _) = style_of(terminal.backend().buffer(), "\u{25b2} It is full");
+        assert_eq!(foreground, Color::Yellow);
+    }
+
+    #[test]
+    fn scrolling_moves_the_text_and_the_footer_names_the_keys() {
+        let top = text_lines(&state_with_zram_overflow(), 120, 40).join("\n");
+        let scrolled = text_lines(&scrolled_to(state_with_zram_overflow(), 20), 120, 40).join("\n");
+
+        assert!(
+            top.contains("zram is a swap disk that lives in RAM and stores"),
+            "{top}"
+        );
+        assert!(
+            !scrolled.contains("zram is a swap disk that lives in RAM and stores"),
+            "{scrolled}"
+        );
+        assert!(
+            scrolled.contains("j/k") && scrolled.contains("Esc"),
+            "{scrolled}"
+        );
+    }
+
+    #[rstest]
+    #[case::ram(Scenario::ExplainRam, "RAM", "MemAvailable")]
+    #[case::swap(Scenario::ExplainSwap, "Swap used", "/proc/swaps")]
+    #[case::verdict(Scenario::ExplainVerdict, "Verdict", "/proc/vmstat")]
+    #[case::pressure(Scenario::ExplainPressure, "Pressure (PSI)", "/proc/pressure/memory")]
+    #[case::activity(Scenario::ExplainActivity, "Swap activity", "pswpin")]
+    fn each_overview_panel_explains_itself_and_names_its_source(
+        #[case] scenario: Scenario,
+        #[case] title: &str,
+        #[case] source: &str,
+    ) {
+        let state = state_on(Tab::Overview, scenario);
+
+        let top = text_lines(&state, 120, 40).join("\n");
+        let whole = whole_explanation(state, 120, 40);
+
+        assert!(top.contains(title), "{top}");
+        assert!(whole.contains("Where the numbers come from"), "{whole}");
+        assert!(whole.contains(source), "{whole}");
+    }
+
+    #[test]
+    fn explaining_a_process_gives_its_name_and_pid() {
+        let state = state_on(Tab::Processes, Scenario::ExplainProcess);
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(text.contains("firefox (PID 42)"), "{text}");
+        assert!(text.contains("sits in swap"), "{text}");
+    }
+
+    #[rstest]
+    #[case::process(Scenario::ExplainEndedProcess, Tab::Processes, "PID 9999")]
+    #[case::device(Scenario::ExplainGoneDevice, Tab::Devices, "/dev/gone")]
+    fn an_explanation_of_something_that_vanished_says_so(
+        #[case] scenario: Scenario,
+        #[case] tab: Tab,
+        #[case] title: &str,
+    ) {
+        let text = text_lines(&state_on(tab, scenario), 120, 40).join("\n");
+
+        assert!(
+            text.contains(title) && text.contains("no longer in"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_overview_marks_the_focused_panel() {
+        let mut state = state_on(Tab::Overview, Scenario::NoOverlay);
+        let marker = design::FOCUS_MARKER;
+
+        let verdict_text = text_lines(&state, 120, 40).join("\n");
+        assert!(
+            verdict_text.contains(&format!("{marker} Verdict")),
+            "{verdict_text}"
+        );
+
+        state.overview_panel = OverviewPanel::Ram;
+        let ram_text = text_lines(&state, 120, 40);
+        assert!(
+            ram_text[7].starts_with(marker) || ram_text.iter().any(|line| line.starts_with(marker)),
+            "{ram_text:?}"
+        );
+        assert!(!ram_text.join("\n").contains(&format!("{marker} Verdict")));
+    }
+
+    #[test]
+    fn explaining_a_tuning_setting_gives_its_values_and_how_to_change_it() {
+        let state = state_on(Tab::Tuning, Scenario::ExplainTunable);
+
+        let whole = whole_explanation(state, 120, 40);
+
+        for expected in [
+            "vm.swappiness",
+            "Current 60. Default 60. swaptop accepts 0 to 200.",
+            "Current: /proc/sys/vm/swappiness.",
+            "Enter changes it",
+        ] {
+            assert!(whole.contains(expected), "{expected:?} missing:\n{whole}");
+        }
+    }
+
+    #[rstest]
+    #[case::tuning(
+        Tab::Tuning,
+        "Help \u{b7} Tuning",
+        "Enter change the value, needs root"
+    )]
+    fn help_covers_the_tuning_tab(#[case] tab: Tab, #[case] title: &str, #[case] key_row: &str) {
+        let state = state_on(tab, Scenario::Help);
+
+        let text = text_lines(&state, 120, 40).join("\n");
+        let squeezed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+
+        assert!(text.contains(title), "{text}");
+        assert!(squeezed.contains(key_row), "{text}");
+        assert!(text.contains("Glossary"), "{text}");
+    }
+
+    #[test]
+    fn the_popovers_leave_the_tab_bar_and_the_footer_visible_on_a_tall_enough_terminal() {
+        for scenario in [Scenario::Help, Scenario::ExplainVerdict] {
+            let lines = text_lines(&state_on(Tab::Overview, scenario), 100, 24);
+
+            assert!(lines[1].contains("1:Overview"), "{}", lines.join("\n"));
+            assert!(lines[23].contains("scroll"), "{}", lines.join("\n"));
+        }
+    }
+
+    #[test]
+    fn an_explanation_that_shrank_under_a_stale_scroll_still_shows_its_text() {
+        let mut state = state_on(Tab::Processes, Scenario::ExplainEndedProcess);
+        state.overlay = Overlay::Explain {
+            target: ExplainTarget::Process { pid: 9999 },
+            scroll: 500,
+        };
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(text.contains("no longer in the process table"), "{text}");
+    }
+
+    #[test]
+    fn the_compact_overview_marks_the_focused_segment_of_the_metrics_line() {
+        let mut state = state_on(Tab::Overview, Scenario::NoOverlay);
+        let marker = design::FOCUS_MARKER;
+
+        state.overview_panel = OverviewPanel::Pressure;
+        let pressure = text_lines(&state, 80, 24).join("\n");
+        assert!(pressure.contains(&format!("{marker}PSI")), "{pressure}");
+        assert!(
+            !pressure.contains(&format!("{marker}swap in")),
+            "{pressure}"
+        );
+
+        state.overview_panel = OverviewPanel::Activity;
+        let activity = text_lines(&state, 80, 24).join("\n");
+        assert!(activity.contains(&format!("{marker}swap in")), "{activity}");
+        assert!(!activity.contains(&format!("{marker}PSI")), "{activity}");
+    }
+
+    #[rstest]
+    #[case::tall(60, true)]
+    #[case::compact(24, true)]
+    #[case::short(14, false)]
+    fn the_overview_says_whether_the_metrics_panels_fit(#[case] rows: u16, #[case] expected: bool) {
+        let state = state_on(Tab::Overview, Scenario::NoOverlay);
+
+        let visible = overview_metrics_visible(Rect::new(0, 0, 120, rows), &state);
+
+        assert_eq!(visible, expected);
     }
 }

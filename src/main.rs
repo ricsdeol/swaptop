@@ -21,6 +21,8 @@ mod app;
 mod cli;
 mod commands;
 mod create_swap;
+mod format;
+mod help;
 mod input;
 mod platform;
 mod platform_bridge;
@@ -125,6 +127,8 @@ async fn run(
                     bridge.send(command)?;
                 }
                 if state.take_redraw() {
+                    let screen = ratatui::layout::Rect::from(terminal.size()?);
+                    state.set_overview_metrics_visible(ui::overview_metrics_visible(screen, &state));
                     terminal.draw(|frame| ui::render(frame, &state))?;
                 }
                 continue;

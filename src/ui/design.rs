@@ -3,6 +3,29 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 
 use crate::app::verdict::PressureLevel;
+use crate::format::NOTICEABLE_RATE_BYTES_PER_SEC;
+
+/// Where a popover may sit: below the tab bar and above the footer when the terminal has the
+/// rows for it, and over everything but one row at each edge when it does not. The footer
+/// is at most two rows tall (a longer status message is cut), and both are kept free.
+pub fn popover_area(frame: Rect) -> Rect {
+    const MIN_ROWS_BELOW_TAB_BAR: u16 = 10;
+    let tab_bar = super::TAB_BAR_HEIGHT;
+    let footer = super::statusbar::MAX_HINT_ROWS;
+    let (top, bottom) = if frame.height >= tab_bar + footer + MIN_ROWS_BELOW_TAB_BAR {
+        (tab_bar, footer)
+    } else {
+        (1, 1)
+    };
+    Rect {
+        y: frame.y + top.min(frame.height),
+        height: frame.height.saturating_sub(top + bottom),
+        ..frame
+    }
+}
+
+/// Marks the focused panel of the Overview.
+pub const FOCUS_MARKER: &str = "\u{25b8}";
 
 /// Vertical gap between the main chrome sections (tab bar ↕ content ↕ status bar).
 /// Must be ≥ 2 so that INNER_GAP = OUTER_GAP / 2 ≥ 1.
@@ -209,31 +232,17 @@ pub fn gauge_label(fill: Color, on_fill: bool) -> Style {
         .add_modifier(Modifier::BOLD)
 }
 
-/// Human readable size of a byte count.
-pub fn format_bytes(bytes: u64) -> String {
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "the formatted size has three significant digits, far fewer than f64 holds"
-    )]
-    human_bytes::human_bytes(bytes as f64)
-}
+pub use crate::format::format_bytes;
 
 pub fn format_rate(rate: Option<f64>) -> String {
-    match rate {
-        None => "-".to_string(),
-        Some(rate) if rate.abs() < 1.0 => "0 B/s".to_string(),
-        Some(rate) => {
-            let sign = if rate > 0.0 { '+' } else { '-' };
-            format!("{sign}{}/s", human_bytes::human_bytes(rate.abs()))
-        }
-    }
+    rate.map_or_else(|| "-".to_string(), crate::format::format_signed_rate)
 }
 
 /// Swap growing is a warning, swap coming back to RAM is good news, the rest is plain.
 pub fn rate(bytes_per_second: Option<f64>) -> Style {
     match bytes_per_second {
-        Some(rate) if rate >= 1.0 => warning(),
-        Some(rate) if rate <= -1.0 => success(),
+        Some(rate) if rate >= NOTICEABLE_RATE_BYTES_PER_SEC => warning(),
+        Some(rate) if rate <= -NOTICEABLE_RATE_BYTES_PER_SEC => success(),
         Some(_) => body(),
         None => dim(),
     }

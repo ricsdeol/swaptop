@@ -35,7 +35,6 @@ pub fn hints(state: &AppState) -> &'static [Hint] {
             ("j/k", "navigate"),
             ("Enter", "change"),
             ("s", "save on boot"),
-            ("u", "undo"),
         ]
     }
 }

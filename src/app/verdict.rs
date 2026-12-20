@@ -53,6 +53,16 @@ pub struct Verdict {
     pub kind: VerdictKind,
 }
 
+impl PressureLevel {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Watch => "watch",
+            Self::High => "high",
+        }
+    }
+}
+
 impl Verdict {
     /// First match wins, worst first. Swap is assumed to fill at the swap-out rate: pages read
     /// back often stay in the swap cache and keep their slot, so swap-in does not offset it.
@@ -68,15 +78,14 @@ impl Verdict {
         {
             return Self::new(PressureLevel::High, VerdictKind::Exhausting { minutes });
         }
-        if full >= PSI_FULL_HIGH_PERCENT || some >= PSI_SOME_HIGH_PERCENT {
+        let psi = psi_level(some, full);
+        if psi == PressureLevel::High {
             return Self::new(
                 PressureLevel::High,
                 VerdictKind::MemoryShort { swap_in_use },
             );
         }
-        let swapping_in = activity
-            .is_some_and(|activity| activity.average.swap_in >= SWAP_IN_WATCH_PAGES_PER_SEC);
-        if swapping_in || some >= PSI_SOME_WATCH_PERCENT {
+        if is_swapping_in(activity) || psi == PressureLevel::Watch {
             let kind = if swap_in_use {
                 VerdictKind::SwapActive
             } else {
@@ -104,6 +113,22 @@ impl Verdict {
     fn new(level: PressureLevel, kind: VerdictKind) -> Self {
         Self { level, kind }
     }
+}
+
+/// How worrying the memory pressure alone is, from the `avg10` figures in percent.
+pub fn psi_level(some_avg10: f64, full_avg10: f64) -> PressureLevel {
+    if full_avg10 >= PSI_FULL_HIGH_PERCENT || some_avg10 >= PSI_SOME_HIGH_PERCENT {
+        PressureLevel::High
+    } else if some_avg10 >= PSI_SOME_WATCH_PERCENT {
+        PressureLevel::Watch
+    } else {
+        PressureLevel::Ok
+    }
+}
+
+/// Whether the average swap-in rate counts as swap being active.
+pub fn is_swapping_in(activity: Option<&SwapActivity>) -> bool {
+    activity.is_some_and(|activity| activity.average.swap_in >= SWAP_IN_WATCH_PAGES_PER_SEC)
 }
 
 fn minutes_until_full(activity: &SwapActivity, swap: &SwapInfo) -> Option<u64> {

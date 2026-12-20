@@ -49,6 +49,8 @@ pub enum OverlayContext {
     ConfirmOffDelete(ConfirmOffDelete),
     CreateSwap(CreateSwapContext),
     ProcessDetail { pid: u32, confirm_kill: bool },
+    Help,
+    Explain,
     TuningEdit,
 }
 
@@ -105,6 +107,8 @@ impl KeyContext {
                 pid: *pid,
                 confirm_kill: *confirm_kill,
             },
+            Overlay::Help { .. } => OverlayContext::Help,
+            Overlay::Explain { .. } => OverlayContext::Explain,
             Overlay::TuningEdit(_) => OverlayContext::TuningEdit,
         };
 
@@ -144,6 +148,8 @@ pub fn resolve_key(key: KeyEvent, key_context: &KeyContext) -> Option<Action> {
         OverlayContext::ProcessDetail { pid, confirm_kill } => {
             process_detail_key(key.code, *pid, *confirm_kill)
         }
+        OverlayContext::Help => help_key(key.code),
+        OverlayContext::Explain => explain_key(key.code),
         OverlayContext::TuningEdit => tuning_edit_key(key.code),
     }
 }
@@ -156,12 +162,18 @@ fn resolve_screen_key(key: KeyEvent, key_context: &KeyContext) -> Option<Action>
         KeyCode::Char('1') => return Some(Action::SelectTab(Tab::Overview)),
         KeyCode::Char('2') => return Some(Action::SelectTab(Tab::Processes)),
         KeyCode::Char('3') => return Some(Action::SelectTab(Tab::Devices)),
+        KeyCode::Char('?') => return Some(Action::OpenHelp),
         KeyCode::Char('4') => return Some(Action::SelectTab(Tab::Tuning)),
         _ => {}
     }
 
     match key_context.active_tab {
-        Tab::Overview => None,
+        Tab::Overview => match key.code {
+            KeyCode::Char('j') | KeyCode::Down => Some(Action::OverviewPanelDown),
+            KeyCode::Char('k') | KeyCode::Up => Some(Action::OverviewPanelUp),
+            KeyCode::Char('i') => Some(Action::ExplainSelected),
+            _ => None,
+        },
         Tab::Processes => match key.code {
             KeyCode::Char('j') | KeyCode::Down => Some(Action::NavigateDown),
             KeyCode::Char('k') | KeyCode::Up => Some(Action::NavigateUp),
@@ -171,6 +183,7 @@ fn resolve_screen_key(key: KeyEvent, key_context: &KeyContext) -> Option<Action>
             KeyCode::Right => Some(Action::ExpandSelectedGroup),
             KeyCode::Left => Some(Action::CollapseSelectedGroup),
             KeyCode::Enter => Some(Action::OpenSelectedProcessDetail),
+            KeyCode::Char('i') => Some(Action::ExplainSelected),
             _ => None,
         },
         Tab::Devices => handle_devices_key(key.code, &key_context.device, key_context.is_root),
@@ -182,6 +195,7 @@ fn handle_tuning_key(code: KeyCode, is_root: bool) -> Option<Action> {
     let edit_action = match code {
         KeyCode::Char('j') | KeyCode::Down => return Some(Action::TuningDown),
         KeyCode::Char('k') | KeyCode::Up => return Some(Action::TuningUp),
+        KeyCode::Char('i') => return Some(Action::ExplainSelected),
         KeyCode::Enter => Action::TuningStartEdit,
         KeyCode::Char('s') => Action::TuningPersist,
         KeyCode::Char('u') => Action::TuningUndo,
@@ -211,6 +225,28 @@ fn filter_key(code: KeyCode) -> Option<Action> {
         KeyCode::Esc | KeyCode::Enter => Some(Action::ExitFilterMode),
         KeyCode::Backspace => Some(Action::FilterBackspace),
         KeyCode::Char(character) => Some(Action::FilterChar(character)),
+        _ => None,
+    }
+}
+
+fn help_key(code: KeyCode) -> Option<Action> {
+    match code {
+        KeyCode::Esc | KeyCode::Char('?' | 'q') => Some(Action::CloseHelp),
+        KeyCode::Char('j') | KeyCode::Down => Some(Action::HelpScroll(1)),
+        KeyCode::Char('k') | KeyCode::Up => Some(Action::HelpScroll(-1)),
+        KeyCode::PageDown => Some(Action::HelpScroll(crate::help::PAGE_ROWS)),
+        KeyCode::PageUp => Some(Action::HelpScroll(-crate::help::PAGE_ROWS)),
+        _ => None,
+    }
+}
+
+fn explain_key(code: KeyCode) -> Option<Action> {
+    match code {
+        KeyCode::Esc | KeyCode::Char('i' | 'q') => Some(Action::CloseExplain),
+        KeyCode::Char('j') | KeyCode::Down => Some(Action::ExplainScroll(1)),
+        KeyCode::Char('k') | KeyCode::Up => Some(Action::ExplainScroll(-1)),
+        KeyCode::PageDown => Some(Action::ExplainScroll(crate::help::PAGE_ROWS)),
+        KeyCode::PageUp => Some(Action::ExplainScroll(-crate::help::PAGE_ROWS)),
         _ => None,
     }
 }
@@ -310,6 +346,7 @@ fn handle_devices_key(code: KeyCode, device: &DeviceContext, is_root: bool) -> O
                 requires_root()
             }
         }
+        KeyCode::Char('i') => Some(Action::ExplainSelected),
         _ => None,
     }
 }
@@ -515,10 +552,59 @@ mod tests {
 
     #[test]
     fn process_tab_keys_only_fire_on_process_tab() {
-        let on_processes = resolve_key_in_tab(key(KeyCode::Char('j')), Tab::Processes, false);
-        assert!(matches!(on_processes, Some(Action::NavigateDown)));
-        let on_overview = resolve_key_in_tab(key(KeyCode::Char('j')), Tab::Overview, false);
+        let down = resolve_key_in_tab(key(KeyCode::Char('j')), Tab::Processes, false);
+        assert!(matches!(down, Some(Action::NavigateDown)));
+        let up = resolve_key_in_tab(key(KeyCode::Char('k')), Tab::Processes, false);
+        assert!(matches!(up, Some(Action::NavigateUp)));
+        let on_processes = resolve_key_in_tab(key(KeyCode::Char('s')), Tab::Processes, false);
+        assert!(matches!(on_processes, Some(Action::SortBy(_))));
+        let on_overview = resolve_key_in_tab(key(KeyCode::Char('s')), Tab::Overview, false);
         assert!(on_overview.is_none());
+    }
+
+    #[rstest::rstest]
+    #[case::down_letter(KeyCode::Char('j'), "HelpScroll(1)")]
+    #[case::down_arrow(KeyCode::Down, "HelpScroll(1)")]
+    #[case::up_letter(KeyCode::Char('k'), "HelpScroll(-1)")]
+    #[case::up_arrow(KeyCode::Up, "HelpScroll(-1)")]
+    #[case::page_down(KeyCode::PageDown, "HelpScroll(10)")]
+    #[case::page_up(KeyCode::PageUp, "HelpScroll(-10)")]
+    #[case::escape(KeyCode::Esc, "CloseHelp")]
+    #[case::question_mark(KeyCode::Char('?'), "CloseHelp")]
+    #[case::q(KeyCode::Char('q'), "CloseHelp")]
+    fn the_help_keys_scroll_and_close(#[case] code: KeyCode, #[case] expected: &str) {
+        let action = resolve_key(key(code), &context(Tab::Overview, OverlayContext::Help));
+        assert_eq!(format!("{action:?}"), format!("Some({expected})"));
+    }
+
+    #[rstest::rstest]
+    #[case::down_letter(KeyCode::Char('j'), "ExplainScroll(1)")]
+    #[case::down_arrow(KeyCode::Down, "ExplainScroll(1)")]
+    #[case::up_letter(KeyCode::Char('k'), "ExplainScroll(-1)")]
+    #[case::up_arrow(KeyCode::Up, "ExplainScroll(-1)")]
+    #[case::page_down(KeyCode::PageDown, "ExplainScroll(10)")]
+    #[case::page_up(KeyCode::PageUp, "ExplainScroll(-10)")]
+    #[case::escape(KeyCode::Esc, "CloseExplain")]
+    #[case::i(KeyCode::Char('i'), "CloseExplain")]
+    #[case::q(KeyCode::Char('q'), "CloseExplain")]
+    fn the_explanation_keys_scroll_and_close(#[case] code: KeyCode, #[case] expected: &str) {
+        let action = resolve_key(key(code), &context(Tab::Overview, OverlayContext::Explain));
+        assert_eq!(format!("{action:?}"), format!("Some({expected})"));
+    }
+
+    #[rstest::rstest]
+    #[case::down(KeyCode::Char('j'), "OverviewPanelDown")]
+    #[case::down_arrow(KeyCode::Down, "OverviewPanelDown")]
+    #[case::up(KeyCode::Char('k'), "OverviewPanelUp")]
+    #[case::up_arrow(KeyCode::Up, "OverviewPanelUp")]
+    #[case::explain(KeyCode::Char('i'), "ExplainSelected")]
+    #[case::help(KeyCode::Char('?'), "OpenHelp")]
+    fn the_overview_keys_move_the_focus_and_open_the_popovers(
+        #[case] code: KeyCode,
+        #[case] expected: &str,
+    ) {
+        let action = resolve_key_in_tab(key(code), Tab::Overview, false);
+        assert_eq!(format!("{action:?}"), format!("Some({expected})"));
     }
 
     #[test]

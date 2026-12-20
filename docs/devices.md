@@ -149,9 +149,9 @@ The Used column and the stored size can differ: Used counts swap slots from
 
 ## Footer hints
 
-The tab hints (`a activate`, `d deactivate`, `r reset`, `b fstab`, `n new`, `j/k navigate`)
-and the global ones (`q quit`, `Tab next tab`, `1-4 switch tab`) share the status
-bar. They sit on one line when they fit (120 columns) and wrap to the next line only
+The tab hints (`j/k navigate`, `a/d on/off`, `i explain`) and the closing ones
+(`q quit`, `? help`) share the status bar; `r`, `b`, `n` and the other keys are in the help
+(`?`, see [help.md](help.md)). They sit on one line when they fit (120 columns) and wrap to the next line only
 when the width requires it, with no blank line between them.
 
 ![Devices tab at 40x8](screenshots/issue-20/devices-40x8.png)

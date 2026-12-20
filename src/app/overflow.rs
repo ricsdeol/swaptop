@@ -1,7 +1,7 @@
 use crate::platform::SwapDevice;
 
 /// Usage at which the kernel is treated as about to skip a device for the next one.
-const FULL_PERCENT: u64 = 95;
+pub(crate) const FULL_PERCENT: u64 = 95;
 
 /// Some swap areas of the top priority are full, so their share of the new pages goes elsewhere.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,7 +49,7 @@ pub fn find_overflow(devices: &[SwapDevice]) -> Option<Overflow<'_>> {
     Some(Overflow { full, next })
 }
 
-fn is_full(device: &SwapDevice) -> bool {
+pub(crate) fn is_full(device: &SwapDevice) -> bool {
     device.total > 0
         && u128::from(device.used) * 100 >= u128::from(device.total) * u128::from(FULL_PERCENT)
 }

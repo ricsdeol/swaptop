@@ -8,6 +8,7 @@ use crate::create_swap::CreateSwapModal;
 use crate::platform::{BootOrigins, Capabilities, ProcessRow, SwapDevice, SwapInfo, ZswapStatus};
 
 pub use boot::BootStatus;
+pub use help::{ExplainTarget, OverviewPanel};
 pub use memory_health::MemoryHealth;
 pub use overflow::{Overflow, find_overflow};
 pub use process_groups::{GroupBy, ProcessGroup, ProcessSummary};
@@ -49,6 +50,16 @@ pub enum Overlay {
     ProcessDetail {
         pid: u32,
         confirm_kill: bool,
+    },
+    /// The key reference of the active tab, scrolled `scroll` rows down.
+    Help {
+        scroll: usize,
+    },
+    /// What the selected element means and whether its value is worrying, scrolled `scroll`
+    /// rows down.
+    Explain {
+        target: ExplainTarget,
+        scroll: usize,
     },
     /// The value being typed for the selected setting of the Tuning tab.
     TuningEdit(String),
@@ -95,6 +106,10 @@ pub struct AppState {
     pub swap_history: UsageHistory,
     pub health: MemoryHealth,
     pub verdict: Option<Verdict>,
+    /// The Overview panel `i` explains.
+    pub overview_panel: OverviewPanel,
+    /// False when the terminal is too short to show the Pressure and Activity panels.
+    overview_metrics_visible: bool,
     pub max_history: usize,
     pub current: Option<MemoryUsage>,
     pub devices: Vec<SwapDevice>,
@@ -142,6 +157,8 @@ impl AppState {
             swap_history: UsageHistory::default(),
             health: MemoryHealth::default(),
             verdict: None,
+            overview_panel: OverviewPanel::default(),
+            overview_metrics_visible: true,
             max_history: 3600,
             current: None,
             devices: Vec::new(),
@@ -471,6 +488,14 @@ impl AppState {
             Action::KillProcessResult { pid, result } => {
                 self.handle_kill_process_result(pid, result);
             }
+            Action::OpenHelp => self.handle_open_help(),
+            Action::CloseHelp => self.handle_close_help(),
+            Action::HelpScroll(delta) => self.handle_help_scroll(delta),
+            Action::ExplainSelected => self.handle_explain_selected(),
+            Action::CloseExplain => self.handle_close_explain(),
+            Action::ExplainScroll(delta) => self.handle_explain_scroll(delta),
+            Action::OverviewPanelUp => self.handle_move_overview_panel(-1),
+            Action::OverviewPanelDown => self.handle_move_overview_panel(1),
             Action::RequestBootEntry => self.handle_request_boot_entry(),
             Action::ToggleConfirmRemoveFstabLine => self.handle_toggle_remove_fstab_line(),
             Action::UpdateBootOrigins(origins) => self.boot_origins = origins,
@@ -494,6 +519,8 @@ impl AppState {
 mod boot;
 mod create_swap;
 mod devices;
+pub(crate) mod explain;
+pub(crate) mod help;
 pub(crate) mod memory_health;
 mod overflow;
 mod process_groups;

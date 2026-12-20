@@ -158,6 +158,17 @@ pub enum Action {
         pid: u32,
         result: Result<(), String>,
     },
+    OpenHelp,
+    CloseHelp,
+    /// Rows to scroll the help by; negative scrolls up.
+    HelpScroll(i16),
+    /// Opens the explanation of what is selected on the active tab.
+    ExplainSelected,
+    CloseExplain,
+    /// Rows to scroll the explanation by; negative scrolls up.
+    ExplainScroll(i16),
+    OverviewPanelUp,
+    OverviewPanelDown,
     /// `b` on the Devices tab: asks to add the selected device to `/etc/fstab`, or to remove it.
     RequestBootEntry,
     ToggleConfirmRemoveFstabLine,

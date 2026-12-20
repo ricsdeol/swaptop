@@ -61,25 +61,19 @@ fn render_filter_bar(frame: &mut Frame, area: Rect, state: &AppState) {
 }
 
 pub fn hints(state: &AppState) -> &'static [Hint] {
-    if matches!(state.overlay, Overlay::Filter) {
-        &[("Enter/Esc", "exit filter"), ("Backspace", "delete char")]
-    } else if !state.is_grouped() {
-        &[
-            ("j/k", "navigate"),
-            ("s", "sort"),
-            ("g", "group"),
-            ("/", "filter"),
-            ("Enter", "details"),
-        ]
-    } else {
+    if state.is_grouped() {
         &[
             ("j/k", "navigate"),
             ("Enter", "expand/details"),
-            ("s", "sort"),
-            ("g", "group"),
-            ("/", "filter"),
+            ("i", "explain"),
         ]
+    } else {
+        &[("j/k", "navigate"), ("Enter", "details"), ("i", "explain")]
     }
+}
+
+pub fn filter_hints() -> &'static [Hint] {
+    &[("Enter/Esc", "exit filter"), ("Backspace", "delete char")]
 }
 
 fn render_platform_banner(frame: &mut Frame, area: Rect) {
