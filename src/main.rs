@@ -37,9 +37,22 @@ use platform_bridge::{BridgeClosed, PlatformBridge};
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    if cli::parse_args(std::env::args().skip(1)) == cli::CliRequest::PrintVersion {
-        println!("{}", cli::VERSION_LINE);
-        return Ok(());
+    match cli::parse_args(std::env::args().skip(1)) {
+        cli::CliRequest::RunTui => {}
+        cli::CliRequest::PrintVersion => {
+            println!("{}", cli::VERSION_LINE);
+            return Ok(());
+        }
+        cli::CliRequest::PrintHelp => {
+            println!("{}", cli::HELP);
+            return Ok(());
+        }
+        cli::CliRequest::UnknownArgument(argument) => {
+            eprintln!(
+                "swaptop: unknown argument '{argument}'\nTry 'swaptop --help' for more information."
+            );
+            std::process::exit(2);
+        }
     }
 
     color_eyre::install()?;
