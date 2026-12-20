@@ -1,9 +1,10 @@
 use super::{
-    Assessment, CONFUSING_TERMS, Explanation, HOW_IT_ADDS_UP, NOTICEABLE_RATE_BYTES_PER_SEC,
-    RIGHT_NOW, SOURCES, Section, WHAT_IT_IS, WHAT_TO_DO, format_bytes, gone, percent,
+    Assessment, CONFUSING_TERMS, Explanation, HOW_IT_ADDS_UP, RIGHT_NOW, SOURCES, Section,
+    WHAT_IT_IS, WHAT_TO_DO, gone, percent,
 };
 use crate::app::AppState;
 use crate::app::verdict::PressureLevel;
+use crate::format::{NOTICEABLE_RATE_BYTES_PER_SEC, format_bytes, format_signed_rate};
 use crate::platform::ProcessRow;
 
 pub(super) fn explain_process(state: &AppState, pid: u32) -> Explanation {
@@ -28,7 +29,7 @@ pub(super) fn explain_process(state: &AppState, pid: u32) -> Explanation {
     numbers.push(match rate {
         Some(rate) => format!(
             "Swap \u{394} {} = (its swap now \u{2212} its swap one sample ago) \u{f7} the seconds between them.",
-            super::format_signed_rate(rate)
+            format_signed_rate(rate)
         ),
         None => "Swap \u{394} is (its swap now \u{2212} its swap one sample ago) \u{f7} the seconds between them. It needs two samples, so it shows a dash for now.".to_string(),
     });

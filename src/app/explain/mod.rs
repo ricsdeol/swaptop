@@ -13,9 +13,6 @@ use crate::app::verdict::PressureLevel;
 use crate::app::{AppState, ExplainTarget, OverviewPanel};
 use crate::help::wrap;
 
-/// A swap rate below this, in either direction, counts as steady.
-pub const NOTICEABLE_RATE_BYTES_PER_SEC: f64 = 1.0;
-
 /// Columns of text in the popover; the text is wrapped to this width here, not when drawing,
 /// so the reducer knows how many rows there are to scroll through.
 pub const TEXT_WIDTH: usize = 64;
@@ -179,23 +176,6 @@ fn waiting(title: &str) -> Explanation {
         assessment: Assessment::ok(WAITING),
         sections: vec![],
     }
-}
-
-pub(super) fn format_bytes(bytes: u64) -> String {
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "the formatted size has three significant digits, far fewer than f64 holds"
-    )]
-    human_bytes::human_bytes(bytes as f64)
-}
-
-/// A swap rate with its sign, as the Swap delta column shows it.
-pub(super) fn format_signed_rate(rate: f64) -> String {
-    if rate.abs() < NOTICEABLE_RATE_BYTES_PER_SEC {
-        return "0 B/s".to_string();
-    }
-    let sign = if rate > 0.0 { '+' } else { '-' };
-    format!("{sign}{}/s", human_bytes::human_bytes(rate.abs()))
 }
 
 /// `part` as a whole percentage of `whole`; zero when there is no whole.

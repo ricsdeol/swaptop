@@ -1,10 +1,11 @@
 use super::{
     Assessment, CONFUSING_TERMS, Explanation, HOW_IT_ADDS_UP, RIGHT_NOW, SOURCES, Section,
-    WHAT_IT_IS, WHAT_TO_DO, format_bytes, percent,
+    WHAT_IT_IS, WHAT_TO_DO, percent,
 };
 use crate::app::overflow::{FULL_PERCENT, Overflow, find_overflow, is_full};
 use crate::app::verdict::PressureLevel;
 use crate::app::{AppState, BootStatus};
+use crate::format::format_bytes;
 use crate::platform::{BootOrigin, CompressedSwap, SwapDevice, SwapKind, ZswapStatus};
 
 const GIB: u64 = 1024 * 1024 * 1024;

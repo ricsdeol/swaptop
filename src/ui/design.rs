@@ -2,8 +2,8 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 
-use crate::app::explain::NOTICEABLE_RATE_BYTES_PER_SEC;
 use crate::app::verdict::PressureLevel;
+use crate::format::NOTICEABLE_RATE_BYTES_PER_SEC;
 
 /// Marks the focused panel of the Overview.
 pub const FOCUS_MARKER: &str = "\u{25b8}";
@@ -213,24 +213,10 @@ pub fn gauge_label(fill: Color, on_fill: bool) -> Style {
         .add_modifier(Modifier::BOLD)
 }
 
-/// Human readable size of a byte count.
-pub fn format_bytes(bytes: u64) -> String {
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "the formatted size has three significant digits, far fewer than f64 holds"
-    )]
-    human_bytes::human_bytes(bytes as f64)
-}
+pub use crate::format::format_bytes;
 
 pub fn format_rate(rate: Option<f64>) -> String {
-    match rate {
-        None => "-".to_string(),
-        Some(rate) if rate.abs() < NOTICEABLE_RATE_BYTES_PER_SEC => "0 B/s".to_string(),
-        Some(rate) => {
-            let sign = if rate > 0.0 { '+' } else { '-' };
-            format!("{sign}{}/s", human_bytes::human_bytes(rate.abs()))
-        }
-    }
+    rate.map_or_else(|| "-".to_string(), crate::format::format_signed_rate)
 }
 
 /// Swap growing is a warning, swap coming back to RAM is good news, the rest is plain.

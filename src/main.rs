@@ -21,6 +21,7 @@ mod app;
 mod cli;
 mod commands;
 mod create_swap;
+mod format;
 mod help;
 mod input;
 mod platform;

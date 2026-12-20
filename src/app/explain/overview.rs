@@ -1,6 +1,6 @@
 use super::{
     Assessment, CONFUSING_TERMS, Explanation, HOW_IT_ADDS_UP, RIGHT_NOW, SOURCES, Section,
-    WHAT_IT_IS, WHAT_TO_DO, format_bytes, percent, waiting,
+    WHAT_IT_IS, WHAT_TO_DO, percent, waiting,
 };
 use crate::app::AppState;
 use crate::app::overflow::find_overflow;
@@ -8,6 +8,7 @@ use crate::app::verdict::{
     EXHAUSTION_MINUTES, PSI_FULL_HIGH_PERCENT, PSI_SOME_HIGH_PERCENT, PSI_SOME_WATCH_PERCENT,
     PressureLevel, SWAP_IN_WATCH_PAGES_PER_SEC, VerdictKind, is_swapping_in, psi_level,
 };
+use crate::format::format_bytes;
 use crate::platform::SwapKind;
 
 pub(super) fn explain_ram(state: &AppState) -> Explanation {
