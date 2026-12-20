@@ -74,6 +74,7 @@ async fn main() -> Result<()> {
         swap: backend.system_swap()?,
         devices: backend.swap_devices()?,
         processes: vec![],
+        zswap: backend.zswap_status(),
     };
     state.handle_action(Action::UpdateSnapshot(snapshot));
 

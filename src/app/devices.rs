@@ -326,6 +326,7 @@ mod tests {
             priority: 0,
             kind: SwapKind::File,
             active: true,
+            compressed: None,
         }];
         state.selected_device = 0;
         state.handle_action(Action::RequestConfirmOffDelete);
@@ -349,6 +350,7 @@ mod tests {
             priority: 0,
             kind: SwapKind::File,
             active: true,
+            compressed: None,
         }];
         state.selected_device = 0;
         state.handle_action(Action::RequestConfirmOffDelete);
@@ -369,6 +371,7 @@ mod tests {
             priority: 0,
             kind: SwapKind::File,
             active: true,
+            compressed: None,
         }];
         state.selected_device = 0;
         state.handle_action(Action::RequestConfirmOffDelete);
