@@ -86,4 +86,4 @@ creation will likely stay unavailable there.
 
 ## License
 
-MIT
+MIT, see [LICENSE](LICENSE).
