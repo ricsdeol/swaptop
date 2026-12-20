@@ -88,6 +88,9 @@ impl Verdict {
             (false, _) => VerdictKind::NoSwapInUse,
             (true, None) if health.counters_available => VerdictKind::Measuring { swap_used },
             (true, None) => VerdictKind::ActivityUnavailable { swap_used },
+            (true, Some(activity)) if activity.observed_secs == 0 => {
+                VerdictKind::Measuring { swap_used }
+            }
             (true, Some(activity)) => VerdictKind::IdleSwap {
                 swap_used,
                 pages_read_back: activity.pages_read_back,
@@ -175,6 +178,16 @@ mod tests {
         usage: &MemoryUsage,
     ) -> Verdict {
         Verdict::assess(&MemoryHealth::reporting(pressure, activity), &usage.swap)
+    }
+
+    #[test]
+    fn a_rate_that_covers_no_time_yet_is_still_being_measured() {
+        let mut fresh = activity(0.0, 0.0, 0);
+        fresh.observed_secs = 0;
+
+        let verdict = assess(None, Some(fresh), &usage(8 * GIB, GIB));
+
+        assert_eq!(verdict.kind, VerdictKind::Measuring { swap_used: GIB });
     }
 
     #[test]

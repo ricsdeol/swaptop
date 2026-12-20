@@ -340,11 +340,13 @@ fn render_metric_row(
 /// integers, with the tallest bar at least `floor`.
 fn sparkline_values(series: &Series, width: usize, scale: f64, floor: f64) -> (Vec<u64>, u64) {
     let samples: Vec<f64> = series.recent(CHART_WINDOW_SAMPLES).collect();
-    let samples_per_bar = samples.len().div_ceil(width.max(1)).max(1);
-    let peaks: Vec<f64> = samples
-        .rchunks(samples_per_bar)
-        .take(width)
-        .map(|bar| bar.iter().copied().fold(0.0, f64::max))
+    let bars = samples.len().min(width);
+    let peaks: Vec<f64> = (0..bars)
+        .map(|bar| {
+            let end = samples.len() - bar * samples.len() / bars;
+            let start = samples.len() - (bar + 1) * samples.len() / bars;
+            samples[start..end].iter().copied().fold(0.0, f64::max)
+        })
         .collect();
     let tallest = peaks.iter().copied().fold(floor, f64::max);
     let values = peaks.iter().map(|peak| to_bar(*peak * scale)).collect();
@@ -492,7 +494,23 @@ mod tests {
 
         let (values, _) = sparkline_values(&series, 3, 1.0, 0.0);
 
-        assert_eq!(values, vec![8, 9, 1]);
+        assert_eq!(values, vec![5, 8, 9]);
+    }
+
+    #[test]
+    fn the_whole_window_fills_the_whole_width_even_when_it_does_not_divide_evenly() {
+        let samples: Vec<u64> = (1..=120).collect();
+        let series = series_of(&samples);
+
+        let (values, _) = sparkline_values(&series, 23, 1.0, 0.0);
+
+        assert_eq!(values.len(), 23);
+        assert_eq!(values[0], 120);
+        assert!(
+            values.windows(2).all(|pair| pair[0] >= pair[1]),
+            "{values:?}"
+        );
+        assert!(values[22] >= 5, "the oldest bar covers the oldest samples");
     }
 
     #[test]

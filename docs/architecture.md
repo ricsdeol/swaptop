@@ -73,13 +73,16 @@ flowchart LR
         G["render_gauges<br/>RAM gauge · Swap gauge"]
         C["render_chart<br/>Memory History chart"]
         D["render_device_summary"]
+        HV["health.rs<br/>Verdict · boxes PSI/atividade · badge"]
     end
 
     subgraph State
         AS["AppState"]
         RAM["ram_history: UsageHistory<br/>pontos s · % prontos"]
         SWAP["swap_history: UsageHistory<br/>pontos s · % prontos"]
-        CUR["current: MemoryUsage<br/>ram.percent · swap.percent"]
+        CUR["current: MemoryUsage<br/>ram.percent · swap.percent · available"]
+        HLT["health: MemoryHealth<br/>PSI · taxas · séries"]
+        VRD["verdict: Verdict"]
         DEVS["devices: Vec&lt;SwapDevice&gt;"]
     end
 
@@ -88,11 +91,15 @@ flowchart LR
         LX["LinuxBackend<br/>system_ram / system_swap<br/>swap_devices"]
         SI["SwapInfo<br/>total · used · percent"]
         SD["SwapDevice<br/>path · total · used · kind"]
+        KS["KernelMemoryStats<br/>available · PSI · contadores vmstat"]
     end
 
     OVER --> G
     OVER --> C
     OVER --> D
+    OVER --> HV
+    HV --> HLT
+    HV --> VRD
     G --> CUR
     C --> RAM
     C --> SWAP
@@ -101,6 +108,9 @@ flowchart LR
     AS --> SWAP
     AS --> CUR
     AS --> DEVS
+    AS --> HLT
+    AS --> VRD
+    HLT --> KS
     CUR --> SI
     DEVS --> SD
     LX --> BRG["platform_bridge.rs → main.rs<br/>handle_action"]

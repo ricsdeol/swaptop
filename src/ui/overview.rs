@@ -21,8 +21,22 @@ enum Density {
 }
 
 impl Density {
-    const FULL_MIN_HEIGHT: u16 = 25;
-    const COMPACT_MIN_HEIGHT: u16 = 15;
+    const GAUGES_ROWS: u16 = 2;
+    const VERDICT_AND_METRICS_ROWS: u16 = 2;
+    const SUMMARY_ROWS: u16 = 2;
+    const FULL_CHART_MIN_ROWS: u16 = 8;
+    const COMPACT_CHART_MIN_ROWS: u16 = 6;
+    const FULL_MIN_HEIGHT: u16 = Self::GAUGES_ROWS
+        + health::VERDICT_BLOCK_HEIGHT
+        + health::BOXES_HEIGHT
+        + Self::FULL_CHART_MIN_ROWS
+        + Self::SUMMARY_ROWS
+        + 4 * design::INNER_GAP;
+    const COMPACT_MIN_HEIGHT: u16 = Self::GAUGES_ROWS
+        + Self::VERDICT_AND_METRICS_ROWS
+        + Self::COMPACT_CHART_MIN_ROWS
+        + Self::SUMMARY_ROWS
+        + 3 * design::INNER_GAP;
 
     fn for_height(height: u16) -> Self {
         if height >= Self::FULL_MIN_HEIGHT {
@@ -41,11 +55,11 @@ pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
             let layout = split_vertically(
                 area,
                 &[
-                    Constraint::Length(2),
+                    Constraint::Length(Density::GAUGES_ROWS),
                     Constraint::Length(health::VERDICT_BLOCK_HEIGHT),
                     Constraint::Length(health::BOXES_HEIGHT),
-                    Constraint::Min(8),
-                    Constraint::Length(2),
+                    Constraint::Min(Density::FULL_CHART_MIN_ROWS),
+                    Constraint::Length(Density::SUMMARY_ROWS),
                 ],
             );
             render_gauges(frame, layout[0], state);
@@ -58,10 +72,10 @@ pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
             let layout = split_vertically(
                 area,
                 &[
-                    Constraint::Length(2),
-                    Constraint::Length(2),
-                    Constraint::Min(6),
-                    Constraint::Length(2),
+                    Constraint::Length(Density::GAUGES_ROWS),
+                    Constraint::Length(Density::VERDICT_AND_METRICS_ROWS),
+                    Constraint::Min(Density::COMPACT_CHART_MIN_ROWS),
+                    Constraint::Length(Density::SUMMARY_ROWS),
                 ],
             );
             render_gauges(frame, layout[0], state);
@@ -108,15 +122,23 @@ fn render_gauges(frame: &mut Frame, area: Rect, state: &AppState) {
         return;
     };
 
-    let available = snapshot.available.map_or_else(String::new, |bytes| {
-        format!("   avail {}", design::format_bytes(bytes))
-    });
     let ram_label = format!(
-        " RAM   {}  /  {}   ({:.0}%){available}",
+        " RAM   {}  /  {}   ({:.0}%)",
         design::format_bytes(snapshot.ram.used),
         design::format_bytes(snapshot.ram.total),
         snapshot.ram.percent,
     );
+    let ram_label = match snapshot.available {
+        Some(bytes) => {
+            let with_available = format!("{ram_label}   avail {}", design::format_bytes(bytes));
+            if with_available.chars().count() <= usize::from(rows[0].width) {
+                with_available
+            } else {
+                ram_label
+            }
+        }
+        None => ram_label,
+    };
     render_usage_gauge(frame, rows[0], snapshot.ram.percent, &ram_label);
 
     let swap_label = if snapshot.swap.total == 0 {

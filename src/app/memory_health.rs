@@ -65,6 +65,10 @@ impl Series {
         self.0.drain(..excess);
     }
 
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+
     /// The newest `count` samples, oldest first.
     pub fn recent(&self, count: usize) -> impl Iterator<Item = f64> + '_ {
         self.0
@@ -112,9 +116,15 @@ impl MemoryHealth {
     pub(crate) fn push(&mut self, timestamp: Instant, stats: &KernelMemoryStats, capacity: usize) {
         self.pressure = stats.pressure;
         self.counters_available = stats.counters.is_some();
-        if let Some(pressure) = &stats.pressure {
-            self.some_avg10.push(pressure.some.avg10, capacity);
-            self.full_avg10.push(pressure.full.avg10, capacity);
+        match &stats.pressure {
+            Some(pressure) => {
+                self.some_avg10.push(pressure.some.avg10, capacity);
+                self.full_avg10.push(pressure.full.avg10, capacity);
+            }
+            None => {
+                self.some_avg10.clear();
+                self.full_avg10.clear();
+            }
         }
         match &stats.counters {
             Some(counters) => self.push_counters(timestamp, *counters, stats.page_size, capacity),
@@ -125,6 +135,9 @@ impl MemoryHealth {
     fn forget_counters(&mut self) {
         self.counters.clear();
         self.activity = None;
+        self.swap_in.clear();
+        self.swap_out.clear();
+        self.major_faults.clear();
     }
 
     fn push_counters(
@@ -150,8 +163,8 @@ impl MemoryHealth {
 
         self.counters.push_back((timestamp, counters));
         while self.counters.len() > 1
-            && self.counters.get(1).is_some_and(|(sampled_at, _)| {
-                timestamp.saturating_duration_since(*sampled_at) >= READ_BACK_WINDOW
+            && self.counters.front().is_some_and(|(sampled_at, _)| {
+                timestamp.saturating_duration_since(*sampled_at) > READ_BACK_WINDOW
             })
         {
             self.counters.pop_front();
@@ -376,6 +389,50 @@ mod tests {
 
         assert_eq!(activity.pages_read_back, 0);
         assert_eq!(activity.observed_secs, 60);
+    }
+
+    #[test]
+    fn a_long_gap_between_samples_does_not_stretch_the_read_back_window() {
+        let start = Instant::now();
+        let mut health = MemoryHealth::default();
+        health.push(start, &stats_with(counters(0, 0, 0)), CAPACITY);
+        health.push(after(start, 1), &stats_with(counters(10, 0, 0)), CAPACITY);
+
+        health.push(
+            after(start, 301),
+            &stats_with(counters(9000, 0, 0)),
+            CAPACITY,
+        );
+
+        let activity = health.activity.unwrap();
+        assert_eq!((activity.pages_read_back, activity.observed_secs), (0, 0));
+    }
+
+    #[test]
+    fn losing_psi_or_the_counters_clears_their_sparkline_series() {
+        let start = Instant::now();
+        let mut health = MemoryHealth::default();
+        let with_everything = |second: u64| KernelMemoryStats {
+            pressure: Some(pressure(1.0, 1.0)),
+            counters: Some(counters(second, second, second)),
+            ..KernelMemoryStats::default()
+        };
+        health.push(start, &with_everything(0), CAPACITY);
+        health.push(after(start, 1), &with_everything(5), CAPACITY);
+        assert_eq!((health.some_avg10.len(), health.swap_in.len()), (2, 1));
+
+        health.push(after(start, 2), &KernelMemoryStats::default(), CAPACITY);
+
+        assert_eq!(
+            (
+                health.some_avg10.len(),
+                health.full_avg10.len(),
+                health.swap_in.len(),
+                health.swap_out.len(),
+                health.major_faults.len()
+            ),
+            (0, 0, 0, 0, 0)
+        );
     }
 
     #[test]

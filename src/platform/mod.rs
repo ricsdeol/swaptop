@@ -32,7 +32,8 @@ pub trait PlatformProvider: Send + Sync {
     fn system_swap(&mut self) -> Result<SwapInfo>;
     fn system_ram(&mut self) -> Result<SwapInfo>;
     fn swap_devices(&mut self) -> Result<Vec<SwapDevice>>;
-    /// Figures a platform may lack; the default reports none of them.
+    /// Figures a platform may lack; the default reports none of them. Linux reads `available`
+    /// from the memory refresh of the last `system_ram` call, so call that first.
     fn kernel_memory_stats(&self) -> KernelMemoryStats {
         KernelMemoryStats::default()
     }

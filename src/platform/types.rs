@@ -115,8 +115,8 @@ pub struct VmCounters {
     pub major_faults: u64,
 }
 
-/// Kernel memory figures that are not part of the RAM and swap totals. Each is `None` when
-/// the kernel does not expose it (PSI needs 4.20+ and `CONFIG_PSI`, and `psi=0` turns it off).
+/// Kernel memory figures that are not part of the RAM and swap totals. Each `Option` is `None`
+/// when the kernel does not expose it (PSI needs 4.20+ and `CONFIG_PSI`, and `psi=0` turns it off).
 #[derive(Debug, Clone, PartialEq)]
 pub struct KernelMemoryStats {
     /// RAM that can be handed to applications without swapping (`MemAvailable`), in bytes.

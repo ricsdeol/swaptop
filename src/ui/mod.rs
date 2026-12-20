@@ -484,6 +484,19 @@ mod render_tests {
     }
 
     #[test]
+    fn ram_gauge_drops_avail_before_it_would_push_the_percentage_out() {
+        let state = state_with_health(Tab::Overview, None);
+
+        let lines = text_lines(&state, 40, 24);
+
+        let (_, ram_row) = line_with(&lines, "RAM ");
+        assert!(
+            ram_row.contains("(50%)") && !ram_row.contains("avail"),
+            "{ram_row}"
+        );
+    }
+
+    #[test]
     fn ram_gauge_omits_avail_when_the_kernel_does_not_report_it() {
         let state = state_on(Tab::Overview, Scenario::NoOverlay);
 

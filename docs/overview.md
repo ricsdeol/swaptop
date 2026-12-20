@@ -46,7 +46,7 @@ Choices that go beyond the first draft of the rules:
   high PSI is `high`, not "No swap in use". With no swap in use the exhaustion rule never
   applies.
 - The swap-in and swap-out figures the verdict reads are averages over the last 10
-  seconds, like PSI `avg10`. The numbers in the boxes below are the last one-second
+  seconds, like PSI `avg10`. The numbers in the boxes below are the last collection
   interval, so they can read `in 0 pg/s` for a moment while the verdict still says swap is
   active.
 - "Read back in the last 60s" counts the pages swapped in over the longest span observed,
@@ -71,12 +71,15 @@ the file the box says `PSI unavailable` and the verdict falls back to the swap a
 ## Swap activity
 
 From `/proc/vmstat`, the counters `pswpin`, `pswpout` and `pgmajfault` since boot. Each
-value is the delta between two collections divided by the time between them, in pages per
-second (`1.2k` above a thousand), with a sparkline. One page is typically 4 KiB.
+value is the delta between two collections divided by the time between them. Swap-in and
+swap-out are in pages per second (`pg/s`, `1.2k` above a thousand; one page is typically
+4 KiB) and major faults in faults per second (`/s`). Each has a sparkline.
 
-There is no rate on the first sample, when a counter goes backwards, or when two samples
-are less than half a second apart (the first tick fires right after the startup
-snapshot), and the box shows `--`.
+There is no rate on the first sample or when a counter goes backwards, and the box shows
+`--`. Two samples less than half a second apart (the first tick fires right after the
+startup snapshot) are not turned into a rate: the second one is skipped and the previous
+rate stays on screen. If the platform stops reporting PSI or the counters, the matching
+sparkline history is cleared.
 
 A sparkline covers the same 120-second window as the chart. When it is narrower than the
 samples, each bar shows the peak of the samples it covers. Its tallest bar never scales
@@ -87,7 +90,7 @@ cell and a full bar means the threshold was reached.
 
 | Rows available to the tab | What shows |
 |---------------------------|------------|
-| 25 or more | verdict box, the two boxes, chart, summary |
+| 24 or more | verdict box, the two boxes, chart, summary |
 | 15 to 24 | the verdict line and one line with the PSI and activity figures, chart, summary |
 | fewer | the gauges and the verdict line |
 
