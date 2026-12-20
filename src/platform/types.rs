@@ -36,6 +36,10 @@ pub struct SwapDevice {
 
 impl SwapDevice {
     /// A device found by probing its header: not in `/proc/swaps`, so unused and unprioritised.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(dead_code, reason = "only the Linux backend probes inactive devices")
+    )]
     pub fn inactive(path: PathBuf, total: u64, kind: SwapKind) -> Self {
         Self {
             path,

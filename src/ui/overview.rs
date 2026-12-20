@@ -237,7 +237,7 @@ fn render_device_summary(frame: &mut Frame, area: Rect, state: &AppState) {
         Span::styled("   Uptime: ", design::dim()),
         Span::styled(
             format!("{hours:02}:{minutes:02}:{seconds:02}"),
-            design::info(),
+            design::highlight(),
         ),
     ]);
 

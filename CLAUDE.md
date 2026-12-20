@@ -59,7 +59,7 @@ User keypress / 1s tick (Action::Tick) / bridge result
 - **`platform/factory.rs`** — `detect() -> Box<dyn PlatformProvider>` via `#[cfg(target_os)]`
 - **`platform/linux/`** — `LinuxBackend` impl, `proc_reader.rs` (`/proc` collection, one `read_process` per pid), `create_swap.rs` (step runner: `run_step` with `check_target`, `check_space_and_filesystem`, `build_swap_file` and `activate`; `Filesystem::{Named, Unknown}` picks the allocator), `swap_syscalls.rs` (`swapon`/`swapoff` wrappers, `c_path` keeps non-UTF-8 path bytes), `inactive_cache.rs` (`InactiveDeviceCache`, the 15s cache of the inactive-device scan)
 - **`app/`** — `AppState` struct + `handle_action()` reducer (pure, no I/O). `AppState::new(capabilities, is_root)` takes root status from `main`. Split by domain:
-  - `mod.rs` — struct, constructor, dispatcher, `Overlay`, `RunningDeviceOp { operation, started }`, cross-cutting helpers. `set_error(message)` is the only writer of `error_message`.
+  - `mod.rs` — struct, constructor, dispatcher, `Overlay`, `RunningDeviceOp { operation, started }`, cross-cutting helpers. `set_error(message)` is the one way to record an error; `clear_stale_errors` (in `snapshot.rs`) clears it once it expires.
   - `Overlay` holds the one modal or exclusive mode that owns the keyboard: `None`, `Filter`, `ConfirmDeviceOp(DeviceOpRequest)`, `ConfirmOffDelete`, `CreateSwap(Box<CreateSwapModal>)`, `ProcessDetail { pid, confirm_kill }`. `open_overlay` is a no-op while another is open (first wins); `close_overlay_if` closes only the matching variant. `filter_text` stays outside, so the filter survives leaving the filter mode.
   - `snapshot.rs` — `UpdateSnapshot` orchestrator with domain callbacks. It destructures the `MemSnapshot` and moves `devices`/`processes` into the state (no clone); `current` keeps only `MemoryUsage { ram, swap }`.
   - `usage_history.rs` — `UsageHistory`: chart points (seconds since start, percent) built once per snapshot and rescaled when the total changes; the overview chart only borrows `points()`.
@@ -72,7 +72,7 @@ User keypress / 1s tick (Action::Tick) / bridge result
 - **`shutdown.rs`** — cancels the shutdown token on SIGINT, SIGTERM or SIGHUP
 - **`test_support.rs`** — `TempDir`, a per-test temporary directory removed on drop, even when an assertion panics
 - **`tui.rs`** — terminal init, idempotent restore, `TerminalGuard` (restores on drop) and the panic hook
-- **`ui/`** — `overview.rs`, `processes.rs`, `process_detail.rs`, `devices.rs`, `create_swap.rs`, `statusbar.rs`, `design.rs`. Read-only access to `&AppState`. `ui/mod.rs` draws the overlay with one exhaustive `match` (device and wizard modals on the content area, process detail on the frame). `render_tests` draws every tab with every overlay on a `TestBackend` at 120x40, 40x8 and 1x1, and checks the style of key cells. The process table builds only the rows in `scroll_window` (same scroll as a fresh `TableState`). `design.rs` holds every style, so no other `ui/` file builds a `Style::default()`: text roles (`dim`, `body`, `strong`, `accent`, `info`), status (`success`, `warning`, `warning_strong`, `danger`, `danger_strong`), chrome (`border_focus`, `tab_index`, `tab_selected`, `column_header`, `selected_row`, `table_highlight`, `key_hint`, `key_span`, `description_span`), chart series (`ram_series`, `swap_series`, `process_swap_series`, `overlap_series`), `colored(color)` and `exe_path(selected)` for render-time choices, the usage gauge (`usage_color`, `gauge_fill`, `gauge_label`), `format_bytes(u64)` for every size shown, and `centered_rect(area, ModalSize::{Percent, Fixed, WidthShare})`. Add a role helper there instead of a raw `Style::default().fg(...)` in a view. `DeviceOpKind::command_label` (status bar) and `confirmation_label` (confirm modal) live in `actions.rs`.
+- **`ui/`** — `overview.rs`, `processes.rs`, `process_detail.rs`, `devices.rs`, `create_swap.rs`, `statusbar.rs`, `design.rs`. Read-only access to `&AppState`. `ui/mod.rs` draws the overlay with one exhaustive `match` (device and wizard modals on the content area, process detail on the frame). `render_tests` draws every tab with every overlay on a `TestBackend` at 120x40, 40x8 and 1x1, and checks the style of key cells. The process table builds only the rows in `scroll_window` (same scroll as a fresh `TableState`). `design.rs` holds every style, so no other `ui/` file builds a `Style::default()`: text roles (`dim`, `body`, `strong`, `accent`, `highlight`), status (`success`, `warning`, `warning_strong`, `danger`, `danger_strong`), chrome (`border_focus`, `tab_index`, `tab_selected`, `column_header`, `selected_row`, `table_highlight`, `key_hint`, `key_span`, `description_span`), chart series (`ram_series`, `swap_series`, `process_swap_series`, `overlap_series`), `colored(color)` and `exe_path(selected)` for render-time choices, the usage gauge (`usage_color`, `gauge_fill`, `gauge_label`), `format_bytes(u64)` for every size shown, and `centered_rect(area, ModalSize::{Percent, Fixed, WidthShare})`. Add a role helper there instead of a raw `Style::default().fg(...)` in a view. `DeviceOpKind::command_label` (status bar) and `confirmation_label` (confirm modal) live in `actions.rs`.
 
 ## Before finishing a change
 
@@ -94,7 +94,7 @@ CI (`.github/workflows/ci.yml`) also runs `cargo coverage`, the alias in `.cargo
 Variables, parameters, closure arguments, pattern bindings, struct fields, enum variants and their fields, function and method names, and test helpers use descriptive, domain-oriented names. This applies to tests too.
 
 - No single-letter names (`e`, `f`, `s`, `p`, `d`, `c`, `n`, `t`, `x`...) and no cryptic abbreviations (`snap`, `op`, `dev`, `cmd`, `col`, `sel`, `cur`, `idx`, `ctx`, `buf`, `ret`, `err`, `desc`, `prio`, `info`). Write `error`, `frame`, `snapshot`, `device_op`, `device`, `command`, `column`, `selected_index`, `key_context`, `header`, `return_code`, `priority`.
-- The same list applies to fields and functions: `selected_device` not `selected_dev`, `sort_column` not `sort_col`, `error_message` not `error_msg`, `run_command` not `run_cmd`, `make_detail_key_context` not `make_detail_ctx`, `cpu_percent` not `cpu_pct`. A compound that ends in a banned word counts too (`status_info`, `swap_info`, `pending_op`).
+- The same list applies to fields and functions: `selected_device` not `selected_dev`, `sort_column` not `sort_col`, `error_message` not `error_msg`, `run_command` not `run_cmd`, `make_detail_key_context` not `make_detail_ctx`, `cpu_percent` not `cpu_pct`. A compound that ends in a banned word counts too (`status_info`, `swap_info`, `pending_op`). The one accepted compound is `device_op`, the domain term for a device operation (`DeviceOpRequest`, `handle_device_op`).
 - Name by role, not by type: `|process| process.pid`, `Err(error) =>`, `.sort_by(|left, right| ...)`, `(sampled_at, bytes)`.
 - Allowed exceptions: the `'a` lifetime, the `fd` (file descriptor) term and the `*_tx`/`*_rx` channel suffixes.
 - When renaming with `sed`/`perl`, never apply word-boundary replacements to a whole file: `\bdev\b` rewrites the `"/dev/"` literal, and `\bn\b` or `\bt\b` match inside `\n`/`\t`. Scope the substitutions to line ranges or exact patterns, then compare the string literals before and after in the diff.
@@ -110,3 +110,24 @@ Variables, parameters, closure arguments, pattern bindings, struct fields, enum 
 - `mkswap` receives `/proc/<swaptop pid>/fd/<fd>` of the still-open new file, never its name (`/proc/self` would name the child)
 - History is in-memory only (no persistence between sessions) — RAM/swap `VecDeque`s capped at `max_history`; per-process history capped at `PROCESS_HISTORY_LEN` (900)
 - Chart widget expects `Vec<(f64, f64)>` — convert `Instant` to seconds-since-start when feeding charts
+
+## Visual E2E check (tmux)
+
+`render_tests` cover layout with fixed data. For a UI change, also run the real binary against the live system in a detached tmux session and read the captured screen. This check is visual only: it never changes the system.
+
+```bash
+cargo build
+tmux new-session -d -s swaptop-e2e -x 120 -y 40 target/debug/swaptop
+sleep 2                                        # let a few 1s ticks fill the data
+tmux capture-pane -t swaptop-e2e -p            # text, to check layout and content
+tmux capture-pane -t swaptop-e2e -p -e         # with ANSI escapes, to check colours
+tmux send-keys -t swaptop-e2e 2 && sleep 1     # then capture again, and so on
+tmux resize-window -t swaptop-e2e -x 40 -y 8   # repeat the captures at small sizes
+tmux kill-session -t swaptop-e2e
+```
+
+- **Never as root, never with keys that act on the system.** Run without `sudo`. Use only navigation and read-only keys: `1` `2` `3`, `Tab`, `j`/`k`, `s`, `/` and typing a filter, `Enter` on a process (detail), `Esc`. Never send `a`, `d`, `r`, `n` (device ops and the wizard) or `k` inside the process detail (kill). Without root the device keys only print a refusal, but do not rely on it.
+- Capture each tab and each read-only overlay (filter, process detail) at 120x40, 80x24 and 40x8.
+- Things to look for: text cut or overflowing a border, headers outside their block, empty areas, labels that disappear on a gauge fill, hints that wrap or leave a blank row, values that disagree with `free -b` or `swapon --show --bytes` taken at the same moment.
+- Report what you saw with the captured lines as evidence. Glyph rendering and real contrast depend on the user's terminal, so say when a finding needs a look on their screen.
+- Always `kill-session`, even when a step fails, so no stray swaptop keeps running.

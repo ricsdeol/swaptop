@@ -10,7 +10,7 @@ The create-swap wizard allocates the swap file with `fallocate` on filesystems t
 
 ## Decision
 
-`allocator_for_fs` picks `Fallocate` for ext2, ext3, ext4, xfs and f2fs, and `ZeroFill` for every other filesystem, btrfs included. Swaptop does not run `chattr +C`: the user must set it on the target file before running swaptop.
+`Filesystem::allocator` picks `Fallocate` for ext2, ext3, ext4, xfs and f2fs, and `ZeroFill` for every other filesystem, btrfs included. Swaptop does not run `chattr +C`. The wizard creates the file itself and refuses a pre-created regular file, so on btrfs the user disables copy-on-write on the target directory before creating the swap file (`chattr +C <directory>`): new files in it inherit the attribute.
 
 ## Consequences
 

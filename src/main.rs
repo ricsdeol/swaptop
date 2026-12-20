@@ -35,16 +35,25 @@ use app::AppState;
 use platform::MemSnapshot;
 use platform_bridge::{BridgeClosed, PlatformBridge};
 
+/// Writes a CLI answer, treating a closed stdout (`swaptop --help | head -0`) as success.
+fn print_to_stdout(text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    match writeln!(std::io::stdout(), "{text}") {
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        result => result,
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     match cli::parse_args(std::env::args().skip(1)) {
         cli::CliRequest::RunTui => {}
         cli::CliRequest::PrintVersion => {
-            println!("{}", cli::VERSION_LINE);
+            print_to_stdout(cli::VERSION_LINE)?;
             return Ok(());
         }
         cli::CliRequest::PrintHelp => {
-            println!("{}", cli::HELP);
+            print_to_stdout(cli::HELP)?;
             return Ok(());
         }
         cli::CliRequest::UnknownArgument(argument) => {

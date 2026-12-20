@@ -51,7 +51,7 @@ pub fn border_focus() -> Style {
 }
 
 /// Neutral emphasis that carries no good or bad meaning.
-pub fn info() -> Style {
+pub fn highlight() -> Style {
     Style::default().fg(Color::Cyan)
 }
 

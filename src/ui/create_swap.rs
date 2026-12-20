@@ -9,7 +9,18 @@ use crate::ui::design;
 
 const MODAL_WIDTH: u16 = 64;
 const MODAL_HEIGHT: u16 = 18;
+const PATH_LABEL: &str = "Path:";
+const SIZE_LABEL: &str = "Size:";
+const PRIORITY_LABEL: &str = "Priority:";
+const ACTIVATE_LABEL: &str = "Activate:";
 const LABEL_WIDTH: u16 = 9;
+const _: () = assert!(
+    PATH_LABEL.len() <= LABEL_WIDTH as usize
+        && SIZE_LABEL.len() <= LABEL_WIDTH as usize
+        && PRIORITY_LABEL.len() <= LABEL_WIDTH as usize
+        && ACTIVATE_LABEL.len() <= LABEL_WIDTH as usize,
+    "a wizard label is wider than LABEL_WIDTH"
+);
 const LABEL_GAP: u16 = 1;
 const VALUE_COLUMN_OFFSET: u16 = LABEL_WIDTH + LABEL_GAP;
 const VALUE_WIDTH: u16 = 30;
@@ -79,14 +90,14 @@ fn render_form(frame: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: 
 
     frame.render_widget(
         Paragraph::new(field_line(
-            "Path:    ",
+            PATH_LABEL,
             modal.path_input.value(),
             focused == CreateSwapField::Path,
         )),
         path_row,
     );
     let size_line = Line::from(vec![
-        label_span("Size:    "),
+        label_span(SIZE_LABEL),
         Span::raw(" "),
         value_span(modal.size_input.value(), focused == CreateSwapField::Size),
         Span::raw(" "),
@@ -98,7 +109,7 @@ fn render_form(frame: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: 
     frame.render_widget(Paragraph::new(size_line), size_row);
     frame.render_widget(
         Paragraph::new(field_line(
-            "Priority:",
+            PRIORITY_LABEL,
             modal.priority_input.value(),
             focused == CreateSwapField::Priority,
         )),
@@ -107,7 +118,7 @@ fn render_form(frame: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: 
 
     let checkbox = if modal.activate_after { "[x]" } else { "[ ]" };
     let activate_line = Line::from(vec![
-        label_span("Activate:"),
+        label_span(ACTIVATE_LABEL),
         Span::raw(" "),
         Span::styled(
             format!("{checkbox} activate after create"),
@@ -173,8 +184,9 @@ fn field_line<'a>(label: &'a str, value: &'a str, focused: bool) -> Line<'a> {
     ])
 }
 
-fn label_span(text: &str) -> Span<'_> {
-    Span::styled(text.to_string(), design::dim())
+fn label_span(text: &str) -> Span<'static> {
+    let width = usize::from(LABEL_WIDTH);
+    Span::styled(format!("{text:<width$}"), design::dim())
 }
 
 fn value_span<'a>(text: &'a str, focused: bool) -> Span<'a> {

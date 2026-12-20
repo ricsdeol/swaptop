@@ -205,7 +205,7 @@ fn run_steps(
     if !check_target(&path, cancel, report) {
         return;
     }
-    let Some(allocator) = check_space_and_filesystem(&path, size_bytes, cancel, report) else {
+    let Some(allocator) = check_space_and_pick_allocator(&path, size_bytes, cancel, report) else {
         return;
     };
     if build_swap_file(commands, &path, size_bytes, allocator, cancel, report).is_none() {
@@ -244,7 +244,7 @@ fn check_target(
 }
 
 /// The allocator suited to the filesystem under `path`, once the disk has room for the file.
-fn check_space_and_filesystem(
+fn check_space_and_pick_allocator(
     path: &Path,
     size_bytes: u64,
     cancel: &CancellationToken,
@@ -1246,6 +1246,35 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
         );
         assert!(!path.exists());
         assert!(commands.swapon_calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn allocation_failure_removes_the_file_before_reporting_the_error() {
+        let directory = TempDir::new();
+        let path = directory.join("swapfile");
+        let commands = FakeCommands::succeeding();
+        let mut file_existed_when_error_was_reported = None;
+
+        let outcome = build_swap_file(
+            &commands,
+            &path,
+            u64::MAX,
+            Allocator::Fallocate,
+            &CancellationToken::new(),
+            &mut |progress| {
+                if let CreateSwapProgress::StepUpdate {
+                    step: StepId::Allocate,
+                    status: StepStatus::Error(_),
+                } = progress
+                {
+                    file_existed_when_error_was_reported = Some(path.exists());
+                }
+            },
+        );
+
+        assert_eq!(outcome, None);
+        assert_eq!(file_existed_when_error_was_reported, Some(false));
+        assert!(commands.mkswap_calls.borrow().is_empty());
     }
 
     #[test]
