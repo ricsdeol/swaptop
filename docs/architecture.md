@@ -127,7 +127,7 @@ flowchart LR
         PROC["ui/processes.rs"]
         TBL["render_table<br/>PID · Name · User · RSS · Swap · CPU"]
         FLT["render_filter_bar"]
-        FOOT["render_footer<br/>sort hint · row count"]
+        FOOT["hints()<br/>shown by statusbar"]
         DET["ui/process_detail.rs<br/>overlay modal"]
     end
 
@@ -185,9 +185,8 @@ flowchart LR
 flowchart LR
     subgraph UI
         DEV["ui/devices.rs"]
-        HDR["render_header"]
         TBL["render_table<br/>Path · Type · Total · Used · Pri · Active"]
-        FOOT["render_footer"]
+        FOOT["hints()<br/>shown by statusbar"]
         MOD["render_confirm<br/>ConfirmOp dialog"]
         DELMOD["render_off_delete_confirm"]
         CSMOD["ui/create_swap.rs<br/>overlay wizard"]
@@ -212,7 +211,6 @@ flowchart LR
         OPS["swap_on / swap_off<br/>swap_reset<br/>check_swap_file_deletable · delete_swap_file"]
     end
 
-    DEV --> HDR
     DEV --> TBL
     DEV --> FOOT
     DEV --> MOD

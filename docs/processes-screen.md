@@ -17,6 +17,17 @@ open, once per second.
 
 The sort column is marked `▾`.
 
+## Footer hints
+
+`j/k navigate  s sort  / filter  Enter details` share one line with the global hints
+(`q quit  Tab next tab  1-3 switch tab`) when the width allows it, and wrap only when
+it does not. While the filter is open the tab hints become `Enter/Esc exit filter` and
+`Backspace delete char`.
+
+![Processes tab](screenshots/issue-20/processes-120x40.png)
+
+![Processes tab at 80x24](screenshots/issue-20/processes-80x24.png)
+
 ## Keys
 
 | Key | Action |
@@ -38,6 +49,10 @@ bar and keeps the filter; open it again and use `Backspace` to change or clear i
 Shows PID, name, user, threads, state and executable path, plus RAM and swap
 history charts for the last 15 minutes. History is kept while the Processes tab
 is open and dropped when the process exits.
+
+The footer and the kill prompt show the shortcuts as key badges, like the status bar.
+
+![Process detail](screenshots/issue-20/detail-120x40.png)
 
 | Key | Action |
 |-----|--------|

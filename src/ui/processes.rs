@@ -10,6 +10,7 @@ use ratatui::{
 use crate::actions::{SortColumn, SortDirection};
 use crate::app::{AppState, Overlay};
 use crate::ui::design;
+use crate::ui::statusbar::Hint;
 
 pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
     let filter_mode = matches!(state.overlay, Overlay::Filter);
@@ -32,7 +33,6 @@ pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
     };
 
     render_table(frame, render_area, state);
-    render_footer(frame, layout[2], state);
 }
 
 fn build_layout(area: Rect, filter_mode: bool) -> std::rc::Rc<[Rect]> {
@@ -42,7 +42,6 @@ fn build_layout(area: Rect, filter_mode: bool) -> std::rc::Rc<[Rect]> {
         .constraints([
             Constraint::Length(filter_height), // [0] filter bar
             Constraint::Min(0),                // [1] table
-            Constraint::Length(1),             // [2] footer / hint bar
         ])
         .split(area)
 }
@@ -60,28 +59,17 @@ fn render_filter_bar(frame: &mut Frame, area: Rect, state: &AppState) {
     frame.render_widget(paragraph, area);
 }
 
-fn render_footer(frame: &mut Frame, area: Rect, state: &AppState) {
-    let hint_line = if matches!(state.overlay, Overlay::Filter) {
-        Line::from(vec![
-            design::key_span("Enter/Esc"),
-            design::description_span(" exit filter  "),
-            design::key_span("Backspace"),
-            design::description_span(" delete char"),
-        ])
+pub fn hints(state: &AppState) -> &'static [Hint] {
+    if matches!(state.overlay, Overlay::Filter) {
+        &[("Enter/Esc", "exit filter"), ("Backspace", "delete char")]
     } else {
-        Line::from(vec![
-            design::key_span("j/k"),
-            design::description_span(" navigate  "),
-            design::key_span("s"),
-            design::description_span(" sort  "),
-            design::key_span("/"),
-            design::description_span(" filter  "),
-            design::key_span("Enter"),
-            design::description_span(" details"),
-        ])
-    };
-
-    frame.render_widget(Paragraph::new(hint_line), area);
+        &[
+            ("j/k", "navigate"),
+            ("s", "sort"),
+            ("/", "filter"),
+            ("Enter", "details"),
+        ]
+    }
 }
 
 fn render_platform_banner(frame: &mut Frame, area: Rect) {
@@ -323,9 +311,9 @@ mod tests {
 
         let lines = rendered_lines(&state, 80, 20);
 
-        // 20 lines: border, header, 16 rows (proc-0016 .. proc-0001), border, footer.
-        assert!(lines[2].contains("proc-0016"), "{}", lines[2]);
-        assert!(lines[17].contains("proc-0001"), "{}", lines[17]);
+        // 20 lines: border, header, 17 rows (proc-0017 .. proc-0001), border.
+        assert!(lines[2].contains("proc-0017"), "{}", lines[2]);
+        assert!(lines[18].contains("proc-0001"), "{}", lines[18]);
         assert!(highlighted_line(&state, 80, 20).contains("proc-0001"));
     }
 
@@ -343,23 +331,19 @@ mod tests {
     }
 
     #[test]
-    fn without_filter_mode_footer_is_1_line_and_filter_slot_is_zero() {
+    fn without_filter_mode_the_table_fills_the_area() {
         let area = Rect::new(0, 0, 120, 40);
         let layout = build_layout(area, false);
         assert_eq!(layout[0].height, 0); // filter bar hidden
-        assert_eq!(layout[1].height, 39); // table fills rest
-        assert_eq!(layout[2].height, 1); // footer
-        assert_eq!(layout[2].y, 39);
+        assert_eq!(layout[1].height, 40); // table fills rest
     }
 
     #[test]
-    fn with_filter_mode_filter_is_3_table_shrinks_footer_is_1() {
+    fn with_filter_mode_the_filter_bar_is_3_and_the_table_shrinks() {
         let area = Rect::new(0, 0, 120, 40);
         let layout = build_layout(area, true);
         assert_eq!(layout[0].height, 3); // filter bar
         assert_eq!(layout[0].y, 0);
-        assert_eq!(layout[1].height, 36); // table
-        assert_eq!(layout[2].height, 1); // footer
-        assert_eq!(layout[2].y, 39);
+        assert_eq!(layout[1].height, 37); // table
     }
 }

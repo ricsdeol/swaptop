@@ -32,6 +32,20 @@ Without root the tab is read-only; the control keys show a "run with sudo" messa
 | Pri    | Kernel priority (higher is preferred) |
 | Status | `ACTIVE`, `INACTIVE`, `⏳ Ns` while an operation runs, then `✓ OK` or `✗ ERROR` |
 
+The column header is the first row inside the `Swap Devices` block, so it keeps
+the same border as the list.
+
+![Devices tab](screenshots/issue-20/devices-120x40.png)
+
+## Footer hints
+
+The tab hints (`a activate`, `d deactivate`, `r reset`, `n new swap`, `j/k navigate`)
+and the global ones (`q quit`, `Tab next tab`, `1-3 switch tab`) share the status
+bar. They sit on one line when they fit (120 columns) and wrap to the next line only
+when the width requires it, with no blank line between them.
+
+![Devices tab at 40x8](screenshots/issue-20/devices-40x8.png)
+
 ## Keys
 
 | Key | Action |
