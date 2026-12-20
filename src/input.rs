@@ -195,12 +195,16 @@ fn process_detail_key(code: KeyCode, pid: u32, confirm_kill: bool) -> Option<Act
 fn confirm_off_delete_key(code: KeyCode, confirm: &ConfirmOffDelete) -> Option<Action> {
     match code {
         KeyCode::Char(' ') => Some(Action::ToggleConfirmDeleteFile),
+        KeyCode::Char('f') => Some(Action::ToggleConfirmRemoveFstabLine),
         KeyCode::Char('c') | KeyCode::Enter => {
-            let kind = match (confirm.delete_file, confirm.active) {
-                (false, false) => return Some(Action::CancelConfirmOffDelete),
-                (false, true) => DeviceOpKind::Off,
-                (true, false) => DeviceOpKind::DeleteOnly,
-                (true, true) => DeviceOpKind::OffAndDelete,
+            let remove_fstab_line = confirm.fstab_line.is_some() && confirm.remove_fstab_line;
+            let kind = match (confirm.delete_file, confirm.active, remove_fstab_line) {
+                (false, false, _) => return Some(Action::CancelConfirmOffDelete),
+                (false, true, _) => DeviceOpKind::Off,
+                (true, false, false) => DeviceOpKind::DeleteOnly,
+                (true, false, true) => DeviceOpKind::DeleteAndRemoveFstab,
+                (true, true, false) => DeviceOpKind::OffAndDelete,
+                (true, true, true) => DeviceOpKind::OffDeleteAndRemoveFstab,
             };
             Some(Action::ExecuteDeviceOp(DeviceOpRequest {
                 path: confirm.path.clone(),
@@ -255,6 +259,13 @@ fn handle_devices_key(code: KeyCode, device: &DeviceContext, is_root: bool) -> O
                 Some(Action::RequestConfirmOffDelete)
             } else {
                 Some(Action::RequestConfirm(DeviceOpKind::Off))
+            }
+        }
+        KeyCode::Char('b') if device.selected.is_some() => {
+            if is_root {
+                Some(Action::RequestBootEntry)
+            } else {
+                requires_root()
             }
         }
         KeyCode::Char('n') => {
@@ -320,6 +331,9 @@ fn handle_form_key(key: KeyEvent, focused: CreateSwapField) -> Option<Action> {
         }
         KeyCode::Char(' ') if focused == CreateSwapField::ActivateAfter => {
             Some(Action::CreateSwapToggleActivate)
+        }
+        KeyCode::Char(' ') if focused == CreateSwapField::OnBoot => {
+            Some(Action::CreateSwapToggleOnBoot)
         }
         KeyCode::Enter if focused == CreateSwapField::Submit => Some(Action::CreateSwapSubmit),
         _ if focused.is_text_input() => Some(Action::CreateSwapInputEvent(
@@ -680,6 +694,8 @@ mod tests {
                 path: "/swapfile".into(),
                 delete_file,
                 active,
+                fstab_line: None,
+                remove_fstab_line: false,
             }),
         )
     }

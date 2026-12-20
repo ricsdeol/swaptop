@@ -3,6 +3,8 @@ use std::path::PathBuf;
 
 use human_bytes::human_bytes;
 
+use super::fstab::FstabRefusal;
+
 pub type Result<T> = std::result::Result<T, PlatformError>;
 
 /// Failures of the platform layer. The bridge turns them into text only where the UI shows
@@ -56,6 +58,12 @@ pub enum PlatformError {
     Mkswap(#[source] CommandError),
     #[error("cancelled: swaptop is shutting down")]
     Cancelled,
+    #[error(transparent)]
+    Fstab(#[from] FstabRefusal),
+    #[error("cannot update {}: {source}", path.display())]
+    FstabIo { path: PathBuf, source: io::Error },
+    #[error("{} is a symlink: refusing to replace it", path.display())]
+    FstabIsSymlink { path: PathBuf },
 }
 
 /// An external program that could not run or exited with a failure status.

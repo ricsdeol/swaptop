@@ -1,24 +1,29 @@
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 
+use crate::app::AppState;
 use crate::create_swap::{CreateSwapField, CreateSwapModal, CreateSwapMode, CreationOutcome};
 use crate::platform::StepStatus;
+use crate::platform::fstab;
+use crate::ui::create_swap_hints::{Hint, Severity, wizard_hints};
 use crate::ui::design;
 
-const MODAL_WIDTH: u16 = 64;
-const MODAL_HEIGHT: u16 = 18;
+const MODAL_WIDTH: u16 = 80;
+const MODAL_HEIGHT: u16 = 17;
 const PATH_LABEL: &str = "Path:";
 const SIZE_LABEL: &str = "Size:";
 const PRIORITY_LABEL: &str = "Priority:";
 const ACTIVATE_LABEL: &str = "Activate:";
+const ON_BOOT_LABEL: &str = "On boot:";
 const LABEL_WIDTH: u16 = 9;
 const _: () = assert!(
     PATH_LABEL.len() <= LABEL_WIDTH as usize
         && SIZE_LABEL.len() <= LABEL_WIDTH as usize
         && PRIORITY_LABEL.len() <= LABEL_WIDTH as usize
-        && ACTIVATE_LABEL.len() <= LABEL_WIDTH as usize,
+        && ACTIVATE_LABEL.len() <= LABEL_WIDTH as usize
+        && ON_BOOT_LABEL.len() <= LABEL_WIDTH as usize,
     "a wizard label is wider than LABEL_WIDTH"
 );
 const LABEL_GAP: u16 = 1;
@@ -26,10 +31,14 @@ const VALUE_COLUMN_OFFSET: u16 = LABEL_WIDTH + LABEL_GAP;
 const VALUE_WIDTH: u16 = 30;
 const BRACKET_WIDTH: u16 = 1;
 const BRACKETED_VALUE_WIDTH: u16 = VALUE_WIDTH + 2 * BRACKET_WIDTH;
+/// Gap between the value (or the unit after it) and the hint on its row.
+const HINT_GAP: u16 = 2;
+/// The column the hints start at: after the bracketed value, a space and the unit of the size row.
+const HINT_COLUMN_OFFSET: u16 = VALUE_COLUMN_OFFSET + BRACKETED_VALUE_WIDTH + 1 + 5 + HINT_GAP;
 const POPUP_BORDER_CELLS: u16 = 2;
 const POPUP_MAX_VISIBLE_ROWS: u16 = 6;
 
-pub fn render(frame: &mut Frame, area: Rect, modal: &CreateSwapModal) {
+pub fn render(frame: &mut Frame, area: Rect, modal: &CreateSwapModal, state: &AppState) {
     let modal_rect = design::centered_rect(
         area,
         design::ModalSize::Fixed {
@@ -41,7 +50,7 @@ pub fn render(frame: &mut Frame, area: Rect, modal: &CreateSwapModal) {
 
     match &modal.mode {
         CreateSwapMode::Form { focused_field } => {
-            render_form(frame, modal_rect, modal, *focused_field);
+            render_form(frame, modal_rect, modal, *focused_field, state);
         }
         CreateSwapMode::Progress { steps, request } => {
             render_progress(frame, modal_rect, &request.path, steps);
@@ -54,7 +63,14 @@ pub fn render(frame: &mut Frame, area: Rect, modal: &CreateSwapModal) {
     }
 }
 
-fn render_form(frame: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: CreateSwapField) {
+fn render_form(
+    frame: &mut Frame,
+    area: Rect,
+    modal: &CreateSwapModal,
+    focused: CreateSwapField,
+    state: &AppState,
+) {
+    let hints = wizard_hints(modal, focused, state);
     let block = Block::default()
         .title(Span::styled(" New Swap File ", design::accent()))
         .borders(Borders::ALL)
@@ -68,7 +84,9 @@ fn render_form(frame: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: 
         size_row,
         priority_row,
         activate_row,
-        _,
+        on_boot_row,
+        fstab_row,
+        notes_area,
         submit_row,
         _,
         hint_row,
@@ -80,13 +98,22 @@ fn render_form(frame: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: 
             Constraint::Length(1), // Size + unit
             Constraint::Length(1), // Priority
             Constraint::Length(1), // Activate
-            Constraint::Length(1), // spacer
+            Constraint::Length(1), // On boot
+            Constraint::Length(1), // the fstab line On boot adds
+            Constraint::Length(NOTES_HEIGHT),
             Constraint::Length(1), // Submit
             Constraint::Length(1), // spacer
             Constraint::Length(1), // validation error or hint
             Constraint::Min(0),
         ])
         .areas(inner);
+    for (row, hint) in [
+        (path_row, &hints.path),
+        (size_row, &hints.size),
+        (priority_row, &hints.priority),
+    ] {
+        render_row_hint(frame, row, hint.as_ref());
+    }
 
     frame.render_widget(
         Paragraph::new(field_line(
@@ -131,6 +158,29 @@ fn render_form(frame: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: 
     ]);
     frame.render_widget(Paragraph::new(activate_line), activate_row);
 
+    let on_boot_checkbox = if modal.on_boot { "[x]" } else { "[ ]" };
+    let on_boot_line = Line::from(vec![
+        label_span(ON_BOOT_LABEL),
+        Span::raw(" "),
+        Span::styled(
+            format!("{on_boot_checkbox} add to {}", fstab::SYSTEM_FSTAB),
+            if focused == CreateSwapField::OnBoot {
+                design::key_hint()
+            } else {
+                design::body()
+            },
+        ),
+    ]);
+    frame.render_widget(Paragraph::new(on_boot_line), on_boot_row);
+    if let Some(line) = &hints.fstab_line {
+        frame.render_widget(
+            Paragraph::new(Span::styled(format!("  + {line}"), design::success())),
+            fstab_row,
+        );
+    }
+    let notes: Vec<Line> = hints.notes.iter().map(note_line).collect();
+    frame.render_widget(Paragraph::new(notes).wrap(Wrap { trim: false }), notes_area);
+
     let submit_label = if focused == CreateSwapField::Submit {
         Span::styled(" ▶ [  Create  ] ", design::key_hint())
     } else {
@@ -174,6 +224,52 @@ fn render_form(frame: &mut Frame, area: Rect, modal: &CreateSwapModal, focused: 
             modal.completions.selected,
         );
     }
+}
+
+const NOTES_HEIGHT: u16 = 3;
+
+fn hint_style(hint: &Hint) -> ratatui::style::Style {
+    match hint.severity {
+        Severity::Info => design::dim(),
+        Severity::Warning => design::warning(),
+    }
+}
+
+fn note_line(hint: &Hint) -> Line<'static> {
+    Line::from(Span::styled(format!("  {}", hint.text), hint_style(hint)))
+}
+
+/// The hint of a row, to the right of its field and cut to the room the modal has there.
+fn render_row_hint(frame: &mut Frame, row: Rect, hint: Option<&Hint>) {
+    let Some(hint) = hint else {
+        return;
+    };
+    let width = row.width.saturating_sub(HINT_COLUMN_OFFSET);
+    if width == 0 {
+        return;
+    }
+    let area = Rect::new(row.x + HINT_COLUMN_OFFSET, row.y, width, 1);
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            truncate_end(&hint.text, usize::from(width)),
+            hint_style(hint),
+        )),
+        area,
+    );
+}
+
+/// Keeps the start of `text`, marking the cut with `..`.
+fn truncate_end(text: &str, max_chars: usize) -> String {
+    const MARKER: &str = "..";
+    let char_count = text.chars().count();
+    if char_count <= max_chars {
+        return text.to_string();
+    }
+    if max_chars <= MARKER.len() {
+        return text.chars().take(max_chars).collect();
+    }
+    let kept: String = text.chars().take(max_chars - MARKER.len()).collect();
+    format!("{kept}{MARKER}")
 }
 
 fn field_line<'a>(label: &'a str, value: &'a str, focused: bool) -> Line<'a> {

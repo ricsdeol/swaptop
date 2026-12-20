@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
@@ -6,8 +7,12 @@ use tokio_util::sync::CancellationToken;
 
 use crate::actions::{Action, DeviceOp, DeviceOpKind, DeviceOpRequest, OpStatus};
 use crate::commands::PlatformCommand;
+use crate::platform::fstab::FstabRefusal;
 use crate::platform::path_completions::list_path_completions;
-use crate::platform::{CreateSwapJob, MemSnapshot, PlatformError, PlatformProvider};
+use crate::platform::{
+    CreateSwapJob, CreateSwapProgress, MemSnapshot, PlatformError, PlatformProvider, StepId,
+    StepStatus,
+};
 
 /// The bridge thread is gone (it panicked or already handled `Shutdown`), so commands go nowhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +90,13 @@ impl PlatformBridge {
                             let _ = action_tx.send(Action::CreateSwapSetCompletions(completions));
                         }
                     }
+                    PlatformCommand::InspectSwapTarget { path } => {
+                        let inspection = backend.inspect_swap_target(&path);
+                        let _ = action_tx.send(Action::CreateSwapTargetInspected(inspection));
+                    }
+                    PlatformCommand::PersistNewSwap { path, priority } => {
+                        Self::handle_persist_new_swap(&*backend, &action_tx, &path, priority);
+                    }
                     PlatformCommand::Shutdown => break,
                 }
             }
@@ -147,12 +159,36 @@ impl PlatformBridge {
         })();
         match result {
             Ok(snapshot) => {
+                let boot_origins = backend.boot_origins(&snapshot.devices);
                 let _ = action_tx.send(Action::UpdateSnapshot(snapshot));
+                if let Some(boot_origins) = boot_origins {
+                    let _ = action_tx.send(Action::UpdateBootOrigins(boot_origins));
+                }
             }
             Err(error) => {
                 let _ = action_tx.send(Action::SetError(error.to_string()));
             }
         }
+    }
+
+    /// A swap file that already has a line, in any form, will come back at boot all the same.
+    fn handle_persist_new_swap(
+        backend: &dyn PlatformProvider,
+        action_tx: &UnboundedSender<Action>,
+        path: &Path,
+        priority: Option<i16>,
+    ) {
+        let status = match backend.persist_swap(path, priority) {
+            Ok(()) => StepStatus::Done,
+            Err(PlatformError::Fstab(refusal)) if refusal.is_already_persisted() => {
+                StepStatus::Done
+            }
+            Err(error) => StepStatus::Error(error.to_string()),
+        };
+        let _ = action_tx.send(Action::CreateSwapProgress(CreateSwapProgress::StepUpdate {
+            step: StepId::Fstab,
+            status,
+        }));
     }
 
     fn handle_device_op(
@@ -168,7 +204,7 @@ impl PlatformBridge {
         let result: Result<(), DeviceOpError> = match kind {
             DeviceOpKind::On => backend.swap_on(&path, priority).map_err(Into::into),
             DeviceOpKind::Off => backend.swap_off(&path).map_err(Into::into),
-            DeviceOpKind::OffAndDelete => backend
+            DeviceOpKind::OffAndDelete | DeviceOpKind::OffDeleteAndRemoveFstab => backend
                 .check_swap_file_deletable(&path)
                 .and_then(|()| backend.swap_off(&path))
                 .map_err(DeviceOpError::from)
@@ -177,17 +213,37 @@ impl PlatformBridge {
                         .delete_swap_file(&path)
                         .map_err(DeviceOpError::DeleteAfterDeactivate)
                 }),
-            DeviceOpKind::DeleteOnly => backend
+            DeviceOpKind::DeleteOnly | DeviceOpKind::DeleteAndRemoveFstab => backend
                 .delete_swap_file(&path)
                 .map_err(DeviceOpError::Delete),
             DeviceOpKind::Reset => backend.swap_reset(&path, priority).map_err(Into::into),
-        };
+            DeviceOpKind::AddToFstab => backend.persist_swap(&path, priority).map_err(Into::into),
+            DeviceOpKind::RemoveFromFstab => backend.unpersist_swap(&path).map_err(Into::into),
+        }
+        .and_then(|()| {
+            if kind.removes_boot_entry_after_delete() {
+                remove_boot_entry_of_deleted_file(backend, &path)
+            } else {
+                Ok(())
+            }
+        });
         backend.invalidate_device_cache();
         let status = match result {
             Ok(_) => OpStatus::Done,
             Err(error) => OpStatus::Error(error.to_string()),
         };
         let _ = action_tx.send(Action::DeviceOpUpdate(DeviceOp { path, kind, status }));
+    }
+}
+
+/// The file is gone, so its line would only fail the next boot. A line that is already gone is fine.
+fn remove_boot_entry_of_deleted_file(
+    backend: &dyn PlatformProvider,
+    path: &Path,
+) -> Result<(), DeviceOpError> {
+    match backend.unpersist_swap(path) {
+        Err(PlatformError::Fstab(FstabRefusal::NotPersisted)) => Ok(()),
+        result => result.map_err(DeviceOpError::BootEntryAfterDelete),
     }
 }
 
@@ -250,6 +306,8 @@ enum DeviceOpError {
     Delete(#[source] PlatformError),
     #[error("deactivated; delete failed: {0}")]
     DeleteAfterDeactivate(#[source] PlatformError),
+    #[error("file deleted; its /etc/fstab line stays: {0}")]
+    BootEntryAfterDelete(#[source] PlatformError),
 }
 
 #[cfg(test)]

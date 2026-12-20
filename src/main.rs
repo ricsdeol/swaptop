@@ -120,6 +120,9 @@ async fn run(
             }
 
             _ = frame_tick.tick() => {
+                if let Some(command) = state.due_command(Instant::now()) {
+                    bridge.send(command)?;
+                }
                 if state.take_redraw() {
                     terminal.draw(|frame| ui::render(frame, &state))?;
                 }

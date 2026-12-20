@@ -75,6 +75,8 @@ impl AppState {
                 path: device.path.clone(),
                 delete_file: false,
                 active: device.active,
+                fstab_line: self.fstab_line_of(device).map(str::to_string),
+                remove_fstab_line: true,
             };
             self.open_overlay(Overlay::ConfirmOffDelete(confirm));
         }
@@ -139,6 +141,8 @@ mod tests {
             path: "/swapfile".into(),
             delete_file: true,
             active: true,
+            fstab_line: None,
+            remove_fstab_line: false,
         });
 
         state.handle_action(Action::ExecuteDeviceOp(DeviceOpRequest {
@@ -336,6 +340,8 @@ mod tests {
                 path: PathBuf::from("/swapfile"),
                 delete_file: false,
                 active: true,
+                fstab_line: None,
+                remove_fstab_line: true,
             })
         );
     }

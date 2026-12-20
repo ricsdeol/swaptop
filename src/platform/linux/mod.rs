@@ -1,8 +1,11 @@
+mod boot_origin;
 mod compressed_swap;
 pub(crate) mod create_swap;
+mod fstab_file;
 mod inactive_cache;
 mod proc_reader;
 mod swap_syscalls;
+mod target_inspection;
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
@@ -13,11 +16,15 @@ use std::time::{Duration, Instant};
 
 use sysinfo::System;
 
+use super::fstab;
 use super::swap_discovery::{discover_inactive_swap_files, has_swap_magic};
 use super::{
-    Capabilities, CreateSwapJob, CreateSwapRequest, PlatformError, PlatformProvider, ProcessRow,
-    Result, SwapDevice, SwapInfo, SwapKind, ZswapStatus, error::SignalRefused,
+    BootOrigins, Capabilities, CreateSwapJob, CreateSwapRequest, PlatformError, PlatformProvider,
+    ProcessRow, Result, SwapDevice, SwapInfo, SwapKind, TargetInspection, ZswapStatus,
+    error::SignalRefused,
 };
+use boot_origin::{SystemdLayout, UnitSourcesCache};
+use fstab_file::FstabFile;
 use inactive_cache::InactiveDeviceCache;
 use proc_reader::ProcReader;
 
@@ -28,12 +35,16 @@ const LINUX_SCAN_DIRS: &[(&str, &[&str])] = &[
 ];
 
 const INACTIVE_DISCOVERY_INTERVAL: Duration = Duration::from_secs(15);
+const UNIT_SCAN_INTERVAL: Duration = Duration::from_secs(15);
 
 pub struct LinuxBackend {
     sys: System,
     proc_reader: ProcReader,
     inactive_devices: InactiveDeviceCache,
     page_size: u64,
+    fstab: FstabFile,
+    systemd_layout: SystemdLayout,
+    unit_sources: UnitSourcesCache,
 }
 
 const FALLBACK_PAGE_SIZE: u64 = 4096;
@@ -45,6 +56,18 @@ impl LinuxBackend {
             proc_reader: ProcReader::new(),
             inactive_devices: InactiveDeviceCache::new(INACTIVE_DISCOVERY_INTERVAL),
             page_size: page_size(),
+            fstab: FstabFile::new(fstab::SYSTEM_FSTAB.into()),
+            systemd_layout: SystemdLayout::system(),
+            unit_sources: UnitSourcesCache::new(UNIT_SCAN_INTERVAL),
+        })
+    }
+
+    /// A backend that edits `path` instead of `/etc/fstab`, so tests never touch the real one.
+    #[cfg(test)]
+    fn with_fstab_path(path: PathBuf) -> Result<Self> {
+        Ok(Self {
+            fstab: FstabFile::new(path),
+            ..Self::new()?
         })
     }
 }
@@ -147,6 +170,33 @@ impl PlatformProvider for LinuxBackend {
             can_swap_on: true,
             has_per_process: true,
         }
+    }
+
+    fn boot_origins(&mut self, devices: &[SwapDevice]) -> Option<BootOrigins> {
+        let fstab = std::fs::read(self.fstab.path()).ok()?;
+        let layout = &self.systemd_layout;
+        let sources = self
+            .unit_sources
+            .sources(Instant::now(), || boot_origin::read_unit_sources(layout));
+        Some(boot_origin::origins(devices, &fstab, sources))
+    }
+
+    fn persist_swap(&self, path: &Path, priority: Option<i16>) -> Result<()> {
+        self.fstab.add(
+            &boot_origin::device_key(path),
+            priority,
+            &boot_origin::resolve_spec,
+        )
+    }
+
+    fn unpersist_swap(&self, path: &Path) -> Result<()> {
+        self.fstab
+            .remove(&boot_origin::device_key(path), &boot_origin::resolve_spec)
+    }
+
+    fn inspect_swap_target(&self, path: &str) -> TargetInspection {
+        let mounts = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
+        target_inspection::inspect(path, &mounts)
     }
 
     fn invalidate_device_cache(&self) {
@@ -405,6 +455,100 @@ mod tests {
             .collect();
 
         assert_eq!(remaining, vec![PathBuf::from("/dev/sdb1")]);
+    }
+
+    fn backend_with_fstab(content: &str) -> (TempDir, LinuxBackend) {
+        let directory = TempDir::new();
+        let path = directory.join("fstab");
+        std::fs::write(&path, content).unwrap();
+        (directory, LinuxBackend::with_fstab_path(path).unwrap())
+    }
+
+    fn file_device(path: &Path) -> SwapDevice {
+        SwapDevice {
+            kind: SwapKind::File,
+            ..cached_device(path.to_str().unwrap())
+        }
+    }
+
+    #[test]
+    fn persisting_and_unpersisting_edit_only_the_configured_fstab() {
+        let (directory, backend) = backend_with_fstab("/dev/sda1 / ext4 defaults 0 1\n");
+        let swap_file = directory.join("swapfile");
+        let fstab_path = directory.join("fstab");
+
+        backend.persist_swap(&swap_file, Some(3)).unwrap();
+        let added = std::fs::read_to_string(&fstab_path).unwrap();
+        assert_eq!(
+            added,
+            format!(
+                "/dev/sda1 / ext4 defaults 0 1\n{}  none  swap  defaults,pri=3  0  0\n",
+                swap_file.display()
+            )
+        );
+
+        backend.unpersist_swap(&swap_file).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&fstab_path).unwrap(),
+            "/dev/sda1 / ext4 defaults 0 1\n"
+        );
+    }
+
+    #[test]
+    fn persisting_a_device_that_is_listed_is_refused() {
+        let (directory, backend) = backend_with_fstab("");
+        let swap_file = directory.join("swapfile");
+        backend.persist_swap(&swap_file, None).unwrap();
+
+        let result = backend.persist_swap(&swap_file, None);
+
+        assert!(matches!(
+            result,
+            Err(PlatformError::Fstab(
+                crate::platform::fstab::FstabRefusal::AlreadyPersisted { .. }
+            ))
+        ));
+    }
+
+    #[test]
+    fn boot_origins_report_the_fstab_line_of_each_listed_device() {
+        let directory = TempDir::new();
+        let listed = directory.join("listed");
+        let lost = directory.join("lost");
+        let content = format!("{} none swap sw 0 0\n", listed.display());
+        let (_fstab_directory, mut backend) = backend_with_fstab(&content);
+
+        let origins = backend
+            .boot_origins(&[file_device(&listed), file_device(&lost)])
+            .unwrap();
+
+        assert_eq!(
+            origins.get(&listed),
+            Some(&crate::platform::BootOrigin::Fstab {
+                line: format!("{} none swap sw 0 0", listed.display())
+            })
+        );
+        assert_eq!(origins.get(&lost), None);
+    }
+
+    #[test]
+    fn an_unreadable_fstab_reports_no_origins_instead_of_losing_every_device() {
+        let directory = TempDir::new();
+        let mut backend = LinuxBackend::with_fstab_path(directory.join("missing")).unwrap();
+
+        assert_eq!(backend.boot_origins(&[cached_device("/dev/sda3")]), None);
+    }
+
+    #[test]
+    fn inspecting_a_target_reads_the_directory_of_the_typed_path() {
+        let directory = TempDir::new();
+        let backend = LinuxBackend::new().unwrap();
+        let typed = directory.join("swapfile");
+
+        let inspection = backend.inspect_swap_target(typed.to_str().unwrap());
+
+        assert!(inspection.directory_exists);
+        assert_eq!(inspection.path, typed.to_str().unwrap());
     }
 
     #[test]

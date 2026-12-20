@@ -1,4 +1,5 @@
 pub(crate) mod create_swap;
+mod create_swap_hints;
 mod design;
 mod devices;
 mod overview;
@@ -42,11 +43,13 @@ pub fn render(frame: &mut Frame, state: &AppState) {
 fn render_overlay(frame: &mut Frame, content_area: Rect, state: &AppState) {
     match &state.overlay {
         Overlay::None | Overlay::Filter => {}
-        Overlay::ConfirmDeviceOp(pending) => devices::render_confirm(frame, content_area, pending),
+        Overlay::ConfirmDeviceOp(pending) => {
+            devices::render_confirm(frame, content_area, pending, state);
+        }
         Overlay::ConfirmOffDelete(confirm) => {
             devices::render_off_delete_confirm(frame, content_area, confirm);
         }
-        Overlay::CreateSwap(modal) => create_swap::render(frame, content_area, modal),
+        Overlay::CreateSwap(modal) => create_swap::render(frame, content_area, modal, state),
         Overlay::ProcessDetail { pid, confirm_kill } => {
             process_detail::render(frame, state, *pid, *confirm_kill);
         }
@@ -166,6 +169,8 @@ mod render_tests {
                 path: "/swapfile".into(),
                 delete_file: true,
                 active: true,
+                fstab_line: None,
+                remove_fstab_line: false,
             }),
             Scenario::CreateSwapForm => create_swap(CreateSwapMode::Form {
                 focused_field: CreateSwapField::Path,
@@ -492,7 +497,7 @@ mod render_tests {
     )]
     #[case::devices(
         Tab::Devices,
-        "a  activate   d  deactivate   r  reset   n  new swap   j/k  navigate"
+        "a  activate   d  deactivate   r  reset   b  fstab   n  new   j/k  navigate"
     )]
     fn tab_and_global_hints_share_one_line_at_120_columns(
         #[case] tab: Tab,
@@ -517,9 +522,10 @@ mod render_tests {
         let lines = text_lines(&state, 80, 24);
 
         let (tab_row, tab_line) = line_with(&lines, "navigate");
-        let (next_tab_row, _) = line_with(&lines, "Tab  next tab");
-        assert!(tab_line.contains("q  quit"), "{tab_line}");
-        assert_eq!(next_tab_row, tab_row + 1, "{}", lines.join("\n"));
+        let (global_row, global_line) = line_with(&lines, "q  quit");
+        assert!(!tab_line.contains("q  quit"), "{tab_line}");
+        assert!(global_line.contains("1-3  switch tab"), "{global_line}");
+        assert_eq!(global_row, tab_row + 1, "{}", lines.join("\n"));
     }
 
     #[test]
