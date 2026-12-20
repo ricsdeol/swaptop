@@ -264,6 +264,106 @@ mod render_tests {
         draw(&state, size.0, size.1);
     }
 
+    /// Two snapshots a second apart so every process seen twice has a swap rate; pid 9 only
+    /// shows up in the second one and has none.
+    fn state_with_swap_rates(group_presses: usize, expand_first_group: bool) -> AppState {
+        let mut state = AppState::new(make_caps(), true);
+        let mut chrome = make_process(10, "chrome", 400);
+        chrome.exe_path = Some("/opt/google/chrome/chrome".into());
+        chrome.cgroup = Some("/user.slice/app-chrome-1.scope".into());
+        let mut insync = make_process(11, "insync", 388);
+        insync.exe_path = Some("/usr/lib/insync/insync".into());
+        let mut first = make_snapshot();
+        first.processes = vec![
+            chrome.clone(),
+            make_process(12, "chrome", 100),
+            insync.clone(),
+        ];
+        let mut second = make_snapshot();
+        second.timestamp = first.timestamp + std::time::Duration::from_secs(1);
+        chrome.swap = 400 + 3 * 1024 * 1024;
+        insync.swap = 100;
+        second.processes = vec![
+            chrome,
+            make_process(12, "chrome", 100),
+            insync,
+            make_process(9, "bash", 0),
+        ];
+        state.handle_action(Action::UpdateSnapshot(first));
+        state.handle_action(Action::UpdateSnapshot(second));
+        state.active_tab = Tab::Processes;
+        for _ in 0..group_presses {
+            state.handle_action(Action::CycleProcessGrouping);
+        }
+        if expand_first_group {
+            state.handle_action(Action::ExpandSelectedGroup);
+        }
+        state
+    }
+
+    #[rstest]
+    fn grouped_tables_render_at_every_size(
+        #[values(0, 1, 2, 3)] group_presses: usize,
+        #[values(false, true)] expand_first_group: bool,
+        #[values((120, 40), (80, 24), (40, 8), (1, 1))] size: (u16, u16),
+    ) {
+        let state = state_with_swap_rates(group_presses, expand_first_group);
+        draw(&state, size.0, size.1);
+    }
+
+    #[test]
+    fn the_swap_rate_column_shows_signed_rates_and_a_dash_without_two_samples() {
+        let state = state_with_swap_rates(0, false);
+
+        let lines = text_lines(&state, 120, 40);
+
+        assert!(
+            lines.iter().any(|line| line.contains("Swap Δ")),
+            "{lines:?}"
+        );
+        let (_, chrome) = line_with(&lines, "10 chrome");
+        assert!(chrome.contains("+3 MiB/s"), "{chrome}");
+        let (_, insync) = line_with(&lines, "11 insync");
+        assert!(insync.contains("-288 B/s"), "{insync}");
+        let (_, bash) = line_with(&lines, " 9 bash");
+        assert!(bash.contains(" - "), "{bash}");
+    }
+
+    #[test]
+    fn grouping_by_app_sums_members_and_expands_on_demand() {
+        let collapsed = text_lines(&state_with_swap_rates(1, false), 120, 40);
+        let (_, chrome_group) = line_with(&collapsed, "▶ chrome");
+        assert!(chrome_group.contains(" 2 "), "{chrome_group}");
+        let (_, summary) = line_with(&collapsed, "processes in");
+        assert!(summary.contains("4 processes in 3 groups"), "{summary}");
+        assert!(summary.contains("swapping out: chrome"), "{summary}");
+        assert!(collapsed.iter().all(|line| !line.contains("/opt/google")));
+
+        let expanded = text_lines(&state_with_swap_rates(1, true), 120, 40);
+        line_with(&expanded, "▼ chrome");
+        let (_, member) = line_with(&expanded, "/opt/google/chrome/chrome");
+        assert!(member.contains("10  chrome"), "{member}");
+    }
+
+    #[test]
+    fn grouping_by_cgroup_names_groups_after_the_unit() {
+        let lines = text_lines(&state_with_swap_rates(3, false), 120, 40);
+
+        line_with(&lines, "group: cgroup");
+        line_with(&lines, "▶ app-chrome-1.scope");
+        line_with(&lines, "▶ (unknown)");
+    }
+
+    #[test]
+    fn a_group_row_keeps_the_name_strong_when_selected() {
+        let state = state_with_swap_rates(1, false);
+
+        let terminal = draw(&state, 120, 40);
+
+        let (foreground, background, _) = style_of(terminal.backend().buffer(), "▶ chrome");
+        assert_eq!((foreground, background), (Color::White, Color::DarkGray));
+    }
+
     fn style_of(buffer: &Buffer, needle: &str) -> (Color, Color, Modifier) {
         let area = buffer.area;
         for row in area.top()..area.bottom() {
@@ -294,7 +394,7 @@ mod render_tests {
     #[case::processes_key(Tab::Processes, Scenario::NoOverlay, " j/k ", KEY_HINT)]
     #[case::processes_description(Tab::Processes, Scenario::NoOverlay, " navigate", DIM)]
     #[case::processes_header(Tab::Processes, Scenario::NoOverlay, "PID", (Color::Cyan, Color::Reset, Modifier::BOLD))]
-    #[case::processes_selected_row(Tab::Processes, Scenario::NoOverlay, "firefox", (Color::Reset, Color::DarkGray, Modifier::BOLD))]
+    #[case::processes_selected_row(Tab::Processes, Scenario::NoOverlay, "firefox", (Color::White, Color::DarkGray, Modifier::BOLD))]
     #[case::devices_key(Tab::Devices, Scenario::NoOverlay, " j/k ", KEY_HINT)]
     #[case::devices_description(Tab::Devices, Scenario::NoOverlay, " deactivate", DIM)]
     #[case::devices_column_header(Tab::Devices, Scenario::NoOverlay, "Path", (Color::DarkGray, Color::Reset, Modifier::BOLD))]
@@ -596,7 +696,10 @@ mod render_tests {
     }
 
     #[rstest]
-    #[case::processes(Tab::Processes, "j/k  navigate   s  sort   /  filter   Enter  details")]
+    #[case::processes(
+        Tab::Processes,
+        "j/k  navigate   s  sort   g  group   /  filter   Enter  details"
+    )]
     #[case::devices(
         Tab::Devices,
         "a  activate   d  deactivate   r  reset   n  new swap   j/k  navigate"

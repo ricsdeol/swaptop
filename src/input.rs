@@ -162,7 +162,10 @@ fn resolve_screen_key(key: KeyEvent, key_context: &KeyContext) -> Option<Action>
             KeyCode::Char('j') | KeyCode::Down => Some(Action::NavigateDown),
             KeyCode::Char('k') | KeyCode::Up => Some(Action::NavigateUp),
             KeyCode::Char('s') => Some(Action::SortBy(next_sort_column(key_context.sort_column))),
+            KeyCode::Char('g') => Some(Action::CycleProcessGrouping),
             KeyCode::Char('/') => Some(Action::EnterFilterMode),
+            KeyCode::Right => Some(Action::ExpandSelectedGroup),
+            KeyCode::Left => Some(Action::CollapseSelectedGroup),
             KeyCode::Enter => Some(Action::OpenSelectedProcessDetail),
             _ => None,
         },
@@ -328,7 +331,8 @@ fn handle_form_key(key: KeyEvent, focused: CreateSwapField) -> Option<Action> {
 
 pub fn next_sort_column(current: SortColumn) -> SortColumn {
     match current {
-        SortColumn::Swap => SortColumn::Cpu,
+        SortColumn::Swap => SortColumn::SwapRate,
+        SortColumn::SwapRate => SortColumn::Cpu,
         SortColumn::Cpu => SortColumn::Pid,
         SortColumn::Pid => SortColumn::Name,
         SortColumn::Name => SortColumn::User,
@@ -376,12 +380,23 @@ mod tests {
 
     #[test]
     fn sort_column_cycles_through_all_columns() {
-        assert_eq!(next_sort_column(SortColumn::Swap), SortColumn::Cpu);
+        assert_eq!(next_sort_column(SortColumn::Swap), SortColumn::SwapRate);
+        assert_eq!(next_sort_column(SortColumn::SwapRate), SortColumn::Cpu);
         assert_eq!(next_sort_column(SortColumn::Cpu), SortColumn::Pid);
         assert_eq!(next_sort_column(SortColumn::Pid), SortColumn::Name);
         assert_eq!(next_sort_column(SortColumn::Name), SortColumn::User);
         assert_eq!(next_sort_column(SortColumn::User), SortColumn::Rss);
         assert_eq!(next_sort_column(SortColumn::Rss), SortColumn::Swap);
+    }
+
+    #[rstest::rstest]
+    #[case::group(KeyCode::Char('g'), Action::CycleProcessGrouping)]
+    #[case::expand(KeyCode::Right, Action::ExpandSelectedGroup)]
+    #[case::collapse(KeyCode::Left, Action::CollapseSelectedGroup)]
+    #[case::enter(KeyCode::Enter, Action::OpenSelectedProcessDetail)]
+    fn processes_tab_keys_for_groups(#[case] code: KeyCode, #[case] expected: Action) {
+        let action = resolve_key_in_tab(key(code), Tab::Processes, false);
+        assert_eq!(format!("{action:?}"), format!("{:?}", Some(expected)));
     }
 
     #[test]
