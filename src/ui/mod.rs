@@ -602,6 +602,11 @@ mod render_tests {
                 && row.contains("zstd"),
             "{row}"
         );
+        let (_, partition_row) = line_with(&lines, "/dev/nvme0n1p1   ");
+        assert!(
+            partition_row.contains("partition") && partition_row.contains(" -  "),
+            "{partition_row}"
+        );
         let (title_row, title) = line_with(&lines, "├");
         assert!(
             title.contains(" /dev/zram0 ") && title.trim_end().ends_with('┤'),
@@ -629,6 +634,23 @@ mod render_tests {
         );
         assert!(
             text.contains("zswap: on · compressor lz4 · pool 412 MiB of max 20% RAM · holds 1 GiB"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn every_zram_sharing_the_top_priority_shows_the_warning() {
+        let mut state = state_with_zram(100, 1);
+        let mut second = zram_device(100);
+        second.path = "/dev/zram1".into();
+        state.devices.insert(1, second);
+        state.selected_device = 1;
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(text.contains(" /dev/zram1 "), "{text}");
+        assert!(
+            text.contains("▲ Full. New swap goes to /dev/nvme0n1p1"),
             "{text}"
         );
     }

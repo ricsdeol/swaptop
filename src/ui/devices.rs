@@ -243,7 +243,7 @@ fn overflow_lines(device: &SwapDevice, overflow: Option<Overflow<'_>>) -> Vec<Li
     let Some(overflow) = overflow else {
         return vec![];
     };
-    if *overflow.full == *device {
+    if overflow.is_full(device) {
         let slower = if overflow.next.kind == SwapKind::Zram {
             ""
         } else {
@@ -256,7 +256,7 @@ fn overflow_lines(device: &SwapDevice, overflow: Option<Overflow<'_>>) -> Vec<Li
             ),
             design::warning(),
         ))]
-    } else if *overflow.next == *device {
+    } else if overflow.takes_overflow(device) {
         vec![Line::from(Span::styled(
             format!("Takes the overflow from {}.", overflow.full.path.display()),
             design::body(),

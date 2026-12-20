@@ -10,6 +10,17 @@ pub struct Overflow<'a> {
     pub next: &'a SwapDevice,
 }
 
+impl Overflow<'_> {
+    /// Every device sharing the top priority is full together.
+    pub fn is_full(&self, device: &SwapDevice) -> bool {
+        device.active && device.priority == self.full.priority
+    }
+
+    pub fn takes_overflow(&self, device: &SwapDevice) -> bool {
+        device.path == self.next.path
+    }
+}
+
 /// The kernel fills active swap areas from the highest priority down, and equal priorities
 /// take turns. So the top priority is full only when every device at that priority is, and
 /// the overflow lands on the best of the lower priorities.
