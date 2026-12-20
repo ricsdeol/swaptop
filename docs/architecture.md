@@ -5,7 +5,7 @@
 ```mermaid
 flowchart TD
     TERM["Terminal<br/>teclas · resize · sinais"]
-    MAIN["main.rs · loop tokio::select!<br/>shutdown.rs · tui.rs"]
+    MAIN["main.rs · loop tokio::select!<br/>cli.rs · shutdown.rs · tui.rs"]
     INPUT["input.rs<br/>resolve_key → Action"]
     APP["app/ · reducer puro<br/>mod · snapshot · devices<br/>processes · create_swap"]
     UI["ui/ · render somente leitura<br/>overview · processes · process_detail<br/>devices · create_swap · statusbar"]
@@ -197,7 +197,7 @@ flowchart LR
         AS["AppState"]
         DEVS["devices: Vec&lt;SwapDevice&gt;"]
         SEL["selected_device: usize"]
-        CONF["Overlay::ConfirmDeviceOp(PendingDeviceOp)"]
+        CONF["Overlay::ConfirmDeviceOp(DeviceOpRequest)"]
         CONFOD["Overlay::ConfirmOffDelete"]
         DEVOP["device_op: Option&lt;RunningDeviceOp&gt;"]
         CSMODAL["Overlay::CreateSwap(Box&lt;CreateSwapModal&gt;)"]
