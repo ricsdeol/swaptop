@@ -1,30 +1,39 @@
 name: Release
 
 on:
-  release:
-    types: [created]
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .github/release-notes.md
+      - Cargo.toml
+      - Cargo.lock
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
-    name: Build (${{ matrix.target }})
-    runs-on: ubuntu-latest
+    name: Build (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
 
     strategy:
       fail-fast: false
       matrix:
         include:
-          - target: x86_64-unknown-linux-gnu
-            use_cross: false
-            strip: strip
-          - target: aarch64-unknown-linux-gnu
-            use_cross: true
-            strip: aarch64-linux-gnu-strip
+          - arch: x86_64
+            deb_arch: amd64
+            runner: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - arch: aarch64
+            deb_arch: arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
 
     steps:
       - uses: actions/checkout@v4
@@ -47,70 +56,110 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-${{ matrix.target }}-
 
-      - name: Install cross
-        if: matrix.use_cross
-        run: cargo install cross
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb,cargo-generate-rpm
 
-      - name: Install cross-compilation tools
-        if: matrix.use_cross
-        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
-
-      - name: Build (native)
-        if: "!matrix.use_cross"
-        run: cargo build --release --target ${{ matrix.target }}
-
-      - name: Build (cross)
-        if: matrix.use_cross
-        run: cross build --release --target ${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Strip binary
-        run: ${{ matrix.strip }} target/${{ matrix.target }}/release/swaptop
+        run: strip target/${{ matrix.target }}/release/swaptop
 
-      - name: Package tarball
+      - name: Name the assets
         run: |
-          TAG="${{ github.event.release.tag_name }}"
-          ARCHIVE="swaptop-${TAG}-${{ matrix.target }}.tar.gz"
-          tar -czf "${ARCHIVE}" -C target/${{ matrix.target }}/release swaptop
-          echo "ARCHIVE=${ARCHIVE}" >> "$GITHUB_ENV"
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            LABEL="${GITHUB_REF_NAME}"
+          else
+            LABEL="dev-${GITHUB_SHA::7}"
+          fi
+          VERSION=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          {
+            echo "BASENAME=swaptop-${LABEL}-${{ matrix.arch }}-linux"
+            echo "PACKAGE_VERSION=${VERSION//-/\~}"
+          } >> "$GITHUB_ENV"
 
-      - name: Generate SHA256
+      - name: Package
         run: |
-          sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256"
-          echo "SHA256_FILE=${ARCHIVE}.sha256" >> "$GITHUB_ENV"
+          mkdir dist
+          tar -czf "dist/${BASENAME}.tar.gz" -C target/${{ matrix.target }}/release swaptop
+          cargo deb --no-build --no-strip --target ${{ matrix.target }} \
+            --output "dist/${BASENAME}.deb"
+          cargo generate-rpm --target ${{ matrix.target }} \
+            --set-metadata "version = \"${PACKAGE_VERSION}\"" \
+            --output "dist/${BASENAME}.rpm"
+          ls -l dist
 
-      - name: Upload release assets
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release upload "${{ github.event.release.tag_name }}" \
-            "${ARCHIVE}" \
-            "${SHA256_FILE}" \
-            --clobber
+      - uses: actions/upload-artifact@v4
+        with:
+          name: swaptop-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
 
-  checksums:
-    name: Consolidated checksums
-    runs-on: ubuntu-latest
+  smoke-test:
+    name: Install on ${{ matrix.image }} (${{ matrix.arch }})
     needs: build
+    runs-on: ${{ matrix.runner }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+        image: ["debian:11", "rockylinux:8"]
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+          - image: "debian:11"
+            install: apt-get update -qq && apt-get install -y -qq /dist/*.deb
+          - image: "rockylinux:8"
+            install: rpm -i /dist/*.rpm
 
     steps:
-      - name: Download all sha256 files from release
+      - uses: actions/download-artifact@v4
+        with:
+          name: swaptop-${{ matrix.arch }}
+          path: dist
+
+      - name: Install the package and run it
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" "${{ matrix.image }}" sh -euc '
+            ${{ matrix.install }}
+            swaptop --version
+            test -f /usr/share/doc/swaptop/README.md
+          '
+
+  release:
+    name: Publish release
+    if: github.ref_type == 'tag'
+    needs: [build, smoke-test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum swaptop-* > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: Create the release with every asset
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
         run: |
-          TAG="${{ github.event.release.tag_name }}"
-          gh release download "${TAG}" \
-            --repo "${{ github.repository }}" \
-            --pattern "*.sha256"
-
-      - name: Generate SHA256SUMS.txt
-        run: |
-          cat *.sha256 > SHA256SUMS.txt
-
-      - name: Upload SHA256SUMS.txt
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release upload "${{ github.event.release.tag_name }}" \
-            SHA256SUMS.txt \
-            --repo "${{ github.repository }}" \
-            --clobber
+          sed -e "s|{{TAG}}|${TAG}|g" -e "s|{{REPOSITORY}}|${REPOSITORY}|g" \
+            .github/release-notes.md > notes.md
+          gh release create "${TAG}" dist/* \
+            --title "swaptop ${TAG}" \
+            --notes-file notes.md \
+            --generate-notes \
+            --verify-tag

@@ -24,6 +24,17 @@ delete and create swap files.
 
 ## Install and run
 
+Each [release](https://github.com/ricsdeol/swaptop/releases) ships a `.deb`, an
+`.rpm` and a `.tar.gz` for `x86_64` and `aarch64`. The binary is statically
+linked against musl, so the same file runs on old and new distributions alike.
+
+```bash
+sudo apt install ./swaptop-<tag>-x86_64-linux.deb   # Debian, Ubuntu
+sudo dnf install ./swaptop-<tag>-x86_64-linux.rpm   # Fedora, RHEL, Rocky
+```
+
+Or build from source:
+
 ```bash
 git clone https://github.com/ricsdeol/swaptop
 cd swaptop
@@ -31,8 +42,8 @@ cargo build --release
 ```
 
 ```bash
-./target/release/swaptop        # monitoring only
-sudo ./target/release/swaptop   # unlocks device control and swap file creation
+swaptop        # monitoring only
+sudo swaptop   # unlocks device control and swap file creation
 ```
 
 ## Keys
