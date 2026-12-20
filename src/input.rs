@@ -49,6 +49,7 @@ pub enum OverlayContext {
     ConfirmOffDelete(ConfirmOffDelete),
     CreateSwap(CreateSwapContext),
     ProcessDetail { pid: u32, confirm_kill: bool },
+    TuningEdit,
 }
 
 pub struct KeyContext {
@@ -104,6 +105,7 @@ impl KeyContext {
                 pid: *pid,
                 confirm_kill: *confirm_kill,
             },
+            Overlay::TuningEdit(_) => OverlayContext::TuningEdit,
         };
 
         Self {
@@ -142,6 +144,7 @@ pub fn resolve_key(key: KeyEvent, key_context: &KeyContext) -> Option<Action> {
         OverlayContext::ProcessDetail { pid, confirm_kill } => {
             process_detail_key(key.code, *pid, *confirm_kill)
         }
+        OverlayContext::TuningEdit => tuning_edit_key(key.code),
     }
 }
 
@@ -153,6 +156,7 @@ fn resolve_screen_key(key: KeyEvent, key_context: &KeyContext) -> Option<Action>
         KeyCode::Char('1') => return Some(Action::SelectTab(Tab::Overview)),
         KeyCode::Char('2') => return Some(Action::SelectTab(Tab::Processes)),
         KeyCode::Char('3') => return Some(Action::SelectTab(Tab::Devices)),
+        KeyCode::Char('4') => return Some(Action::SelectTab(Tab::Tuning)),
         _ => {}
     }
 
@@ -170,6 +174,35 @@ fn resolve_screen_key(key: KeyEvent, key_context: &KeyContext) -> Option<Action>
             _ => None,
         },
         Tab::Devices => handle_devices_key(key.code, &key_context.device, key_context.is_root),
+        Tab::Tuning => handle_tuning_key(key.code, key_context.is_root),
+    }
+}
+
+fn handle_tuning_key(code: KeyCode, is_root: bool) -> Option<Action> {
+    let edit_action = match code {
+        KeyCode::Char('j') | KeyCode::Down => return Some(Action::TuningDown),
+        KeyCode::Char('k') | KeyCode::Up => return Some(Action::TuningUp),
+        KeyCode::Enter => Action::TuningStartEdit,
+        KeyCode::Char('s') => Action::TuningPersist,
+        KeyCode::Char('u') => Action::TuningUndo,
+        _ => return None,
+    };
+    Some(if is_root {
+        edit_action
+    } else {
+        Action::SetError(REQUIRES_ROOT.to_string())
+    })
+}
+
+fn tuning_edit_key(code: KeyCode) -> Option<Action> {
+    match code {
+        KeyCode::Esc => Some(Action::TuningEditCancel),
+        KeyCode::Enter => Some(Action::TuningEditSubmit),
+        KeyCode::Backspace => Some(Action::TuningEditBackspace),
+        KeyCode::Char(character) if character.is_ascii_digit() || character == '-' => {
+            Some(Action::TuningEditChar(character))
+        }
+        _ => None,
     }
 }
 
@@ -425,7 +458,7 @@ mod tests {
 
     #[test]
     fn global_quit_keys_work_from_any_tab() {
-        for tab in [Tab::Overview, Tab::Processes, Tab::Devices] {
+        for tab in [Tab::Overview, Tab::Processes, Tab::Devices, Tab::Tuning] {
             let quit = resolve_key_in_tab(key(KeyCode::Char('q')), tab, false);
             assert!(
                 matches!(quit, Some(Action::Quit)),
@@ -452,6 +485,7 @@ mod tests {
     #[case::overview('1', Tab::Overview)]
     #[case::processes('2', Tab::Processes)]
     #[case::devices('3', Tab::Devices)]
+    #[case::tuning('4', Tab::Tuning)]
     fn number_keys_select_tabs(#[case] digit: char, #[case] expected: Tab) {
         let action = resolve_key_in_tab(key(KeyCode::Char(digit)), Tab::Overview, false);
         assert!(matches!(action, Some(Action::SelectTab(selected)) if selected == expected));
@@ -459,7 +493,7 @@ mod tests {
 
     #[test]
     fn digits_beyond_the_last_tab_select_nothing() {
-        let action = resolve_key_in_tab(key(KeyCode::Char('4')), Tab::Overview, false);
+        let action = resolve_key_in_tab(key(KeyCode::Char('5')), Tab::Overview, false);
         assert!(action.is_none());
     }
 
@@ -911,5 +945,87 @@ mod tests {
     fn unknown_key_returns_none() {
         let action = resolve_key_in_tab(key(KeyCode::F(5)), Tab::Overview, false);
         assert!(action.is_none());
+    }
+
+    fn tuning_key(code: KeyCode, is_root: bool) -> Option<Action> {
+        let mut key_context = context(Tab::Tuning, OverlayContext::None);
+        key_context.is_root = is_root;
+        resolve_key(key(code), &key_context)
+    }
+
+    #[rstest::rstest]
+    #[case::down_letter(KeyCode::Char('j'), Action::TuningDown)]
+    #[case::down_arrow(KeyCode::Down, Action::TuningDown)]
+    #[case::up_letter(KeyCode::Char('k'), Action::TuningUp)]
+    #[case::up_arrow(KeyCode::Up, Action::TuningUp)]
+    fn tuning_navigation_needs_no_root(#[case] code: KeyCode, #[case] expected: Action) {
+        for is_root in [false, true] {
+            assert_eq!(
+                format!("{:?}", tuning_key(code, is_root)),
+                format!("{:?}", Some(expected.clone()))
+            );
+        }
+    }
+
+    #[rstest::rstest]
+    #[case::edit(KeyCode::Enter, Action::TuningStartEdit)]
+    #[case::save(KeyCode::Char('s'), Action::TuningPersist)]
+    #[case::undo(KeyCode::Char('u'), Action::TuningUndo)]
+    fn tuning_changes_are_refused_without_root_and_pass_with_it(
+        #[case] code: KeyCode,
+        #[case] expected: Action,
+    ) {
+        assert!(
+            matches!(tuning_key(code, false), Some(Action::SetError(message)) if message == REQUIRES_ROOT)
+        );
+        assert_eq!(
+            format!("{:?}", tuning_key(code, true)),
+            format!("{:?}", Some(expected))
+        );
+    }
+
+    #[test]
+    fn tuning_keys_do_not_fire_on_other_tabs() {
+        for tab in [Tab::Overview, Tab::Processes, Tab::Devices] {
+            for code in [KeyCode::Enter, KeyCode::Char('s'), KeyCode::Char('u')] {
+                let action = resolve_key(key(code), &context(tab, OverlayContext::None));
+                assert!(
+                    !matches!(
+                        action,
+                        Some(Action::TuningStartEdit | Action::TuningPersist | Action::TuningUndo)
+                    ),
+                    "{code:?} on {tab:?}"
+                );
+            }
+        }
+    }
+
+    #[rstest::rstest]
+    #[case::digit(KeyCode::Char('7'), Some(Action::TuningEditChar('7')))]
+    #[case::minus(KeyCode::Char('-'), Some(Action::TuningEditChar('-')))]
+    #[case::letter(KeyCode::Char('x'), None)]
+    #[case::backspace(KeyCode::Backspace, Some(Action::TuningEditBackspace))]
+    #[case::enter(KeyCode::Enter, Some(Action::TuningEditSubmit))]
+    #[case::escape(KeyCode::Esc, Some(Action::TuningEditCancel))]
+    fn the_tuning_editor_takes_digits_and_edit_keys(
+        #[case] code: KeyCode,
+        #[case] expected: Option<Action>,
+    ) {
+        let action = resolve_key(key(code), &context(Tab::Tuning, OverlayContext::TuningEdit));
+        assert_eq!(format!("{action:?}"), format!("{expected:?}"));
+    }
+
+    #[test]
+    fn the_tuning_editor_owns_the_tab_keys() {
+        let action = resolve_key(
+            key(KeyCode::Char('1')),
+            &context(Tab::Tuning, OverlayContext::TuningEdit),
+        );
+        assert!(matches!(action, Some(Action::TuningEditChar('1'))));
+        let quit = resolve_key(
+            key(KeyCode::Char('q')),
+            &context(Tab::Tuning, OverlayContext::TuningEdit),
+        );
+        assert!(quit.is_none());
     }
 }

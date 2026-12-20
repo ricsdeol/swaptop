@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use crate::app::Tab;
 use crate::create_swap::CreateSwapField;
-use crate::platform::{CreateSwapProgress, MemSnapshot};
+use crate::platform::{CreateSwapProgress, MemSnapshot, TuningSnapshot};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceOpKind {
@@ -142,6 +142,16 @@ pub enum Action {
         pid: u32,
         result: Result<(), String>,
     },
+    TuningLoaded(TuningSnapshot),
+    TuningUp,
+    TuningDown,
+    TuningStartEdit,
+    TuningEditChar(char),
+    TuningEditBackspace,
+    TuningEditCancel,
+    TuningEditSubmit,
+    TuningPersist,
+    TuningUndo,
 }
 
 #[cfg(test)]

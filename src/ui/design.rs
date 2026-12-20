@@ -122,6 +122,15 @@ pub fn exe_path(row_selected: bool) -> Style {
     }
 }
 
+/// Secondary text inside a table cell: the plain dim colour would vanish on the selected row.
+pub fn dim_in_row(row_selected: bool) -> Style {
+    if row_selected {
+        colored(Color::Gray)
+    } else {
+        dim()
+    }
+}
+
 /// Values and headings that must stand out.
 pub fn strong() -> Style {
     Style::default()
