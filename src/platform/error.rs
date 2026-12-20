@@ -119,6 +119,21 @@ mod tests {
         PlatformError::NotRegularFile { path: PathBuf::from("/dev/sda2") },
         "refusing to delete /dev/sda2: not a regular file"
     )]
+    #[case::tunable_write(
+        PlatformError::TunableWrite { name: "vm.swappiness", source: io::Error::from_raw_os_error(13) },
+        "cannot write vm.swappiness: Permission denied (os error 13)"
+    )]
+    #[case::save_settings(
+        PlatformError::SaveSettings { path: PathBuf::from("/etc/sysctl.d/90-swaptop.conf"), source: io::Error::from_raw_os_error(30) },
+        "cannot save /etc/sysctl.d/90-swaptop.conf: Read-only file system (os error 30)"
+    )]
+    #[case::saved_but_overridden(
+        PlatformError::SavedButOverridden {
+            saved: PathBuf::from("/etc/sysctl.d/90-swaptop.conf"),
+            overriding: PathBuf::from("/etc/sysctl.d/99-zram.conf"),
+        },
+        "saved to /etc/sysctl.d/90-swaptop.conf, but /etc/sysctl.d/99-zram.conf sets it later and wins at boot"
+    )]
     #[case::signal_refused(
         PlatformError::from(SignalRefused::Init),
         "refusing to signal pid 1 (init)"

@@ -761,4 +761,28 @@ mod render_tests {
 
         assert!(text.contains("▶ zswap.max_pool_percent"), "{text}");
     }
+
+    #[test]
+    fn tuning_keeps_every_explanation_line_at_80_by_24_in_the_worst_case() {
+        let mut state = zram_state(Tab::Tuning, Scenario::NoOverlay);
+        state.is_root = false;
+        state.handle_action(Action::TuningLoaded(
+            crate::app::test_helpers::make_tuning_snapshot_with(
+                crate::platform::TunableId::PageCluster,
+                "3",
+            ),
+        ));
+        state.tuning.selected = 3;
+
+        let text = text_lines(&state, 80, 24).join("\n");
+
+        for expected in [
+            "Swap readahead as a power of two",
+            "zram has no seek cost",
+            "At the next boot this becomes 0",
+            "Read-only: run as root",
+        ] {
+            assert!(text.contains(expected), "{expected:?} missing:\n{text}");
+        }
+    }
 }

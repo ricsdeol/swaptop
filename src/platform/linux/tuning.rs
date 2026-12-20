@@ -9,13 +9,12 @@ use crate::platform::tuning::{
 };
 use crate::platform::{PlatformError, Result};
 
-/// `systemd-sysctl` search order: the first directory wins when a file name repeats.
-const SYSCTL_DIRECTORIES: [&str; 5] = [
+/// `sysctl.d(5)` search order: the first directory wins when a file name repeats.
+const SYSCTL_DIRECTORIES: [&str; 4] = [
     "/etc/sysctl.d",
     "/run/sysctl.d",
     "/usr/local/lib/sysctl.d",
     "/usr/lib/sysctl.d",
-    "/lib/sysctl.d",
 ];
 
 /// Every location tuning touches, so tests can point all of them into a temp directory.
@@ -24,7 +23,6 @@ pub struct TuningPaths {
     proc_sys: PathBuf,
     zswap_parameters: PathBuf,
     sysctl_directories: Vec<PathBuf>,
-    sysctl_conf: PathBuf,
     cmdline: PathBuf,
     swaptop_conf: PathBuf,
 }
@@ -35,7 +33,6 @@ impl TuningPaths {
             proc_sys: "/proc/sys".into(),
             zswap_parameters: "/sys/module/zswap/parameters".into(),
             sysctl_directories: SYSCTL_DIRECTORIES.map(PathBuf::from).to_vec(),
-            sysctl_conf: "/etc/sysctl.conf".into(),
             cmdline: "/proc/cmdline".into(),
             swaptop_conf: "/etc/sysctl.d/90-swaptop.conf".into(),
         }
@@ -57,14 +54,8 @@ pub fn read(paths: &TuningPaths) -> TuningSnapshot {
         .iter()
         .flat_map(|directory| sysctl_files_in(directory))
         .collect();
-    let legacy = fs::read_to_string(&paths.sysctl_conf)
-        .ok()
-        .map(|content| SysctlFile {
-            path: paths.sysctl_conf.clone(),
-            content,
-        });
     let cmdline = fs::read_to_string(&paths.cmdline).unwrap_or_default();
-    let mut persisted = resolve_persisted(&files, legacy.as_ref(), &cmdline);
+    let mut persisted = resolve_persisted(&files, &cmdline);
 
     TuningSnapshot::new(
         TunableId::ALL
@@ -201,7 +192,6 @@ mod tests {
                 proc_sys: root.join("proc_sys"),
                 zswap_parameters: root.join("zswap"),
                 sysctl_directories: vec![root.join("etc/sysctl.d"), root.join("usr/lib/sysctl.d")],
-                sysctl_conf: root.join("etc/sysctl.conf"),
                 cmdline: root.join("cmdline"),
                 swaptop_conf: root.join("etc/sysctl.d/90-swaptop.conf"),
             };

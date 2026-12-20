@@ -31,17 +31,19 @@ O texto do item selecionado muda quando existe um dispositivo zram no snapshot: 
 
 ### Como o Persisted é resolvido
 
-O swaptop repete a precedência do `systemd-sysctl`, em função pura sobre o conteúdo dos arquivos (`platform/tuning/persisted.rs`):
+O swaptop repete a precedência descrita em `sysctl.d(5)` para o `systemd-sysctl` (conferida no systemd 259), em função pura sobre o conteúdo dos arquivos (`platform/tuning/persisted.rs`):
 
-1. Os diretórios são lidos nesta ordem de prioridade: `/etc/sysctl.d`, `/run/sysctl.d`, `/usr/local/lib/sysctl.d`, `/usr/lib/sysctl.d`, `/lib/sysctl.d`.
+1. Os diretórios são lidos nesta ordem de prioridade: `/etc/sysctl.d`, `/run/sysctl.d`, `/usr/local/lib/sysctl.d`, `/usr/lib/sysctl.d`.
 2. Um arquivo com o mesmo nome em mais de um diretório vale só no de maior prioridade, e o de baixo é ignorado. Um arquivo vazio (ou um link para `/dev/null`) também mascara.
 3. Os arquivos que sobraram são aplicados em ordem alfabética do **nome do arquivo**, misturando os diretórios.
-4. `/etc/sysctl.conf` é aplicado por último.
-5. A última atribuição de uma chave vence. Comentários (`#`, `;`), o prefixo `-` e a forma `vm/swappiness` são entendidos.
+4. A última atribuição de uma chave vence. Comentários (`#`, `;`), o prefixo `-` e a forma `vm/swappiness` são entendidos.
+5. Globs (`vm.* = 10`) valem para todas as chaves que casam, uma chave com atribuição explícita nunca é afetada por um glob, `-vm.swappiness` (sem `=`) tira a chave dos globs, e entre globs o último definido vence. O swaptop casa `*` e `?`, não classes entre colchetes.
+
+O `/etc/sysctl.conf` **não** entra: o `systemd-sysctl` não o lê. Em Debian e Ubuntu ele só vale quando é ligado por um link em `/etc/sysctl.d` (`99-sysctl.conf`), e nesse caso o link já é lido como qualquer arquivo do diretório. O `/lib/sysctl.d` também não entra, porque a documentação atual só lista os quatro diretórios acima.
 
 Os parâmetros do zswap só persistem pela linha de comando do kernel (`/proc/cmdline`, por exemplo `zswap.enabled=1`), e a última ocorrência vence. Uma linha `zswap.enabled = 1` em `sysctl.d` não faz nada, e por isso o swaptop não a considera.
 
-Quando o valor persistido difere do valor atual, a coluna Persisted fica em amarelo e o painel de explicação avisa o que acontece no próximo boot.
+Nas linhas de sysctl, quando o valor persistido difere do valor atual, a coluna Persisted fica em amarelo e o painel de explicação avisa o que acontece no próximo boot. As linhas do zswap não são comparadas, porque a linha de comando escreve `1` onde o sysfs mostra `Y`.
 
 ## Teclas
 
@@ -60,10 +62,10 @@ Sem root a aba é só leitura. `Enter`, `s` e `u` respondem com a mesma mensagem
 
 - **Aplicar** escreve o valor em `/proc/sys`, depois de validar a faixa. Um valor fora da faixa ou que não é um número inteiro mantém o campo aberto e mostra o motivo na barra de status, sem tocar no kernel. A escrita abre o arquivo sem criar, então um ajuste que o kernel não tem falha em vez de virar um arquivo comum.
 - **Salvar (`s`)** grava somente `/etc/sysctl.d/90-swaptop.conf`, de forma atômica: arquivo temporário no mesmo diretório, `fsync`, `rename` sobre o destino e `fsync` do diretório, com modo `0644`. O conteúdo existente é preservado: a linha da chave é trocada no lugar e as demais linhas ficam como estão, então salvar um item não apaga o que foi salvo antes. O `s` salva o valor **atual** do item selecionado, aplique-o antes com `Enter` se quiser outro valor. Em `vm.min_free_kbytes`, cujo padrão é calculado pelo kernel (`auto`), salvar fixa o valor calculado de hoje.
-- **O nome do arquivo perde para quem vem depois.** Como a ordem é alfabética, um `99-zram.conf` ou o `/etc/sysctl.conf` sobrescreve o `90-swaptop.conf` no boot. Depois de salvar, o swaptop relê o Persisted e, se outro arquivo com valor diferente ganha, mostra na barra de status `saved to ..., but ... sets it later and wins at boot`. O arquivo foi gravado, mas o valor que vale no boot é o do outro. Edite ou remova a linha do outro arquivo.
-- **Desfazer (`u`)** restaura os valores que a sessão mudou, usando o primeiro valor visto de cada ajuste. Ele não mexe em arquivo: o que já foi salvo em `90-swaptop.conf` continua salvo.
+- **O nome do arquivo perde para quem vem depois.** Como a ordem é alfabética, um `99-zram.conf` sobrescreve o `90-swaptop.conf` no boot. Depois de salvar, o swaptop relê o Persisted e, se outro arquivo com valor diferente ganha, mostra na barra de status `saved to ..., but ... sets it later and wins at boot`. O arquivo foi gravado, mas o valor que vale no boot é o do outro. Edite ou remova a linha do outro arquivo.
+- **Desfazer (`u`)** restaura os valores que a sessão mudou, usando o valor da primeira leitura da aba na sessão (o baseline é guardado quando a aba carrega, não no primeiro `Enter`). Ele não mexe em arquivo: o que já foi salvo em `90-swaptop.conf` continua salvo.
 - **zswap é só leitura.** O `systemd-sysctl` só aplica `/proc/sys`, então gravar `zswap.*` em `sysctl.d` não teria efeito. `Enter` e `s` num item do zswap explicam que o ajuste persiste na linha de comando do kernel.
-- A leitura roda na thread do bridge ao entrar na aba e depois de cada mudança, não a cada tick. Cada escrita é seguida de uma releitura, então a tela mostra o que o kernel guarda e não o que foi pedido. Se o kernel recusou a escrita, o valor volta ao anterior e sai da lista do `u`.
+- A leitura roda na thread do bridge ao entrar na aba e depois de cada mudança, não a cada tick. Cada escrita é seguida de uma releitura, então a tela mostra o que o kernel guarda e não o que foi pedido. O valor aparece como aplicado assim que você confirma, e a releitura corrige a tela se o kernel recusou a escrita.
 - O swaptop nunca muda nada sozinho: toda escrita parte de uma tecla do usuário rodando como root.
 
 ![Tuning em 80x24](screenshots/issue-19/tuning-80x24.png)
@@ -74,4 +76,4 @@ Em terminais baixos a tabela cede linhas (e rola para manter o item selecionado 
 
 - Só Linux. Nas outras plataformas a aba abre vazia e a barra de status avisa que o ajuste do kernel não é suportado.
 - Sem presets: as explicações citam valores comuns, mas o swaptop não recomenda um.
-- O `s` não cria diretórios além de `/etc/sysctl.d` e não trata glob (`vm.*`) em arquivos do `sysctl.d` na coluna Persisted.
+- O `s` não cria diretórios além de `/etc/sysctl.d` e o casamento de glob na coluna Persisted não cobre classes entre colchetes.

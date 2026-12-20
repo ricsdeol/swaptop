@@ -972,8 +972,16 @@ mod tests {
     #[test]
     fn tuning_keys_do_not_fire_on_other_tabs() {
         for tab in [Tab::Overview, Tab::Processes, Tab::Devices] {
-            let action = resolve_key(key(KeyCode::Char('u')), &context(tab, OverlayContext::None));
-            assert!(!matches!(action, Some(Action::TuningUndo)), "{tab:?}");
+            for code in [KeyCode::Enter, KeyCode::Char('s'), KeyCode::Char('u')] {
+                let action = resolve_key(key(code), &context(tab, OverlayContext::None));
+                assert!(
+                    !matches!(
+                        action,
+                        Some(Action::TuningStartEdit | Action::TuningPersist | Action::TuningUndo)
+                    ),
+                    "{code:?} on {tab:?}"
+                );
+            }
         }
     }
 

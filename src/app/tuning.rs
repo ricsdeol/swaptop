@@ -13,8 +13,8 @@ const MAX_EDIT_LENGTH: usize = 12;
 pub struct TuningState {
     snapshot: Option<TuningSnapshot>,
     pub selected: usize,
-    /// First value seen for each setting this session changed, kept for `u`.
-    session_originals: HashMap<TunableId, i64>,
+    /// Each setting's value on the first reading of the session, which `u` restores.
+    baseline: HashMap<TunableId, i64>,
 }
 
 impl TuningState {
@@ -30,13 +30,19 @@ impl TuningState {
             .tunable()
     }
 
-    /// True while the setting still differs from its value when this session started.
+    /// True while the setting differs from its value when this session started.
     pub fn is_changed(&self, id: TunableId) -> bool {
-        self.session_originals.contains_key(&id)
+        self.baseline
+            .get(&id)
+            .zip(self.current_number(id))
+            .is_some_and(|(baseline, current)| *baseline != current)
     }
 
     pub fn changed_count(&self) -> usize {
-        self.session_originals.len()
+        TunableId::ALL
+            .into_iter()
+            .filter(|id| self.is_changed(*id))
+            .count()
     }
 
     fn current_number(&self, id: TunableId) -> Option<i64> {
@@ -45,14 +51,12 @@ impl TuningState {
 }
 
 impl AppState {
-    /// Settings that went back to their starting value drop out of the undo list.
     pub(crate) fn handle_tuning_loaded(&mut self, snapshot: TuningSnapshot) {
-        self.tuning.session_originals.retain(|id, original| {
-            snapshot
-                .current(*id)
-                .and_then(|current| current.parse::<i64>().ok())
-                .is_some_and(|current| current != *original)
-        });
+        for id in TunableId::ALL {
+            if let Some(value) = snapshot.current(id).and_then(|text| text.parse().ok()) {
+                self.tuning.baseline.entry(id).or_insert(value);
+            }
+        }
         self.tuning.snapshot = Some(snapshot);
     }
 
@@ -101,8 +105,8 @@ impl AppState {
         self.close_overlay_if(|overlay| matches!(overlay, Overlay::TuningEdit(_)));
     }
 
-    /// An accepted value is remembered for undo before it is applied; the reload drops it
-    /// again if the kernel refused.
+    /// The value shows as applied right away, so a second edit compares with what was asked
+    /// for; the reload that follows every write corrects it if the kernel refused.
     pub(crate) fn handle_tuning_edit_submit(&mut self) -> Option<PlatformCommand> {
         let Overlay::TuningEdit(text) = &self.overlay else {
             return None;
@@ -118,15 +122,11 @@ impl AppState {
         };
         self.overlay = Overlay::None;
 
-        let current = self.tuning.current_number(tunable.id);
-        if current == Some(value) {
+        if self.tuning.current_number(tunable.id) == Some(value) {
             return None;
         }
-        if let Some(current) = current {
-            self.tuning
-                .session_originals
-                .entry(tunable.id)
-                .or_insert(current);
+        if let Some(snapshot) = &mut self.tuning.snapshot {
+            snapshot.set_current(tunable.id, value);
         }
         Some(PlatformCommand::ApplyTunables {
             changes: vec![TunableChange {
@@ -160,8 +160,9 @@ impl AppState {
     pub(crate) fn handle_tuning_undo(&mut self) -> Option<PlatformCommand> {
         let changes: Vec<TunableChange> = TunableId::ALL
             .into_iter()
+            .filter(|id| self.tuning.is_changed(*id))
             .filter_map(|id| {
-                let value = *self.tuning.session_originals.get(&id)?;
+                let value = *self.tuning.baseline.get(&id)?;
                 Some(TunableChange { id, value })
             })
             .collect();
@@ -387,6 +388,43 @@ mod tests {
         assert_eq!(
             error_text(&state),
             Some("Nothing to undo: no setting was changed in this session")
+        );
+    }
+
+    #[test]
+    fn a_second_edit_back_to_the_old_value_is_not_dropped_while_the_first_is_pending() {
+        let mut state = tuning_state();
+        state.handle_action(Action::TuningStartEdit);
+        type_text(&mut state, "10");
+        state.handle_action(Action::TuningEditSubmit);
+
+        state.handle_action(Action::TuningStartEdit);
+        type_text(&mut state, "60");
+        let command = state.handle_action(Action::TuningEditSubmit);
+
+        assert_eq!(
+            command,
+            Some(PlatformCommand::ApplyTunables {
+                changes: vec![swappiness(60)]
+            })
+        );
+    }
+
+    #[test]
+    fn undo_goes_back_to_the_first_reading_even_when_a_stale_reload_arrives() {
+        let mut state = tuning_state();
+        state.handle_action(Action::TuningStartEdit);
+        type_text(&mut state, "10");
+        state.handle_action(Action::TuningEditSubmit);
+
+        reload_with_swappiness(&mut state, "60");
+        reload_with_swappiness(&mut state, "10");
+
+        assert_eq!(
+            state.handle_action(Action::TuningUndo),
+            Some(PlatformCommand::ApplyTunables {
+                changes: vec![swappiness(60)]
+            })
         );
     }
 

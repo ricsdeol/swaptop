@@ -45,19 +45,15 @@ impl Persisted {
 }
 
 /// `files` come in directory priority order. Precedence is documented in `docs/tuning.md`.
-pub fn resolve_persisted(
-    files: &[SysctlFile],
-    legacy: Option<&SysctlFile>,
-    cmdline: &str,
-) -> HashMap<TunableId, Persisted> {
-    let sysctl = sysctl_assignments(files, legacy);
+pub fn resolve_persisted(files: &[SysctlFile], cmdline: &str) -> HashMap<TunableId, Persisted> {
+    let sysctl = SysctlAssignments::read(files);
     let kernel_parameters = cmdline_assignments(cmdline);
     TunableId::ALL
         .into_iter()
         .filter_map(|id| {
             let tunable = id.tunable();
             let persisted = match tunable.source {
-                TunableSource::Sysctl => sysctl.get(tunable.name)?.clone(),
+                TunableSource::Sysctl => sysctl.lookup(tunable.name)?,
                 TunableSource::Zswap => Persisted {
                     origin: PersistedOrigin::KernelCmdline,
                     value: kernel_parameters.get(tunable.name)?.clone(),
@@ -68,31 +64,60 @@ pub fn resolve_persisted(
         .collect()
 }
 
-fn sysctl_assignments(
-    files: &[SysctlFile],
-    legacy: Option<&SysctlFile>,
-) -> HashMap<String, Persisted> {
-    let mut seen_names = HashSet::new();
-    let mut applied: Vec<&SysctlFile> = files
-        .iter()
-        .filter(|file| file.name().is_some_and(|name| seen_names.insert(name)))
-        .collect();
-    applied.sort_by(|left, right| left.name().cmp(&right.name()));
-    applied.extend(legacy);
+/// What the `sysctl.d` files assign, in the three forms `systemd-sysctl` knows.
+#[derive(Default)]
+struct SysctlAssignments {
+    /// `None` is a `-key` line: the key is left out of glob matches and never set.
+    explicit: HashMap<String, Option<Persisted>>,
+    globs: Vec<(String, Persisted)>,
+}
 
-    let mut resolved = HashMap::new();
-    for file in applied {
-        for (key, value) in file.content.lines().filter_map(parse_assignment) {
-            resolved.insert(
-                key,
-                Persisted {
-                    origin: PersistedOrigin::File(file.path.clone()),
-                    value,
-                },
-            );
+impl SysctlAssignments {
+    fn read(files: &[SysctlFile]) -> Self {
+        let mut seen_names = HashSet::new();
+        let mut applied: Vec<&SysctlFile> = files
+            .iter()
+            .filter(|file| file.name().is_some_and(|name| seen_names.insert(name)))
+            .collect();
+        applied.sort_by(|left, right| left.name().cmp(&right.name()));
+
+        let mut assignments = Self::default();
+        for file in applied {
+            let persisted_in_file = |value: String| Persisted {
+                origin: PersistedOrigin::File(file.path.clone()),
+                value,
+            };
+            for directive in file.content.lines().filter_map(parse_directive) {
+                match directive {
+                    Directive::Set { key, value } if is_glob(&key) => {
+                        assignments.globs.retain(|(pattern, _)| *pattern != key);
+                        assignments.globs.push((key, persisted_in_file(value)));
+                    }
+                    Directive::Set { key, value } => {
+                        assignments
+                            .explicit
+                            .insert(key, Some(persisted_in_file(value)));
+                    }
+                    Directive::Exclude { key } => {
+                        assignments.explicit.insert(key, None);
+                    }
+                }
+            }
         }
+        assignments
     }
-    resolved
+
+    /// An explicit key beats every glob, and among globs the last one defined wins.
+    fn lookup(&self, name: &str) -> Option<Persisted> {
+        if let Some(explicit) = self.explicit.get(name) {
+            return explicit.clone();
+        }
+        self.globs
+            .iter()
+            .rev()
+            .find(|(pattern, _)| glob_matches(pattern, name))
+            .map(|(_, persisted)| persisted.clone())
+    }
 }
 
 /// The last occurrence of a `name=value` token wins, as with the kernel's own parsing.
@@ -104,15 +129,65 @@ fn cmdline_assignments(cmdline: &str) -> HashMap<String, String> {
         .collect()
 }
 
-/// `key = value` with the key in dotted form: `vm/swappiness` equals `vm.swappiness`.
-fn parse_assignment(line: &str) -> Option<(String, String)> {
+enum Directive {
+    Set { key: String, value: String },
+    Exclude { key: String },
+}
+
+/// `key = value` or `-key` (exclusion), with the key in dotted form.
+fn parse_directive(line: &str) -> Option<Directive> {
     let line = line.trim();
     if line.starts_with('#') || line.starts_with(';') {
         return None;
     }
-    let (key, value) = line.split_once('=')?;
-    let key = key.trim().strip_prefix('-').unwrap_or(key.trim()).trim();
-    (!key.is_empty()).then(|| (key.replace('/', "."), value.trim().to_string()))
+    let dotted = |key: &str| key.trim().replace('/', ".");
+    match line.split_once('=') {
+        Some((key, value)) => {
+            let key = key.trim();
+            let key = dotted(key.strip_prefix('-').unwrap_or(key));
+            (!key.is_empty()).then(|| Directive::Set {
+                key,
+                value: value.trim().to_string(),
+            })
+        }
+        None => {
+            let key = dotted(line.strip_prefix('-')?);
+            (!key.is_empty()).then_some(Directive::Exclude { key })
+        }
+    }
+}
+
+fn parse_assignment(line: &str) -> Option<(String, String)> {
+    match parse_directive(line)? {
+        Directive::Set { key, value } => Some((key, value)),
+        Directive::Exclude { .. } => None,
+    }
+}
+
+fn is_glob(key: &str) -> bool {
+    key.contains(['*', '?'])
+}
+
+/// glob(7) with `*` and `?` over the path form of the key, where `*` stops at a separator.
+/// Bracket classes are not supported.
+fn glob_matches(pattern: &str, name: &str) -> bool {
+    fn matches(pattern: &[char], name: &[char]) -> bool {
+        match pattern.split_first() {
+            None => name.is_empty(),
+            Some(('*', rest)) => {
+                let component_end = name.iter().position(|&c| c == '/').unwrap_or(name.len());
+                (0..=component_end).any(|skipped| matches(rest, &name[skipped..]))
+            }
+            Some(('?', rest)) => name
+                .split_first()
+                .is_some_and(|(&first, tail)| first != '/' && matches(rest, tail)),
+            Some((literal, rest)) => name
+                .split_first()
+                .is_some_and(|(first, tail)| first == literal && matches(rest, tail)),
+        }
+    }
+    let path_form = |key: &str| key.replace('.', "/").chars().collect::<Vec<char>>();
+    matches(&path_form(pattern), &path_form(name))
 }
 
 /// Replaces the key in place (dropping repeats) and keeps every other line.
@@ -169,11 +244,8 @@ mod tests {
         }
     }
 
-    fn swappiness_source(
-        files: &[SysctlFile],
-        legacy: Option<&SysctlFile>,
-    ) -> Option<(String, String)> {
-        resolve_persisted(files, legacy, "")
+    fn swappiness_source(files: &[SysctlFile]) -> Option<(String, String)> {
+        resolve_persisted(files, "")
             .remove(&TunableId::Swappiness)
             .map(|persisted| (persisted.origin_label(), persisted.value))
     }
@@ -188,14 +260,14 @@ mod tests {
             "/etc/sysctl.d/50-other.conf",
             "net.ipv4.ip_forward = 1\n",
         )];
-        assert_eq!(swappiness_source(&files, None), None);
+        assert_eq!(swappiness_source(&files), None);
     }
 
     #[test]
     fn a_single_file_defines_the_value() {
         let files = [file("/etc/sysctl.d/99-zram.conf", "vm.swappiness = 180\n")];
         assert_eq!(
-            swappiness_source(&files, None),
+            swappiness_source(&files),
             source("/etc/sysctl.d/99-zram.conf", "180")
         );
     }
@@ -208,7 +280,7 @@ mod tests {
             file("/run/sysctl.d/30-runtime.conf", "vm.swappiness = 30\n"),
         ];
         assert_eq!(
-            swappiness_source(&files, None),
+            swappiness_source(&files),
             source("/usr/lib/sysctl.d/50-default.conf", "50")
         );
     }
@@ -221,7 +293,7 @@ mod tests {
             file("/usr/lib/sysctl.d/99-local.conf", "vm.swappiness = 30\n"),
         ];
         assert_eq!(
-            swappiness_source(&files, None),
+            swappiness_source(&files),
             source("/etc/sysctl.d/99-local.conf", "10")
         );
     }
@@ -232,17 +304,7 @@ mod tests {
             file("/etc/sysctl.d/99-local.conf", ""),
             file("/usr/lib/sysctl.d/99-local.conf", "vm.swappiness = 30\n"),
         ];
-        assert_eq!(swappiness_source(&files, None), None);
-    }
-
-    #[test]
-    fn the_legacy_sysctl_conf_applies_after_every_sysctl_d_file() {
-        let files = [file("/etc/sysctl.d/99-zram.conf", "vm.swappiness = 180\n")];
-        let legacy = file("/etc/sysctl.conf", "vm.swappiness = 5\n");
-        assert_eq!(
-            swappiness_source(&files, Some(&legacy)),
-            source("/etc/sysctl.conf", "5")
-        );
+        assert_eq!(swappiness_source(&files), None);
     }
 
     #[test]
@@ -252,7 +314,7 @@ mod tests {
             "vm.swappiness = 10\nvm.swappiness = 20\n",
         )];
         assert_eq!(
-            swappiness_source(&files, None),
+            swappiness_source(&files),
             source("/etc/sysctl.d/99-local.conf", "20")
         );
     }
@@ -264,7 +326,7 @@ mod tests {
             file("/etc/sysctl.d/99-zram.conf", "vm.swappiness = 180\n"),
         ];
         assert_eq!(
-            swappiness_source(&files, None),
+            swappiness_source(&files),
             source("/etc/sysctl.d/99-zram.conf", "180")
         );
     }
@@ -275,7 +337,7 @@ mod tests {
             "/etc/sysctl.d/99-local.conf",
             "# vm.swappiness = 1\n; vm.swappiness = 2\n-vm/swappiness=70\nvm.page-cluster = 0\n",
         )];
-        let resolved = resolve_persisted(&files, None, "");
+        let resolved = resolve_persisted(&files, "");
 
         assert_eq!(resolved[&TunableId::Swappiness].value, "70");
         assert_eq!(resolved[&TunableId::PageCluster].value, "0");
@@ -285,7 +347,7 @@ mod tests {
     fn zswap_comes_from_the_kernel_command_line_and_the_last_token_wins() {
         let cmdline =
             "BOOT_IMAGE=/vmlinuz quiet zswap.enabled=0 zswap.enabled=1 zswap.compressor=zstd\n";
-        let resolved = resolve_persisted(&[], None, cmdline);
+        let resolved = resolve_persisted(&[], cmdline);
 
         assert_eq!(resolved[&TunableId::ZswapEnabled].value, "1");
         assert_eq!(
@@ -299,7 +361,7 @@ mod tests {
     #[test]
     fn a_sysctl_d_line_does_not_persist_a_zswap_parameter() {
         let files = [file("/etc/sysctl.d/99-local.conf", "zswap.enabled = 1\n")];
-        assert!(resolve_persisted(&files, None, "").is_empty());
+        assert!(resolve_persisted(&files, "").is_empty());
     }
 
     #[test]
@@ -314,6 +376,68 @@ mod tests {
         };
         assert_eq!(from_file.origin_label(), "/etc/sysctl.conf");
         assert_eq!(from_cmdline.origin_label(), "kernel cmdline");
+    }
+
+    #[test]
+    fn a_glob_sets_every_matching_key() {
+        let files = [file("/etc/sysctl.d/50-all.conf", "vm.* = 10\n")];
+        let resolved = resolve_persisted(&files, "");
+
+        assert_eq!(resolved[&TunableId::Swappiness].value, "10");
+        assert_eq!(resolved[&TunableId::PageCluster].value, "10");
+        assert!(!resolved.contains_key(&TunableId::ZswapEnabled));
+    }
+
+    #[test]
+    fn an_explicit_key_beats_a_glob_whatever_the_order() {
+        let files = [
+            file("/etc/sysctl.d/10-explicit.conf", "vm.swappiness = 1\n"),
+            file("/etc/sysctl.d/90-glob.conf", "vm.* = 10\n"),
+        ];
+        assert_eq!(
+            swappiness_source(&files),
+            source("/etc/sysctl.d/10-explicit.conf", "1")
+        );
+    }
+
+    #[test]
+    fn a_dash_line_excludes_the_key_from_globs() {
+        let files = [file(
+            "/etc/sysctl.d/50-all.conf",
+            "vm.* = 10\n-vm.swappiness\n",
+        )];
+        let resolved = resolve_persisted(&files, "");
+
+        assert!(!resolved.contains_key(&TunableId::Swappiness));
+        assert_eq!(resolved[&TunableId::PageCluster].value, "10");
+    }
+
+    #[test]
+    fn the_last_matching_glob_wins() {
+        let files = [file(
+            "/etc/sysctl.d/50-all.conf",
+            "vm.* = 10\nvm.swap* = 20\nvm.page* = 30\n",
+        )];
+        assert_eq!(
+            swappiness_source(&files),
+            source("/etc/sysctl.d/50-all.conf", "20")
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::star("vm.*", "vm.swappiness", true)]
+    #[case::star_inside("vm.page*", "vm.page-cluster", true)]
+    #[case::question_mark("vm.swappines?", "vm.swappiness", true)]
+    #[case::other_prefix("net.*", "vm.swappiness", false)]
+    #[case::star_stops_at_a_separator("*", "vm.swappiness", false)]
+    #[case::slash_form("vm/*", "vm.swappiness", true)]
+    #[case::too_short("vm.swappines?", "vm.swappines", false)]
+    fn glob_matching_follows_glob_7_on_the_path_form(
+        #[case] pattern: &str,
+        #[case] name: &str,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(glob_matches(pattern, name), expected);
     }
 
     #[test]

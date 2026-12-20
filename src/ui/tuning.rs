@@ -19,6 +19,8 @@ const TABLE_HEIGHT: u16 = 11;
 /// five lines of text and the action line.
 const MIN_TABLE_HEIGHT: u16 = 5;
 const DETAIL_MIN_HEIGHT: u16 = 8;
+/// The boot-value warning is a sixth line of text.
+const BOOT_WARNING_HEIGHT: u16 = 1;
 const SETTING_WIDTH: u16 = 26;
 const VALUE_WIDTH: u16 = 9;
 const COLUMN_SPACING: u16 = 2;
@@ -39,9 +41,15 @@ pub fn hints(state: &AppState) -> &'static [Hint] {
 }
 
 pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
+    let tunable = state.tuning.selected_tunable();
+    let warning_height = if boot_value_differs(tunable, reading(state, tunable.id)) {
+        BOOT_WARNING_HEIGHT
+    } else {
+        0
+    };
     let table_height = area
         .height
-        .saturating_sub(DETAIL_MIN_HEIGHT)
+        .saturating_sub(DETAIL_MIN_HEIGHT + warning_height)
         .clamp(MIN_TABLE_HEIGHT, TABLE_HEIGHT);
     let layout =
         Layout::vertical([Constraint::Length(table_height), Constraint::Min(0)]).split(area);

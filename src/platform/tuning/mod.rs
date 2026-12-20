@@ -269,6 +269,11 @@ impl TuningSnapshot {
         self.reading(id)?.current.as_deref()
     }
 
+    /// Shows a value as already applied, until the reload that follows a write replaces it.
+    pub fn set_current(&mut self, id: TunableId, value: i64) {
+        self.readings.entry(id).or_default().current = Some(value.to_string());
+    }
+
     pub fn persisted(&self, id: TunableId) -> Option<&Persisted> {
         self.reading(id)?.persisted.as_ref()
     }
