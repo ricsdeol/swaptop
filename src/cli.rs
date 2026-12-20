@@ -24,14 +24,14 @@ pub enum CliRequest {
 
 /// Arguments after the program name. The first one decides the request.
 pub fn parse_args(args: impl IntoIterator<Item = String>) -> CliRequest {
-    for arg in args {
-        match arg.as_str() {
-            "--help" | "-h" => return CliRequest::PrintHelp,
-            "--version" | "-V" => return CliRequest::PrintVersion,
-            _ => return CliRequest::UnknownArgument(arg),
-        }
+    match args.into_iter().next() {
+        None => CliRequest::RunTui,
+        Some(first) => match first.as_str() {
+            "--help" | "-h" => CliRequest::PrintHelp,
+            "--version" | "-V" => CliRequest::PrintVersion,
+            _ => CliRequest::UnknownArgument(first),
+        },
     }
-    CliRequest::RunTui
 }
 
 #[cfg(test)]
