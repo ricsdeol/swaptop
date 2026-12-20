@@ -36,7 +36,8 @@ pub trait PlatformProvider: Send + Sync {
     fn system_swap(&mut self) -> Result<SwapInfo>;
     fn system_ram(&mut self) -> Result<SwapInfo>;
     fn swap_devices(&mut self) -> Result<Vec<SwapDevice>>;
-    fn process_list(&mut self) -> Result<Vec<ProcessRow>> {
+    /// `include_cgroups` asks for the cgroup path of each process, which costs a read per process.
+    fn process_list(&mut self, _include_cgroups: bool) -> Result<Vec<ProcessRow>> {
         Ok(vec![])
     }
     fn swap_on(&self, device: &Path, priority: Option<i16>) -> Result<()>;

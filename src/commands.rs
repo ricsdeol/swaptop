@@ -5,13 +5,22 @@ use crate::platform::{CreateSwapRequest, TunableChange};
 /// the reducer's job, running it is the bridge's.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlatformCommand {
-    Collect { include_processes: bool },
+    Collect {
+        include_processes: bool,
+        include_cgroups: bool,
+    },
     DeviceOp(DeviceOpRequest),
     CreateSwap(CreateSwapRequest),
-    KillProcess { pid: u32 },
-    ListPathCompletions { partial: String },
+    KillProcess {
+        pid: u32,
+    },
+    ListPathCompletions {
+        partial: String,
+    },
     LoadTuning,
-    ApplyTunables { changes: Vec<TunableChange> },
+    ApplyTunables {
+        changes: Vec<TunableChange>,
+    },
     PersistTunable(TunableChange),
     Shutdown,
 }
