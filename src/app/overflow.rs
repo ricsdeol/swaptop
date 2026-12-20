@@ -9,7 +9,7 @@ pub struct Overflow<'a> {
     /// The full devices of the top priority.
     pub full: Vec<&'a SwapDevice>,
     /// Where the new pages go instead: the top priority devices with room, or else the best
-    /// lower priority tier. Never empty.
+    /// lower priority tier that still has room. Never empty.
     pub next: Vec<&'a SwapDevice>,
 }
 
