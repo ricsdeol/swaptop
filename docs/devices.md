@@ -25,17 +25,86 @@ Without root the tab is read-only; the control keys show a "run with sudo" messa
 | Column | Description |
 |--------|-------------|
 | Path   | Device path (e.g. `/dev/sda2`, `/swapfile`) |
-| Type   | `Partition`, `File` or `Zram` |
+| Type   | `partition`, `file` or `zram` |
 | Total  | Swap capacity |
 | Used   | Swap in use |
 | %      | Usage percentage |
+| In RAM | zram only: RAM the device really occupies (`mem_used_total`, allocator overhead included) |
+| Ratio  | zram only: stored size divided by In RAM, e.g. `3.7x` |
+| Algo   | zram only: the compression algorithm in use, e.g. `zstd` |
 | Pri    | Kernel priority (higher is preferred) |
 | Status | `ACTIVE`, `INACTIVE`, `⏳ Ns` while an operation runs, then `✓ OK` or `✗ ERROR` |
 
-The column header is the first row inside the `Swap Devices` block, so it keeps
-the same border as the list.
+The three zram columns show `-` on other devices and on a zram whose sysfs files
+cannot be read. They appear only when some device is compressed and the block is at
+least 93 columns wide, so on 80 columns the path keeps its room and the same figures
+are in the details below.
 
-![Devices tab](screenshots/issue-20/devices-120x40.png)
+The column header is the first row inside the `Swap Devices` block, so it keeps
+the same border as the list. The block is as tall as its rows, and the space under
+it holds the details of the selected device.
+
+![Devices tab](screenshots/issue-15/devices-zram-120x40.png)
+
+## Details of the selected device
+
+The block under the table is titled with the path of the selected device and follows
+`j`/`k`. Each fact is its own line.
+
+For a zram device:
+
+- `▲ Full. New swap goes to /dev/nvme0n1p1 (disk, slower).` when the device is full
+  and the kernel falls through to a lower priority one (see "Overflow" below)
+- `Holds 5.6 GiB of pages in 1.5 GiB of RAM (3.7x with zstd), saving 4.1 GiB.`
+- `Max size 6 GiB (disksize). Incompressible pages: 159.4 MiB.`
+
+For any other device: its type, size and priority, how much is used and free (or
+that it is inactive). On the device that takes the overflow it also says
+`Takes the overflow from /dev/zram0.`
+
+![Partition selected](screenshots/issue-15/devices-partition-120x40.png)
+
+When the zswap module exists, the last line of the block is its state, for every
+device: `zswap: on · compressor lz4 · pool 412 MiB of max 20% RAM · holds 1.3 GiB`.
+When it is off only the compressor and the pool limit are shown. Without the module
+the line is absent.
+
+The block needs at least 3 rows of room under the table and is cut to what fits
+before that, so it never pushes the table. On 80x24 it is shown, on 40x8 the whole
+content area is too short for it.
+
+![Devices at 80x24](screenshots/issue-15/devices-zram-80x24.png)
+
+![Devices at 40x8](screenshots/issue-15/devices-zram-40x8.png)
+
+## Overflow
+
+A device is full at 95% used or more. The kernel fills the highest priority first
+and rotates between devices of equal priority, so swaptop reports an overflow when
+every active device at the highest priority is full and a lower priority one is
+active. The overflow lands on the best of those. A full zram alone, or a full lower
+priority device, is not reported. The Overview swap gauge adds `zram full` to its
+label while the full device is a zram:
+
+![Overview swap gauge](screenshots/issue-15/overview-120x40.png)
+
+## Where the figures come from
+
+All of it is readable without root, and a missing or unparsable file leaves the
+figure out instead of failing the collection. The zram files are read on every
+collect (a few small files per device).
+
+| Figure | Source |
+|--------|--------|
+| Stored size and In RAM | `/sys/block/zramN/mm_stat`, fields 1 and 3 |
+| Incompressible pages | `mm_stat` field 8 (`huge_pages`, when present) times the page size |
+| Algorithm | `/sys/block/zramN/comp_algorithm`, the name in `[brackets]` |
+| Max size | `/sys/block/zramN/disksize` |
+| zswap on, compressor, pool limit | `/sys/module/zswap/parameters/{enabled,compressor,max_pool_percent}` |
+| zswap pool and what it holds | `Zswap:` and `Zswapped:` in `/proc/meminfo` (kernel 5.19+) |
+
+The Used column and the stored size can differ: Used counts swap slots from
+`/proc/swaps`, the stored size counts the data zram holds.
 
 ## Footer hints
 
