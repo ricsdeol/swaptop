@@ -2,6 +2,7 @@ pub(crate) mod create_swap;
 mod inactive_cache;
 mod proc_reader;
 mod swap_syscalls;
+mod tuning;
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
@@ -15,10 +16,11 @@ use sysinfo::System;
 use super::swap_discovery::{discover_inactive_swap_files, has_swap_magic};
 use super::{
     Capabilities, CreateSwapJob, CreateSwapRequest, PlatformError, PlatformProvider, ProcessRow,
-    Result, SwapDevice, SwapInfo, SwapKind, error::SignalRefused,
+    Result, SwapDevice, SwapInfo, SwapKind, TunableChange, TuningSnapshot, error::SignalRefused,
 };
 use inactive_cache::InactiveDeviceCache;
 use proc_reader::ProcReader;
+use tuning::TuningPaths;
 
 const LINUX_SCAN_DIRS: &[(&str, &[&str])] = &[
     ("/", &["swap*", "*.swap", "*.img"]),
@@ -32,6 +34,7 @@ pub struct LinuxBackend {
     sys: System,
     proc_reader: ProcReader,
     inactive_devices: InactiveDeviceCache,
+    tuning_paths: TuningPaths,
 }
 
 impl LinuxBackend {
@@ -40,6 +43,7 @@ impl LinuxBackend {
             sys: System::new()?,
             proc_reader: ProcReader::new(),
             inactive_devices: InactiveDeviceCache::new(INACTIVE_DISCOVERY_INTERVAL),
+            tuning_paths: TuningPaths::system(),
         })
     }
 }
@@ -119,6 +123,18 @@ impl PlatformProvider for LinuxBackend {
             can_swap_on: true,
             has_per_process: true,
         }
+    }
+
+    fn read_tuning(&self) -> Result<TuningSnapshot> {
+        Ok(tuning::read(&self.tuning_paths))
+    }
+
+    fn write_tunable(&self, change: TunableChange) -> Result<()> {
+        tuning::write(&self.tuning_paths, change)
+    }
+
+    fn persist_tunable(&self, change: TunableChange) -> Result<()> {
+        tuning::persist(&self.tuning_paths, change)
     }
 
     fn invalidate_device_cache(&self) {

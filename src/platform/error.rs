@@ -3,6 +3,8 @@ use std::path::PathBuf;
 
 use human_bytes::human_bytes;
 
+use super::tuning::TunableRejected;
+
 pub type Result<T> = std::result::Result<T, PlatformError>;
 
 /// Failures of the platform layer. The bridge turns them into text only where the UI shows
@@ -56,6 +58,21 @@ pub enum PlatformError {
     Mkswap(#[source] CommandError),
     #[error("cancelled: swaptop is shutting down")]
     Cancelled,
+    #[error(transparent)]
+    TunableRejected(#[from] TunableRejected),
+    #[error("cannot write {name}: {source}")]
+    TunableWrite {
+        name: &'static str,
+        source: io::Error,
+    },
+    #[error("cannot save {}: {source}", path.display())]
+    SaveSettings { path: PathBuf, source: io::Error },
+    #[error(
+        "saved to {}, but {} sets it later and wins at boot",
+        saved.display(),
+        overriding.display()
+    )]
+    SavedButOverridden { saved: PathBuf, overriding: PathBuf },
 }
 
 /// An external program that could not run or exited with a failure status.
