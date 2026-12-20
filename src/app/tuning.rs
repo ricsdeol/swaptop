@@ -52,7 +52,10 @@ impl TuningState {
 
 impl AppState {
     pub(crate) fn handle_tuning_loaded(&mut self, snapshot: TuningSnapshot) {
-        for id in TunableId::ALL {
+        for id in TunableId::ALL
+            .into_iter()
+            .filter(|id| id.tunable().range.is_some())
+        {
             if let Some(value) = snapshot.current(id).and_then(|text| text.parse().ok()) {
                 self.tuning.baseline.entry(id).or_insert(value);
             }
@@ -426,6 +429,18 @@ mod tests {
                 changes: vec![swappiness(60)]
             })
         );
+    }
+
+    #[test]
+    fn read_only_settings_are_never_part_of_the_undo_list() {
+        let mut state = tuning_state();
+        state.handle_action(Action::TuningLoaded(make_tuning_snapshot_with(
+            TunableId::ZswapMaxPoolPercent,
+            "30",
+        )));
+
+        assert_eq!(state.tuning.changed_count(), 0);
+        assert_eq!(state.handle_action(Action::TuningUndo), None);
     }
 
     #[test]
