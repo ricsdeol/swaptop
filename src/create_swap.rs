@@ -3,9 +3,10 @@
 //! All types for the create-swap modal live here. The background step runner
 //! that performs the actual file operations lives in `platform::linux::create_swap`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-use crate::platform::{CreateSwapRequest, StepId, StepStatus, SwapPriority};
+use crate::platform::{CreateSwapRequest, StepId, StepStatus, SwapPriority, TargetInspection};
 
 /// Operating mode of the create-swap modal.
 #[derive(Debug)]
@@ -33,6 +34,7 @@ pub enum CreateSwapField {
     SizeUnit,
     Priority,
     ActivateAfter,
+    OnBoot,
     Submit,
 }
 
@@ -43,7 +45,8 @@ impl CreateSwapField {
             Self::Size => Self::SizeUnit,
             Self::SizeUnit => Self::Priority,
             Self::Priority => Self::ActivateAfter,
-            Self::ActivateAfter => Self::Submit,
+            Self::ActivateAfter => Self::OnBoot,
+            Self::OnBoot => Self::Submit,
             Self::Submit => Self::Path,
         }
     }
@@ -55,7 +58,8 @@ impl CreateSwapField {
             Self::SizeUnit => Self::Size,
             Self::Priority => Self::SizeUnit,
             Self::ActivateAfter => Self::Priority,
-            Self::Submit => Self::ActivateAfter,
+            Self::OnBoot => Self::ActivateAfter,
+            Self::Submit => Self::OnBoot,
         }
     }
 
@@ -168,6 +172,71 @@ impl PathCompletions {
     }
 }
 
+/// How long the path stays unchanged before the wizard asks the backend about it.
+const TARGET_INSPECTION_DEBOUNCE: Duration = Duration::from_millis(250);
+
+/// What the backend said about the typed path, and the bookkeeping that keeps the wizard
+/// from asking on every keystroke.
+#[derive(Debug, Default)]
+pub struct TargetHints {
+    /// The path the backend was last asked about, so an unchanged field is not asked again.
+    requested: Option<String>,
+    /// When the path was last edited, until a request goes out for that edit.
+    edited_at: Option<Instant>,
+    inspection: Option<TargetInspection>,
+}
+
+impl TargetHints {
+    pub fn path_edited(&mut self, now: Instant) {
+        self.edited_at = Some(now);
+    }
+
+    /// The path to ask about, once it has rested for the debounce time and differs from the
+    /// one asked before.
+    pub fn due_request(&mut self, path: &str, now: Instant) -> Option<String> {
+        let edited_at = self.edited_at?;
+        if now.saturating_duration_since(edited_at) < TARGET_INSPECTION_DEBOUNCE {
+            return None;
+        }
+        self.edited_at = None;
+        if path.is_empty() {
+            self.requested = None;
+            self.inspection = None;
+            return None;
+        }
+        if self.requested.as_deref() == Some(path) {
+            return None;
+        }
+        self.requested = Some(path.to_string());
+        Some(path.to_string())
+    }
+
+    /// A late answer for a path that is no longer typed is dropped.
+    pub fn accept(&mut self, inspection: TargetInspection, current_path: &str) {
+        if inspection.path == current_path {
+            self.inspection = Some(inspection);
+        } else if self.requested.as_deref() == Some(inspection.path.as_str()) {
+            // Typing came back to that path: it has to be asked about again.
+            self.requested = None;
+        }
+    }
+
+    /// The answer for exactly this path: what validation may rely on.
+    pub fn exact(&self, path: &str) -> Option<&TargetInspection> {
+        self.inspection
+            .as_ref()
+            .filter(|inspection| inspection.path == path)
+    }
+
+    /// The answer for this path or another file of the same directory, so the hints do not
+    /// vanish while the file name is being typed.
+    pub fn for_display(&self, path: &str) -> Option<&TargetInspection> {
+        self.inspection
+            .as_ref()
+            .filter(|inspection| Path::new(&inspection.path).parent() == Path::new(path).parent())
+    }
+}
+
 /// Full modal state stored in `AppState`.
 ///
 /// Not `Clone` — contains `tui_input::Input` state that should never be
@@ -180,8 +249,10 @@ pub struct CreateSwapModal {
     pub priority_input: tui_input::Input,
     pub size_unit: SizeUnit,
     pub activate_after: bool,
+    pub on_boot: bool,
     pub validation_error: Option<String>,
     pub completions: PathCompletions,
+    pub target: TargetHints,
 }
 
 impl Default for CreateSwapModal {
@@ -195,8 +266,10 @@ impl Default for CreateSwapModal {
             priority_input: tui_input::Input::from("0"),
             size_unit: SizeUnit::Gib,
             activate_after: true,
+            on_boot: true,
             validation_error: None,
             completions: PathCompletions::default(),
+            target: TargetHints::default(),
         }
     }
 }
@@ -286,6 +359,7 @@ mod tests {
     #[case::size_unit(CreateSwapField::SizeUnit, false)]
     #[case::priority(CreateSwapField::Priority, true)]
     #[case::activate_after(CreateSwapField::ActivateAfter, false)]
+    #[case::on_boot(CreateSwapField::OnBoot, false)]
     #[case::submit(CreateSwapField::Submit, false)]
     fn only_path_size_and_priority_take_typed_text(
         #[case] field: CreateSwapField,
@@ -305,16 +379,18 @@ mod tests {
         );
         assert_eq!(
             CreateSwapField::ActivateAfter.next(),
-            CreateSwapField::Submit
+            CreateSwapField::OnBoot
         );
+        assert_eq!(CreateSwapField::OnBoot.next(), CreateSwapField::Submit);
         assert_eq!(CreateSwapField::Submit.next(), CreateSwapField::Path);
     }
 
     #[test]
     fn field_prev_wraps_from_path_to_submit() {
         assert_eq!(CreateSwapField::Path.prev(), CreateSwapField::Submit);
+        assert_eq!(CreateSwapField::Submit.prev(), CreateSwapField::OnBoot);
         assert_eq!(
-            CreateSwapField::Submit.prev(),
+            CreateSwapField::OnBoot.prev(),
             CreateSwapField::ActivateAfter
         );
     }
@@ -322,6 +398,7 @@ mod tests {
     fn steps_with(statuses: &[StepStatus]) -> Vec<CreateSwapStep> {
         StepId::ALL
             .into_iter()
+            .filter(|id| *id != StepId::Fstab)
             .zip(statuses.iter().cloned())
             .map(|(id, status)| CreateSwapStep { id, status })
             .collect()
@@ -377,5 +454,117 @@ mod tests {
         assert_eq!(SizeUnit::Mib.multiplier(), 1_048_576);
         assert_eq!(SizeUnit::Gib.multiplier(), 1_073_741_824);
         assert_eq!(2 * SizeUnit::Gib.multiplier(), 2_147_483_648);
+    }
+
+    fn found(path: &str) -> TargetInspection {
+        TargetInspection::unknown(path.to_string())
+    }
+
+    #[test]
+    fn nothing_is_due_until_the_path_was_edited() {
+        let mut hints = TargetHints::default();
+
+        assert_eq!(
+            hints.due_request("/swap", Instant::now() + Duration::from_secs(5)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_request_waits_for_the_path_to_rest() {
+        let mut hints = TargetHints::default();
+        let edited_at = Instant::now();
+        hints.path_edited(edited_at);
+
+        assert_eq!(
+            hints.due_request("/swap", edited_at + Duration::from_millis(100)),
+            None
+        );
+        assert_eq!(
+            hints.due_request("/swap", edited_at + Duration::from_millis(250)),
+            Some("/swap".to_string())
+        );
+    }
+
+    #[test]
+    fn each_edit_restarts_the_wait() {
+        let mut hints = TargetHints::default();
+        let first = Instant::now();
+        hints.path_edited(first);
+        hints.path_edited(first + Duration::from_millis(200));
+
+        assert_eq!(
+            hints.due_request("/swap", first + Duration::from_millis(300)),
+            None
+        );
+    }
+
+    #[test]
+    fn an_unchanged_path_is_not_asked_again() {
+        let mut hints = TargetHints::default();
+        let edited_at = Instant::now();
+        hints.path_edited(edited_at);
+        let later = edited_at + Duration::from_secs(1);
+        assert!(hints.due_request("/swap", later).is_some());
+
+        hints.path_edited(later);
+
+        assert_eq!(
+            hints.due_request("/swap", later + Duration::from_secs(1)),
+            None
+        );
+    }
+
+    #[test]
+    fn an_emptied_path_drops_the_answer_and_asks_nothing() {
+        let mut hints = TargetHints::default();
+        hints.accept(found("/swap"), "/swap");
+        hints.path_edited(Instant::now());
+
+        let due = hints.due_request("", Instant::now() + Duration::from_secs(1));
+
+        assert_eq!(due, None);
+        assert!(hints.for_display("/swap").is_none());
+    }
+
+    #[test]
+    fn the_answer_for_the_exact_path_is_kept_and_a_late_one_is_not() {
+        let mut hints = TargetHints::default();
+
+        hints.accept(found("/old"), "/swap");
+        assert!(hints.for_display("/old").is_none());
+
+        hints.accept(found("/swap"), "/swap");
+        assert!(hints.exact("/swap").is_some());
+        assert!(hints.exact("/swap2").is_none());
+    }
+
+    #[test]
+    fn a_dropped_answer_for_the_requested_path_lets_it_be_asked_again() {
+        let mut hints = TargetHints::default();
+        let edited_at = Instant::now();
+        hints.path_edited(edited_at);
+        assert!(
+            hints
+                .due_request("/swap", edited_at + Duration::from_secs(1))
+                .is_some()
+        );
+
+        hints.accept(found("/swap"), "/other");
+        hints.path_edited(edited_at + Duration::from_secs(2));
+
+        assert_eq!(
+            hints.due_request("/swap", edited_at + Duration::from_secs(3)),
+            Some("/swap".to_string())
+        );
+    }
+
+    #[test]
+    fn the_answer_serves_the_display_of_a_sibling_file_but_not_another_directory() {
+        let mut hints = TargetHints::default();
+        hints.accept(found("/mnt/swap1"), "/mnt/swap1");
+
+        assert!(hints.for_display("/mnt/swap12").is_some());
+        assert!(hints.for_display("/var/swap1").is_none());
     }
 }

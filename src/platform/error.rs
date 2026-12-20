@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use human_bytes::human_bytes;
 
+use super::fstab::FstabRefusal;
 use super::tuning::TunableRejected;
 
 pub type Result<T> = std::result::Result<T, PlatformError>;
@@ -58,6 +59,12 @@ pub enum PlatformError {
     Mkswap(#[source] CommandError),
     #[error("cancelled: swaptop is shutting down")]
     Cancelled,
+    #[error(transparent)]
+    Fstab(#[from] FstabRefusal),
+    #[error("cannot update {}: {source}", path.display())]
+    FstabIo { path: PathBuf, source: io::Error },
+    #[error("{} is a symlink: refusing to replace it", path.display())]
+    FstabIsSymlink { path: PathBuf },
     #[error(transparent)]
     TunableRejected(#[from] TunableRejected),
     #[error("cannot write {name}: {source}")]
@@ -133,6 +140,14 @@ mod tests {
             overriding: PathBuf::from("/etc/sysctl.d/99-zram.conf"),
         },
         "saved to /etc/sysctl.d/90-swaptop.conf, but /etc/sysctl.d/99-zram.conf sets it later and wins at boot"
+    )]
+    #[case::fstab_io(
+        PlatformError::FstabIo { path: PathBuf::from("/etc/fstab"), source: io::Error::from_raw_os_error(30) },
+        "cannot update /etc/fstab: Read-only file system (os error 30)"
+    )]
+    #[case::fstab_is_symlink(
+        PlatformError::FstabIsSymlink { path: PathBuf::from("/etc/fstab") },
+        "/etc/fstab is a symlink: refusing to replace it"
     )]
     #[case::signal_refused(
         PlatformError::from(SignalRefused::Init),

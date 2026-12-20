@@ -216,10 +216,12 @@ pub enum StepId {
     Permissions,
     Mkswap,
     Swapon,
+    /// Runs only when the wizard was asked to add the file to the boot configuration.
+    Fstab,
 }
 
 impl StepId {
-    pub const ALL: [StepId; 7] = [
+    pub const ALL: [StepId; 8] = [
         Self::TargetFile,
         Self::DiskSpace,
         Self::Filesystem,
@@ -227,6 +229,7 @@ impl StepId {
         Self::Permissions,
         Self::Mkswap,
         Self::Swapon,
+        Self::Fstab,
     ];
 
     pub fn label(self) -> &'static str {
@@ -238,6 +241,7 @@ impl StepId {
             Self::Permissions => "Set permissions (0600)",
             Self::Mkswap => "mkswap",
             Self::Swapon => "swapon",
+            Self::Fstab => "Add to /etc/fstab",
         }
     }
 }
@@ -372,6 +376,7 @@ mod tests {
                 "Set permissions (0600)",
                 "mkswap",
                 "swapon",
+                "Add to /etc/fstab",
             ]
         );
     }

@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::Instant;
 
 use crate::app::{AppState, Overlay};
 use crate::commands::PlatformCommand;
@@ -6,25 +7,29 @@ use crate::create_swap::{
     CreateSwapField, CreateSwapModal, CreateSwapMode, CreateSwapStep, CreationOutcome,
 };
 use crate::platform::{
-    CreateSwapPlan, CreateSwapProgress, CreateSwapRequest, StepId, StepStatus, SwapPriority,
+    CreateSwapPlan, CreateSwapProgress, CreateSwapRequest, ExistingTarget, PlatformError, StepId,
+    StepStatus, SwapPriority, TargetInspection, required_space,
 };
 
 const PRIORITY_ERROR: &str = "Priority must be an integer between -1 and 32767";
+const BTRFS_COPY_ON_WRITE_ERROR: &str =
+    "btrfs directory is copy-on-write: run chattr +C on it first, swapon refuses such a file";
 
-fn validate_form(modal: &CreateSwapModal) -> Result<CreateSwapRequest, &'static str> {
+fn validate_form(modal: &CreateSwapModal) -> Result<CreateSwapRequest, String> {
     let path = modal.path_input.value().trim();
     if path.is_empty() {
-        return Err("Path is required");
+        return Err("Path is required".to_string());
     }
     if path
         .chars()
         .any(|character| character.is_whitespace() || character.is_control())
     {
-        return Err("Path cannot contain spaces, tabs, or control characters");
+        return Err("Path cannot contain spaces, tabs, or control characters".to_string());
     }
+    let path_text = path.to_string();
     let path = PathBuf::from(path);
     if !path.is_absolute() {
-        return Err("Path must be absolute");
+        return Err("Path must be absolute".to_string());
     }
     let size_value: u64 = modal
         .size_input
@@ -33,7 +38,7 @@ fn validate_form(modal: &CreateSwapModal) -> Result<CreateSwapRequest, &'static 
         .parse()
         .map_err(|_| "Size must be a positive integer")?;
     if size_value == 0 {
-        return Err("Size must be greater than zero");
+        return Err("Size must be greater than zero".to_string());
     }
     let size_bytes = size_value
         .checked_mul(modal.size_unit.multiplier())
@@ -46,6 +51,9 @@ fn validate_form(modal: &CreateSwapModal) -> Result<CreateSwapRequest, &'static 
         .ok()
         .and_then(|value| SwapPriority::try_from(value).ok())
         .ok_or(PRIORITY_ERROR)?;
+    if let Some(inspection) = modal.target.exact(&path_text) {
+        check_target_fits(inspection, size_bytes)?;
+    }
     Ok(CreateSwapRequest {
         path,
         size_bytes,
@@ -56,18 +64,64 @@ fn validate_form(modal: &CreateSwapModal) -> Result<CreateSwapRequest, &'static 
     })
 }
 
-/// An activation-only run starts with every creation step already done.
-fn initial_steps(plan: CreateSwapPlan) -> Vec<CreateSwapStep> {
+/// What the backend already told the wizard rules the creation out, so it is refused before
+/// anything is written. A swap file already at the path is only activated, so it needs no room.
+fn check_target_fits(inspection: &TargetInspection, size_bytes: u64) -> Result<(), String> {
+    if inspection.existing == ExistingTarget::SwapFile {
+        return Ok(());
+    }
+    if inspection.is_btrfs() && inspection.btrfs_nodatacow == Some(false) {
+        return Err(BTRFS_COPY_ON_WRITE_ERROR.to_string());
+    }
+    let required = required_space(size_bytes);
+    match inspection.free_bytes {
+        Some(available) if available < required => Err(PlatformError::InsufficientSpace {
+            required,
+            available,
+        }
+        .to_string()),
+        _ => Ok(()),
+    }
+}
+
+/// An activation-only run starts with every creation step already done. The fstab step is
+/// listed only when it was asked for, and it waits for the others.
+fn initial_steps(plan: CreateSwapPlan, add_to_fstab: bool) -> Vec<CreateSwapStep> {
     StepId::ALL
         .into_iter()
+        .filter(|step| add_to_fstab || *step != StepId::Fstab)
         .map(|step| CreateSwapStep {
             id: step,
             status: match plan {
-                CreateSwapPlan::ActivateOnly if step != StepId::Swapon => StepStatus::Done,
+                CreateSwapPlan::ActivateOnly if !matches!(step, StepId::Swapon | StepId::Fstab) => {
+                    StepStatus::Done
+                }
                 _ => StepStatus::Pending,
             },
         })
         .collect()
+}
+
+/// The fstab step starts once everything before it is done, and the bridge writes the line.
+fn start_fstab_step(modal: &mut CreateSwapModal) -> Option<PlatformCommand> {
+    let CreateSwapMode::Progress { steps, request } = &mut modal.mode else {
+        return None;
+    };
+    let creation_done = steps
+        .iter()
+        .filter(|step| step.id != StepId::Fstab)
+        .all(|step| step.status == StepStatus::Done);
+    let fstab_step = steps
+        .iter_mut()
+        .find(|step| step.id == StepId::Fstab && step.status == StepStatus::Pending)?;
+    if !creation_done {
+        return None;
+    }
+    fstab_step.status = StepStatus::Running;
+    Some(PlatformCommand::PersistNewSwap {
+        path: request.path.clone(),
+        priority: Some(request.priority.get()).filter(|priority| *priority >= 0),
+    })
 }
 
 impl AppState {
@@ -120,6 +174,9 @@ impl AppState {
             if let Some(input) = target {
                 let _ = input.handle_event(&event);
             }
+            if focused_field == CreateSwapField::Path {
+                modal.target.path_edited(Instant::now());
+            }
         }
     }
 
@@ -137,13 +194,40 @@ impl AppState {
         }
     }
 
+    pub(crate) fn handle_create_swap_toggle_on_boot(&mut self) {
+        if let Some(modal) = self.create_swap_modal_mut() {
+            modal.completions.clear();
+            modal.on_boot = !modal.on_boot;
+        }
+    }
+
+    pub(crate) fn handle_create_swap_target_inspected(&mut self, inspection: TargetInspection) {
+        if let Some(modal) = self.create_swap_modal_mut() {
+            let current_path = modal.path_input.value().trim().to_string();
+            modal.target.accept(inspection, &current_path);
+        }
+    }
+
+    /// Asks the backend about the typed path once it has rested for a moment.
+    pub(crate) fn due_target_inspection(&mut self, now: Instant) -> Option<PlatformCommand> {
+        let modal = self.create_swap_modal_mut()?;
+        if !matches!(modal.mode, CreateSwapMode::Form { .. }) {
+            return None;
+        }
+        let path = modal.path_input.value().trim().to_string();
+        modal
+            .target
+            .due_request(&path, now)
+            .map(|path| PlatformCommand::InspectSwapTarget { path })
+    }
+
     pub(crate) fn handle_create_swap_submit(&mut self) -> Option<PlatformCommand> {
         let modal = self.create_swap_modal_mut()?;
         let request = match &modal.mode {
             CreateSwapMode::Form { .. } => match validate_form(modal) {
                 Ok(request) => request,
                 Err(message) => {
-                    modal.validation_error = Some(message.to_string());
+                    modal.validation_error = Some(message);
                     return None;
                 }
             },
@@ -161,16 +245,17 @@ impl AppState {
         };
         modal.validation_error = None;
         modal.mode = CreateSwapMode::Progress {
-            steps: initial_steps(request.plan),
+            steps: initial_steps(request.plan, modal.on_boot),
             request: request.clone(),
         };
         Some(PlatformCommand::CreateSwap(request))
     }
 
-    pub(crate) fn handle_create_swap_progress(&mut self, progress: CreateSwapProgress) {
-        let Some(modal) = self.create_swap_modal_mut() else {
-            return;
-        };
+    pub(crate) fn handle_create_swap_progress(
+        &mut self,
+        progress: CreateSwapProgress,
+    ) -> Option<PlatformCommand> {
+        let modal = self.create_swap_modal_mut()?;
         match progress {
             CreateSwapProgress::StepUpdate { step, status } => {
                 if let CreateSwapMode::Progress { steps, .. } = &mut modal.mode
@@ -189,10 +274,12 @@ impl AppState {
                 }
             }
             CreateSwapProgress::JobEnded => {
+                // The fstab step is the bridge's, not the job's: it may still be running.
                 if let CreateSwapMode::Progress { steps, .. } = &mut modal.mode
                     && CreationOutcome::of(steps) == CreationOutcome::Running
                     && let Some(unfinished) = steps
                         .iter_mut()
+                        .filter(|step| step.id != StepId::Fstab)
                         .find(|step| step.status != StepStatus::Done)
                 {
                     unfinished.status =
@@ -200,6 +287,7 @@ impl AppState {
                 }
             }
         }
+        start_fstab_step(modal)
     }
 
     pub(crate) fn handle_create_swap_set_completions(&mut self, items: Vec<String>) {
@@ -218,6 +306,7 @@ impl AppState {
         if let Some(modal) = self.create_swap_modal_mut() {
             if let Some(value) = modal.completions.selected_item().cloned() {
                 modal.path_input = tui_input::Input::from(value);
+                modal.target.path_edited(Instant::now());
             }
             modal.completions.clear();
         }
@@ -238,6 +327,7 @@ mod tests {
     use crate::create_swap::SizeUnit;
     use crossterm::event::{Event, KeyCode, KeyEvent};
     use rstest::rstest;
+    use std::time::Duration;
     use tui_input::Input;
 
     fn state_with_form(path: &str, size: &str, priority: &str) -> AppState {
@@ -550,7 +640,7 @@ mod tests {
     }
 
     #[test]
-    fn activate_only_submit_marks_every_step_but_swapon_done() {
+    fn activate_only_submit_leaves_only_swapon_and_the_fstab_step_to_run() {
         let mut state = state_confirming_activate_only();
         state.handle_action(Action::CreateSwapSubmit);
         match &modal(&state).mode {
@@ -560,7 +650,7 @@ mod tests {
                     .filter(|step| step.status != StepStatus::Done)
                     .map(|step| step.id)
                     .collect();
-                assert_eq!(pending, vec![StepId::Swapon]);
+                assert_eq!(pending, vec![StepId::Swapon, StepId::Fstab]);
             }
             _ => panic!("expected Progress mode"),
         }
@@ -854,5 +944,388 @@ mod tests {
                 .validation_error
                 .is_none()
         );
+    }
+
+    const GIB: u64 = 1024 * 1024 * 1024;
+
+    fn inspection(path: &str) -> TargetInspection {
+        TargetInspection {
+            path: path.into(),
+            directory_exists: true,
+            filesystem: Some("ext4".into()),
+            free_bytes: Some(10 * GIB),
+            existing: ExistingTarget::Missing,
+            btrfs_nodatacow: None,
+        }
+    }
+
+    fn state_inspected(path: &str, size: &str, found: TargetInspection) -> AppState {
+        let mut state = state_with_form(path, size, "0");
+        state.handle_action(Action::CreateSwapTargetInspected(found));
+        state
+    }
+
+    fn validation_error(state: &AppState) -> Option<&str> {
+        modal(state).validation_error.as_deref()
+    }
+
+    #[test]
+    fn a_size_that_does_not_fit_is_refused_before_anything_runs() {
+        let mut state = state_inspected(
+            "/swapfile",
+            "10",
+            TargetInspection {
+                free_bytes: Some(10 * GIB),
+                ..inspection("/swapfile")
+            },
+        );
+
+        let command = state.handle_action(Action::CreateSwapSubmit);
+
+        assert_eq!(command, None);
+        assert_eq!(
+            validation_error(&state),
+            Some("not enough space: need 11 GiB (incl. 10% margin), have 10 GiB")
+        );
+        assert!(matches!(modal(&state).mode, CreateSwapMode::Form { .. }));
+    }
+
+    #[test]
+    fn a_size_that_fits_with_the_margin_is_accepted() {
+        let mut state = state_inspected("/swapfile", "9", inspection("/swapfile"));
+
+        let command = state.handle_action(Action::CreateSwapSubmit);
+
+        assert!(matches!(command, Some(PlatformCommand::CreateSwap(_))));
+    }
+
+    #[test]
+    fn an_existing_swap_file_is_activated_even_on_a_full_disk() {
+        let mut state = state_inspected(
+            "/swapfile",
+            "10",
+            TargetInspection {
+                free_bytes: Some(0),
+                existing: ExistingTarget::SwapFile,
+                ..inspection("/swapfile")
+            },
+        );
+
+        let command = state.handle_action(Action::CreateSwapSubmit);
+
+        assert!(matches!(command, Some(PlatformCommand::CreateSwap(_))));
+    }
+
+    #[test]
+    fn without_an_answer_for_this_path_the_backend_gets_the_last_word() {
+        let mut state = state_with_form("/other", "100", "0");
+        state.handle_action(Action::CreateSwapTargetInspected(inspection("/swapfile")));
+
+        let command = state.handle_action(Action::CreateSwapSubmit);
+
+        assert!(matches!(command, Some(PlatformCommand::CreateSwap(_))));
+    }
+
+    #[test]
+    fn a_copy_on_write_btrfs_directory_is_refused() {
+        let mut state = state_inspected(
+            "/swapfile",
+            "1",
+            TargetInspection {
+                filesystem: Some("btrfs".into()),
+                btrfs_nodatacow: Some(false),
+                ..inspection("/swapfile")
+            },
+        );
+
+        state.handle_action(Action::CreateSwapSubmit);
+
+        assert!(validation_error(&state).unwrap().contains("chattr +C"));
+    }
+
+    #[rstest]
+    #[case::nodatacow(Some(true))]
+    #[case::unknown(None)]
+    fn a_btrfs_directory_that_is_or_may_be_nodatacow_is_not_refused(
+        #[case] nodatacow: Option<bool>,
+    ) {
+        let mut state = state_inspected(
+            "/swapfile",
+            "1",
+            TargetInspection {
+                filesystem: Some("btrfs".into()),
+                btrfs_nodatacow: nodatacow,
+                ..inspection("/swapfile")
+            },
+        );
+
+        let command = state.handle_action(Action::CreateSwapSubmit);
+
+        assert!(matches!(command, Some(PlatformCommand::CreateSwap(_))));
+    }
+
+    #[test]
+    fn an_answer_for_a_path_no_longer_typed_is_dropped() {
+        let mut state = state_with_form("/swapfile", "1", "0");
+
+        state.handle_action(Action::CreateSwapTargetInspected(inspection("/old")));
+
+        assert!(modal(&state).target.for_display("/old").is_none());
+    }
+
+    #[test]
+    fn typing_in_the_path_asks_about_it_only_after_the_debounce() {
+        let mut state = state_with_form("", "1", "0");
+        state.handle_action(typed('/'));
+        let typed_at = Instant::now();
+
+        assert_eq!(state.due_command(typed_at), None);
+        let command = state.due_command(typed_at + Duration::from_millis(300));
+
+        assert_eq!(
+            command,
+            Some(PlatformCommand::InspectSwapTarget { path: "/".into() })
+        );
+    }
+
+    #[test]
+    fn the_same_path_is_not_asked_about_twice() {
+        let mut state = state_with_form("", "1", "0");
+        state.handle_action(typed('/'));
+        let later = Instant::now() + Duration::from_millis(300);
+        assert!(state.due_command(later).is_some());
+
+        state.handle_action(typed('s'));
+        state.handle_action(Action::CreateSwapInputEvent(Event::Key(KeyEvent::from(
+            KeyCode::Backspace,
+        ))));
+
+        assert_eq!(state.due_command(later + Duration::from_secs(1)), None);
+    }
+
+    #[test]
+    fn editing_the_size_does_not_ask_about_the_path() {
+        let mut state = state_with_form("/swapfile", "1", "0");
+        state.handle_action(Action::CreateSwapFocusField(CreateSwapField::Size));
+        state.handle_action(typed('0'));
+
+        assert_eq!(
+            state.due_command(Instant::now() + Duration::from_secs(1)),
+            None
+        );
+    }
+
+    #[test]
+    fn applying_a_completion_asks_about_the_new_path() {
+        let mut state = state_with_form("/sw", "1", "0");
+        state.handle_action(Action::CreateSwapSetCompletions(vec!["/swapfile".into()]));
+        state.handle_action(Action::CreateSwapApplyCompletion);
+
+        let command = state.due_command(Instant::now() + Duration::from_millis(300));
+
+        assert_eq!(
+            command,
+            Some(PlatformCommand::InspectSwapTarget {
+                path: "/swapfile".into()
+            })
+        );
+    }
+
+    #[test]
+    fn nothing_is_asked_outside_the_form_or_without_a_modal() {
+        let later = Instant::now() + Duration::from_secs(1);
+        assert_eq!(AppState::new(make_caps(), true).due_command(later), None);
+
+        let mut creating = state_creating();
+        assert_eq!(creating.due_command(later), None);
+    }
+
+    #[test]
+    fn clearing_the_path_forgets_the_answer() {
+        let mut state = state_inspected("/swapfile", "1", inspection("/swapfile"));
+        state.create_swap_modal_mut().unwrap().path_input = Input::from("");
+        state.handle_action(Action::CreateSwapFocusField(CreateSwapField::Path));
+        state.handle_action(Action::CreateSwapInputEvent(Event::Key(KeyEvent::from(
+            KeyCode::Backspace,
+        ))));
+
+        state.due_command(Instant::now() + Duration::from_secs(1));
+
+        assert!(modal(&state).target.for_display("/swapfile").is_none());
+    }
+
+    #[test]
+    fn on_boot_starts_ticked_and_toggles() {
+        let mut state = state_with_form("/swapfile", "1", "0");
+        assert!(modal(&state).on_boot);
+
+        state.handle_action(Action::CreateSwapToggleOnBoot);
+
+        assert!(!modal(&state).on_boot);
+    }
+
+    fn step_ids(state: &AppState) -> Vec<StepId> {
+        steps_of(state).into_iter().map(|(id, _)| id).collect()
+    }
+
+    #[test]
+    fn the_fstab_step_is_listed_only_when_on_boot_is_ticked() {
+        let mut with = state_with_form("/swapfile", "1", "0");
+        with.handle_action(Action::CreateSwapSubmit);
+        let mut without = state_with_form("/swapfile", "1", "0");
+        without.handle_action(Action::CreateSwapToggleOnBoot);
+        without.handle_action(Action::CreateSwapSubmit);
+
+        assert_eq!(step_ids(&with).last(), Some(&StepId::Fstab));
+        assert!(!step_ids(&without).contains(&StepId::Fstab));
+    }
+
+    fn finish_creation(state: &mut AppState) -> Option<PlatformCommand> {
+        let mut command = None;
+        for step in StepId::ALL
+            .into_iter()
+            .filter(|step| *step != StepId::Fstab)
+        {
+            command =
+                state.handle_action(Action::CreateSwapProgress(CreateSwapProgress::StepUpdate {
+                    step,
+                    status: StepStatus::Done,
+                }));
+        }
+        command
+    }
+
+    #[test]
+    fn once_the_swap_is_created_the_reducer_asks_the_bridge_for_the_fstab_line() {
+        let mut state = state_with_form("/swapfile", "1", "7");
+        state.handle_action(Action::CreateSwapSubmit);
+
+        let command = finish_creation(&mut state);
+
+        assert_eq!(
+            command,
+            Some(PlatformCommand::PersistNewSwap {
+                path: "/swapfile".into(),
+                priority: Some(7),
+            })
+        );
+        assert_eq!(
+            steps_of(&state).last(),
+            Some(&(StepId::Fstab, StepStatus::Running))
+        );
+    }
+
+    #[test]
+    fn the_kernel_default_priority_is_not_written_to_fstab() {
+        let mut state = state_with_form("/swapfile", "1", "-1");
+        state.handle_action(Action::CreateSwapSubmit);
+
+        let command = finish_creation(&mut state);
+
+        assert_eq!(
+            command,
+            Some(PlatformCommand::PersistNewSwap {
+                path: "/swapfile".into(),
+                priority: None,
+            })
+        );
+    }
+
+    #[test]
+    fn the_fstab_line_waits_for_every_creation_step() {
+        let mut state = state_with_form("/swapfile", "1", "0");
+        state.handle_action(Action::CreateSwapSubmit);
+
+        let command =
+            state.handle_action(Action::CreateSwapProgress(CreateSwapProgress::StepUpdate {
+                step: StepId::TargetFile,
+                status: StepStatus::Done,
+            }));
+
+        assert_eq!(command, None);
+    }
+
+    #[test]
+    fn a_failed_creation_never_asks_for_the_fstab_line() {
+        let mut state = state_with_form("/swapfile", "1", "0");
+        state.handle_action(Action::CreateSwapSubmit);
+        report(&mut state, StepId::TargetFile, StepStatus::Done);
+
+        let command =
+            state.handle_action(Action::CreateSwapProgress(CreateSwapProgress::StepUpdate {
+                step: StepId::DiskSpace,
+                status: StepStatus::Error("no space".into()),
+            }));
+
+        assert_eq!(command, None);
+    }
+
+    #[test]
+    fn the_fstab_line_is_asked_for_once() {
+        let mut state = state_with_form("/swapfile", "1", "0");
+        state.handle_action(Action::CreateSwapSubmit);
+        assert!(finish_creation(&mut state).is_some());
+
+        let again = state.handle_action(Action::CreateSwapProgress(CreateSwapProgress::JobEnded));
+
+        assert_eq!(again, None);
+    }
+
+    #[test]
+    fn the_job_ending_does_not_fail_the_fstab_step_that_is_still_running() {
+        let mut state = state_with_form("/swapfile", "1", "0");
+        state.handle_action(Action::CreateSwapSubmit);
+        finish_creation(&mut state);
+
+        state.handle_action(Action::CreateSwapProgress(CreateSwapProgress::JobEnded));
+
+        assert_eq!(
+            steps_of(&state).last(),
+            Some(&(StepId::Fstab, StepStatus::Running))
+        );
+    }
+
+    #[test]
+    fn the_fstab_result_completes_or_fails_the_wizard() {
+        let mut state = state_with_form("/swapfile", "1", "0");
+        state.handle_action(Action::CreateSwapSubmit);
+        finish_creation(&mut state);
+
+        report(&mut state, StepId::Fstab, StepStatus::Done);
+
+        let steps: Vec<_> = steps_of(&state)
+            .into_iter()
+            .map(|(_, status)| status)
+            .collect();
+        assert!(steps.iter().all(|status| *status == StepStatus::Done));
+    }
+
+    #[test]
+    fn activating_an_existing_file_also_persists_it() {
+        let mut state = state_confirming_activate_only();
+        state.handle_action(Action::CreateSwapSubmit);
+
+        let command =
+            state.handle_action(Action::CreateSwapProgress(CreateSwapProgress::StepUpdate {
+                step: StepId::Swapon,
+                status: StepStatus::Done,
+            }));
+
+        assert_eq!(
+            command,
+            Some(PlatformCommand::PersistNewSwap {
+                path: "/detected".into(),
+                priority: Some(5),
+            })
+        );
+    }
+
+    #[test]
+    fn without_on_boot_nothing_is_persisted() {
+        let mut state = state_with_form("/swapfile", "1", "0");
+        state.handle_action(Action::CreateSwapToggleOnBoot);
+        state.handle_action(Action::CreateSwapSubmit);
+
+        assert_eq!(finish_creation(&mut state), None);
     }
 }

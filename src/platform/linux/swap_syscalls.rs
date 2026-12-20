@@ -44,6 +44,24 @@ pub(super) fn swapoff(path: &Path) -> io::Result<()> {
     }
 }
 
+const FS_NOCOW_FL: i32 = 0x0080_0000;
+
+/// Whether new files in `directory` are created without copy-on-write (`chattr +C`), which
+/// `swapon` demands on btrfs.
+pub(super) fn directory_is_nodatacow(directory: &Path) -> io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    let handle = std::fs::File::open(directory)?;
+    let mut flags: nix::libc::c_int = 0;
+    // SAFETY: the descriptor is open for the call and `flags` is the int FS_IOC_GETFLAGS writes.
+    let return_code =
+        unsafe { nix::libc::ioctl(handle.as_raw_fd(), nix::libc::FS_IOC_GETFLAGS, &mut flags) };
+    if return_code == 0 {
+        Ok(flags & FS_NOCOW_FL != 0)
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -2,7 +2,9 @@ use std::path::PathBuf;
 
 use crate::app::Tab;
 use crate::create_swap::CreateSwapField;
-use crate::platform::{CreateSwapProgress, MemSnapshot, TuningSnapshot};
+use crate::platform::{
+    BootOrigins, CreateSwapProgress, MemSnapshot, TargetInspection, TuningSnapshot,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceOpKind {
@@ -11,6 +13,12 @@ pub enum DeviceOpKind {
     OffAndDelete,
     DeleteOnly,
     Reset,
+    AddToFstab,
+    RemoveFromFstab,
+    /// `swapoff`, then the file's `/etc/fstab` line is removed, then the file is deleted.
+    OffDeleteAndRemoveFstab,
+    /// The file's `/etc/fstab` line is removed, then the file is deleted.
+    DeleteAndRemoveFstab,
 }
 
 impl DeviceOpKind {
@@ -22,6 +30,10 @@ impl DeviceOpKind {
             Self::OffAndDelete => "swapoff+rm",
             Self::DeleteOnly => "rm",
             Self::Reset => "reset",
+            Self::AddToFstab => "fstab+",
+            Self::RemoveFromFstab => "fstab-",
+            Self::OffDeleteAndRemoveFstab => "swapoff+rm+fstab",
+            Self::DeleteAndRemoveFstab => "rm+fstab",
         }
     }
 
@@ -33,6 +45,10 @@ impl DeviceOpKind {
             Self::OffAndDelete => "Deactivate & Delete",
             Self::DeleteOnly => "Delete File",
             Self::Reset => "Reset",
+            Self::AddToFstab => "Add to fstab",
+            Self::RemoveFromFstab => "Remove from fstab",
+            Self::OffDeleteAndRemoveFstab => "Deactivate, Delete & Clean fstab",
+            Self::DeleteAndRemoveFstab => "Delete File & fstab Line",
         }
     }
 }
@@ -142,6 +158,14 @@ pub enum Action {
         pid: u32,
         result: Result<(), String>,
     },
+    /// `b` on the Devices tab: asks to add the selected device to `/etc/fstab`, or to remove it.
+    RequestBootEntry,
+    ToggleConfirmRemoveFstabLine,
+    /// `None` when the backend could not read the boot configuration, which makes every
+    /// device's origin unknown again instead of keeping a stale answer.
+    UpdateBootOrigins(Option<BootOrigins>),
+    CreateSwapToggleOnBoot,
+    CreateSwapTargetInspected(TargetInspection),
     TuningLoaded(TuningSnapshot),
     TuningUp,
     TuningDown,
@@ -165,6 +189,18 @@ mod tests {
     #[case::off_and_delete(DeviceOpKind::OffAndDelete, "swapoff+rm", "Deactivate & Delete")]
     #[case::delete_only(DeviceOpKind::DeleteOnly, "rm", "Delete File")]
     #[case::reset(DeviceOpKind::Reset, "reset", "Reset")]
+    #[case::add_to_fstab(DeviceOpKind::AddToFstab, "fstab+", "Add to fstab")]
+    #[case::remove_from_fstab(DeviceOpKind::RemoveFromFstab, "fstab-", "Remove from fstab")]
+    #[case::off_delete_and_remove_fstab(
+        DeviceOpKind::OffDeleteAndRemoveFstab,
+        "swapoff+rm+fstab",
+        "Deactivate, Delete & Clean fstab"
+    )]
+    #[case::delete_and_remove_fstab(
+        DeviceOpKind::DeleteAndRemoveFstab,
+        "rm+fstab",
+        "Delete File & fstab Line"
+    )]
     fn device_op_kind_labels(
         #[case] kind: DeviceOpKind,
         #[case] command: &str,

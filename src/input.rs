@@ -228,12 +228,18 @@ fn process_detail_key(code: KeyCode, pid: u32, confirm_kill: bool) -> Option<Act
 fn confirm_off_delete_key(code: KeyCode, confirm: &ConfirmOffDelete) -> Option<Action> {
     match code {
         KeyCode::Char(' ') => Some(Action::ToggleConfirmDeleteFile),
+        KeyCode::Char('f') if confirm.delete_file && confirm.fstab_line.is_some() => {
+            Some(Action::ToggleConfirmRemoveFstabLine)
+        }
         KeyCode::Char('c') | KeyCode::Enter => {
-            let kind = match (confirm.delete_file, confirm.active) {
-                (false, false) => return Some(Action::CancelConfirmOffDelete),
-                (false, true) => DeviceOpKind::Off,
-                (true, false) => DeviceOpKind::DeleteOnly,
-                (true, true) => DeviceOpKind::OffAndDelete,
+            let remove_fstab_line = confirm.fstab_line.is_some() && confirm.remove_fstab_line;
+            let kind = match (confirm.delete_file, confirm.active, remove_fstab_line) {
+                (false, false, _) => return Some(Action::CancelConfirmOffDelete),
+                (false, true, _) => DeviceOpKind::Off,
+                (true, false, false) => DeviceOpKind::DeleteOnly,
+                (true, false, true) => DeviceOpKind::DeleteAndRemoveFstab,
+                (true, true, false) => DeviceOpKind::OffAndDelete,
+                (true, true, true) => DeviceOpKind::OffDeleteAndRemoveFstab,
             };
             Some(Action::ExecuteDeviceOp(DeviceOpRequest {
                 path: confirm.path.clone(),
@@ -288,6 +294,13 @@ fn handle_devices_key(code: KeyCode, device: &DeviceContext, is_root: bool) -> O
                 Some(Action::RequestConfirmOffDelete)
             } else {
                 Some(Action::RequestConfirm(DeviceOpKind::Off))
+            }
+        }
+        KeyCode::Char('b') if device.selected.is_some() => {
+            if is_root {
+                Some(Action::RequestBootEntry)
+            } else {
+                requires_root()
             }
         }
         KeyCode::Char('n') => {
@@ -353,6 +366,9 @@ fn handle_form_key(key: KeyEvent, focused: CreateSwapField) -> Option<Action> {
         }
         KeyCode::Char(' ') if focused == CreateSwapField::ActivateAfter => {
             Some(Action::CreateSwapToggleActivate)
+        }
+        KeyCode::Char(' ') if focused == CreateSwapField::OnBoot => {
+            Some(Action::CreateSwapToggleOnBoot)
         }
         KeyCode::Enter if focused == CreateSwapField::Submit => Some(Action::CreateSwapSubmit),
         _ if focused.is_text_input() => Some(Action::CreateSwapInputEvent(
@@ -714,6 +730,8 @@ mod tests {
                 path: "/swapfile".into(),
                 delete_file,
                 active,
+                fstab_line: None,
+                remove_fstab_line: false,
             }),
         )
     }
@@ -1027,5 +1045,167 @@ mod tests {
             &context(Tab::Tuning, OverlayContext::TuningEdit),
         );
         assert!(quit.is_none());
+    }
+
+    #[test]
+    fn b_asks_for_the_boot_entry_of_the_selected_device_as_root() {
+        let action = root_on_selected_device(true, SwapKind::File, 'b');
+
+        assert!(
+            matches!(action, Some(Action::RequestBootEntry)),
+            "{action:?}"
+        );
+    }
+
+    #[test]
+    fn b_without_root_says_so() {
+        let state = devices_tab_with_one_device(false);
+
+        let action = resolve_key(key(KeyCode::Char('b')), &KeyContext::from_state(&state));
+
+        assert!(
+            matches!(&action, Some(Action::SetError(message)) if message == REQUIRES_ROOT),
+            "{action:?}"
+        );
+    }
+
+    #[test]
+    fn b_does_nothing_without_a_device() {
+        let mut state = AppState::new(crate::app::test_helpers::make_caps(), true);
+        state.active_tab = Tab::Devices;
+
+        assert!(resolve_key(key(KeyCode::Char('b')), &KeyContext::from_state(&state)).is_none());
+    }
+
+    #[test]
+    fn b_means_nothing_on_the_other_tabs() {
+        let action = resolve_key_in_tab(key(KeyCode::Char('b')), Tab::Processes, false);
+
+        assert!(action.is_none());
+    }
+
+    fn off_delete_with_fstab_line(active: bool, remove_fstab_line: bool) -> KeyContext {
+        context(
+            Tab::Devices,
+            OverlayContext::ConfirmOffDelete(ConfirmOffDelete {
+                path: "/swapfile".into(),
+                delete_file: true,
+                active,
+                fstab_line: Some("/swapfile none swap sw 0 0".into()),
+                remove_fstab_line,
+            }),
+        )
+    }
+
+    fn kind_of(action: Option<Action>) -> Option<DeviceOpKind> {
+        match action {
+            Some(Action::ExecuteDeviceOp(request)) => Some(request.kind),
+            _ => None,
+        }
+    }
+
+    #[rstest::rstest]
+    #[case::active_with_line(true, true, DeviceOpKind::OffDeleteAndRemoveFstab)]
+    #[case::inactive_with_line(false, true, DeviceOpKind::DeleteAndRemoveFstab)]
+    #[case::active_keeping_the_line(true, false, DeviceOpKind::OffAndDelete)]
+    #[case::inactive_keeping_the_line(false, false, DeviceOpKind::DeleteOnly)]
+    fn deleting_a_listed_file_cleans_fstab_only_when_asked(
+        #[case] active: bool,
+        #[case] remove_fstab_line: bool,
+        #[case] expected: DeviceOpKind,
+    ) {
+        let key_context = off_delete_with_fstab_line(active, remove_fstab_line);
+
+        let action = resolve_key(key(KeyCode::Char('c')), &key_context);
+
+        assert_eq!(kind_of(action), Some(expected));
+    }
+
+    #[test]
+    fn a_file_without_a_line_never_cleans_fstab() {
+        let mut key_context = make_off_delete_key_context(true, true);
+        if let OverlayContext::ConfirmOffDelete(confirm) = &mut key_context.overlay {
+            confirm.remove_fstab_line = true;
+        }
+
+        let action = resolve_key(key(KeyCode::Char('c')), &key_context);
+
+        assert_eq!(kind_of(action), Some(DeviceOpKind::OffAndDelete));
+    }
+
+    #[test]
+    fn f_does_nothing_while_the_file_is_not_going_to_be_deleted() {
+        let mut key_context = off_delete_with_fstab_line(true, true);
+        if let OverlayContext::ConfirmOffDelete(confirm) = &mut key_context.overlay {
+            confirm.delete_file = false;
+        }
+
+        assert!(resolve_key(key(KeyCode::Char('f')), &key_context).is_none());
+    }
+
+    #[test]
+    fn f_does_nothing_for_a_file_without_a_line() {
+        let key_context = make_off_delete_key_context(true, true);
+
+        assert!(resolve_key(key(KeyCode::Char('f')), &key_context).is_none());
+    }
+
+    #[test]
+    fn f_toggles_the_fstab_line_in_the_delete_confirmation() {
+        let key_context = off_delete_with_fstab_line(true, true);
+
+        let action = resolve_key(key(KeyCode::Char('f')), &key_context);
+
+        assert!(matches!(action, Some(Action::ToggleConfirmRemoveFstabLine)));
+    }
+
+    fn wizard_context(focused: CreateSwapField) -> KeyContext {
+        context(
+            Tab::Devices,
+            OverlayContext::CreateSwap(CreateSwapContext {
+                mode: CreateSwapModeKind::Form,
+                focused_field: Some(focused),
+                path_value: String::new(),
+                completions_showing: false,
+            }),
+        )
+    }
+
+    #[test]
+    fn space_toggles_on_boot_when_it_is_focused() {
+        let action = resolve_key(
+            key(KeyCode::Char(' ')),
+            &wizard_context(CreateSwapField::OnBoot),
+        );
+
+        assert!(matches!(action, Some(Action::CreateSwapToggleOnBoot)));
+    }
+
+    #[test]
+    fn space_on_other_toggles_does_not_reach_on_boot() {
+        let action = resolve_key(
+            key(KeyCode::Char(' ')),
+            &wizard_context(CreateSwapField::ActivateAfter),
+        );
+
+        assert!(matches!(action, Some(Action::CreateSwapToggleActivate)));
+    }
+
+    #[test]
+    fn arrows_walk_through_on_boot() {
+        let down = resolve_key(
+            key(KeyCode::Down),
+            &wizard_context(CreateSwapField::ActivateAfter),
+        );
+        let up = resolve_key(key(KeyCode::Up), &wizard_context(CreateSwapField::Submit));
+
+        assert!(matches!(
+            down,
+            Some(Action::CreateSwapFocusField(CreateSwapField::OnBoot))
+        ));
+        assert!(matches!(
+            up,
+            Some(Action::CreateSwapFocusField(CreateSwapField::OnBoot))
+        ));
     }
 }

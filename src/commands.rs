@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use crate::actions::DeviceOpRequest;
 use crate::platform::{CreateSwapRequest, TunableChange};
 
@@ -16,6 +18,15 @@ pub enum PlatformCommand {
     },
     ListPathCompletions {
         partial: String,
+    },
+    /// Facts about the place `path`, as typed in the wizard, would put a swap file.
+    InspectSwapTarget {
+        path: String,
+    },
+    /// Adds the swap file the wizard just created to the boot configuration.
+    PersistNewSwap {
+        path: PathBuf,
+        priority: Option<i16>,
     },
     LoadTuning,
     ApplyTunables {
