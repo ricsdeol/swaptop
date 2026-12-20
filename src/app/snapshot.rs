@@ -34,11 +34,7 @@ impl AppState {
             swap,
             available: kernel.available,
         };
-        self.verdict = Some(Verdict::assess(
-            self.health.pressure.as_ref(),
-            self.health.activity.as_ref(),
-            &usage,
-        ));
+        self.verdict = Some(Verdict::assess(&self.health, &usage.swap));
         self.current = Some(usage);
         self.last_collect_completed = Instant::now();
 

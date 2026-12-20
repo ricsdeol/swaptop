@@ -83,6 +83,8 @@ impl Series {
 #[derive(Debug, Default)]
 pub struct MemoryHealth {
     counters: VecDeque<(Instant, VmCounters)>,
+    /// Whether the platform reports the swap counters at all.
+    pub counters_available: bool,
     pub pressure: Option<MemoryPressure>,
     pub activity: Option<SwapActivity>,
     pub some_avg10: Series,
@@ -93,8 +95,23 @@ pub struct MemoryHealth {
 }
 
 impl MemoryHealth {
+    /// A platform that reports the swap counters, with the given latest readings.
+    #[cfg(test)]
+    pub(crate) fn reporting(
+        pressure: Option<MemoryPressure>,
+        activity: Option<SwapActivity>,
+    ) -> Self {
+        Self {
+            counters_available: true,
+            pressure,
+            activity,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn push(&mut self, timestamp: Instant, stats: &KernelMemoryStats, capacity: usize) {
         self.pressure = stats.pressure;
+        self.counters_available = stats.counters.is_some();
         if let Some(pressure) = &stats.pressure {
             self.some_avg10.push(pressure.some.avg10, capacity);
             self.full_avg10.push(pressure.full.avg10, capacity);

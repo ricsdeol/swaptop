@@ -54,6 +54,10 @@ pub fn verdict_message(verdict: &Verdict) -> String {
             "{} sits in swap. Measuring swap activity…",
             design::format_bytes(swap_used)
         ),
+        VerdictKind::ActivityUnavailable { swap_used } => format!(
+            "{} sits in swap. Swap activity is not available on this system.",
+            design::format_bytes(swap_used)
+        ),
         VerdictKind::IdleSwap {
             swap_used,
             pages_read_back,
@@ -107,18 +111,15 @@ pub fn render_verdict_block(frame: &mut Frame, area: Rect, state: &AppState) {
     frame.render_widget(Paragraph::new(verdict_line(verdict)).block(block), area);
 }
 
-/// The verdict and, below it, the collapsed pressure and activity figures.
-pub fn render_compact(frame: &mut Frame, area: Rect, state: &AppState, with_metrics: bool) {
-    let rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Length(1)])
-        .split(area);
+pub fn render_verdict_line(frame: &mut Frame, area: Rect, state: &AppState) {
     if let Some(verdict) = &state.verdict {
-        frame.render_widget(Paragraph::new(verdict_line(verdict)), rows[0]);
+        frame.render_widget(Paragraph::new(verdict_line(verdict)), area);
     }
-    if with_metrics {
-        frame.render_widget(Paragraph::new(metrics_line(&state.health)), rows[1]);
-    }
+}
+
+/// The pressure and activity boxes collapsed onto one line.
+pub fn render_metrics_line(frame: &mut Frame, area: Rect, state: &AppState) {
+    frame.render_widget(Paragraph::new(metrics_line(&state.health)), area);
 }
 
 fn metrics_line(health: &MemoryHealth) -> Line<'static> {
@@ -419,6 +420,10 @@ mod tests {
     #[case::short_without_swap(
         VerdictKind::MemoryShort { swap_in_use: false },
         "Memory is short, with no swap in use. Apps are stalling on reclaim."
+    )]
+    #[case::activity_unavailable(
+        VerdictKind::ActivityUnavailable { swap_used: 2 * GIB },
+        "2 GiB sits in swap. Swap activity is not available on this system."
     )]
     #[case::exhausting(
         VerdictKind::Exhausting { minutes: 7 },

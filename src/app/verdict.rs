@@ -1,6 +1,5 @@
-use crate::app::MemoryUsage;
-use crate::app::memory_health::SwapActivity;
-use crate::platform::MemoryPressure;
+use crate::app::memory_health::{MemoryHealth, SwapActivity};
+use crate::platform::SwapInfo;
 
 /// Average swap-in at or above which swap counts as active, in pages per second.
 pub const SWAP_IN_WATCH_PAGES_PER_SEC: f64 = 10.0;
@@ -28,6 +27,10 @@ pub enum VerdictKind {
     Measuring {
         swap_used: u64,
     },
+    /// The platform does not report the swap counters, so there will never be a rate.
+    ActivityUnavailable {
+        swap_used: u64,
+    },
     IdleSwap {
         swap_used: u64,
         pages_read_back: u64,
@@ -52,16 +55,16 @@ pub struct Verdict {
 impl Verdict {
     /// First match wins, worst first. Swap is assumed to fill at the swap-out rate: pages read
     /// back often stay in the swap cache and keep their slot, so swap-in does not offset it.
-    pub fn assess(
-        pressure: Option<&MemoryPressure>,
-        activity: Option<&SwapActivity>,
-        usage: &MemoryUsage,
-    ) -> Self {
-        let swap_in_use = usage.swap.used > 0;
-        let some = pressure.map_or(0.0, |pressure| pressure.some.avg10);
-        let full = pressure.map_or(0.0, |pressure| pressure.full.avg10);
+    pub fn assess(health: &MemoryHealth, swap: &SwapInfo) -> Self {
+        let swap_in_use = swap.used > 0;
+        let activity = health.activity.as_ref();
+        let some = health.pressure.map_or(0.0, |pressure| pressure.some.avg10);
+        let full = health.pressure.map_or(0.0, |pressure| pressure.full.avg10);
 
-        if let Some(minutes) = activity.and_then(|activity| minutes_until_full(activity, usage)) {
+        if let Some(minutes) = activity
+            .filter(|_| swap_in_use)
+            .and_then(|activity| minutes_until_full(activity, swap))
+        {
             return Self::new(PressureLevel::High, VerdictKind::Exhausting { minutes });
         }
         if full >= PSI_FULL_HIGH_PERCENT || some >= PSI_SOME_HIGH_PERCENT {
@@ -80,13 +83,13 @@ impl Verdict {
             };
             return Self::new(PressureLevel::Watch, kind);
         }
+        let swap_used = swap.used;
         let kind = match (swap_in_use, activity) {
             (false, _) => VerdictKind::NoSwapInUse,
-            (true, None) => VerdictKind::Measuring {
-                swap_used: usage.swap.used,
-            },
+            (true, None) if health.counters_available => VerdictKind::Measuring { swap_used },
+            (true, None) => VerdictKind::ActivityUnavailable { swap_used },
             (true, Some(activity)) => VerdictKind::IdleSwap {
-                swap_used: usage.swap.used,
+                swap_used,
                 pages_read_back: activity.pages_read_back,
                 observed_secs: activity.observed_secs,
             },
@@ -99,15 +102,15 @@ impl Verdict {
     }
 }
 
-fn minutes_until_full(activity: &SwapActivity, usage: &MemoryUsage) -> Option<u64> {
-    if usage.swap.total == 0 {
+fn minutes_until_full(activity: &SwapActivity, swap: &SwapInfo) -> Option<u64> {
+    if swap.total == 0 {
         return None;
     }
     let swap_out_pages = activity.average.swap_out;
     if swap_out_pages <= 0.0 {
         return None;
     }
-    let free_bytes = usage.swap.total.saturating_sub(usage.swap.used) as f64;
+    let free_bytes = swap.total.saturating_sub(swap.used) as f64;
     let fill_bytes_per_sec = swap_out_pages * activity.page_size as f64;
     let minutes = free_bytes / fill_bytes_per_sec / 60.0;
     if minutes >= EXHAUSTION_MINUTES as f64 {
@@ -124,8 +127,9 @@ fn minutes_until_full(activity: &SwapActivity, usage: &MemoryUsage) -> Option<u6
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::MemoryUsage;
     use crate::app::memory_health::PageRates;
-    use crate::platform::{PressureAverages, SwapInfo};
+    use crate::platform::{MemoryPressure, PressureAverages};
 
     const GIB: u64 = 1024 * 1024 * 1024;
     const PAGE: u64 = 4096;
@@ -170,7 +174,29 @@ mod tests {
         activity: Option<SwapActivity>,
         usage: &MemoryUsage,
     ) -> Verdict {
-        Verdict::assess(pressure.as_ref(), activity.as_ref(), usage)
+        Verdict::assess(&MemoryHealth::reporting(pressure, activity), &usage.swap)
+    }
+
+    #[test]
+    fn without_swap_counters_the_activity_is_reported_unavailable() {
+        let health = MemoryHealth::default();
+
+        let verdict = Verdict::assess(&health, &SwapInfo::new(8 * GIB, GIB));
+
+        assert_eq!(
+            verdict,
+            Verdict::new(
+                PressureLevel::Ok,
+                VerdictKind::ActivityUnavailable { swap_used: GIB }
+            )
+        );
+    }
+
+    #[test]
+    fn swap_out_with_nothing_in_swap_is_not_exhausting() {
+        let verdict = assess(None, Some(activity(0.0, 9000.0, 0)), &usage(8 * GIB, 0));
+
+        assert_eq!(verdict.kind, VerdictKind::NoSwapInUse);
     }
 
     #[test]

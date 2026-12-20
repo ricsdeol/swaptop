@@ -65,7 +65,10 @@ pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
                 ],
             );
             render_gauges(frame, layout[0], state);
-            health::render_compact(frame, layout[1], state, true);
+            let [verdict_row, metrics_row] =
+                Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(layout[1]);
+            health::render_verdict_line(frame, verdict_row, state);
+            health::render_metrics_line(frame, metrics_row, state);
             render_chart(frame, layout[2], state);
             render_device_summary(frame, layout[3], state);
         }
@@ -79,7 +82,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
                 ],
             );
             render_gauges(frame, layout[0], state);
-            health::render_compact(frame, layout[1], state, false);
+            health::render_verdict_line(frame, layout[1], state);
             render_chart(frame, layout[2], state);
         }
     }

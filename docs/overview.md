@@ -38,17 +38,21 @@ The first rule that matches wins, worst first. All thresholds are `pub` constant
 | ok | swap used is 0 | `No swap in use.` |
 | ok | anything else, with swap in use | `X sits in swap, but nothing was read back in the last 60s. Normal.` or `... only N pages were read back in the last 60s. Normal.` |
 | ok | swap in use, no rate yet (first seconds) | `X sits in swap. Measuring swap activity…` |
+| ok | swap in use, platform without swap counters | `X sits in swap. Swap activity is not available on this system.` |
 
 Choices that go beyond the first draft of the rules:
 
 - The rules are checked from the worst to the best, so a machine without swap but with
-  high PSI is `high`, not "No swap in use".
+  high PSI is `high`, not "No swap in use". With no swap in use the exhaustion rule never
+  applies.
 - The swap-in and swap-out figures the verdict reads are averages over the last 10
   seconds, like PSI `avg10`. The numbers in the boxes below are the last one-second
   interval, so they can read `in 0 pg/s` for a moment while the verdict still says swap is
   active.
 - "Read back in the last 60s" counts the pages swapped in over the longest span observed,
   up to 60s; right after start the text says how many seconds it covers.
+- The colour of the swap-in value follows the last interval, like the number; the verdict
+  reads the 10-second average.
 - Swap is assumed to fill at the swap-out rate. Pages that are read back often stay in the
   swap cache and keep their slot, so swap-in is not subtracted.
 - A line saying which process swaps out the most (`Biggest swap-out: ...`) is not shown

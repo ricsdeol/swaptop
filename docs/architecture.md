@@ -113,6 +113,9 @@ flowchart LR
 |---|---|---|
 | RAM gauge | `current.ram.percent` | `SwapInfo` |
 | Swap gauge | `current.swap.percent` | `SwapInfo` |
+| RAM gauge (avail) | `current.available` | `KernelMemoryStats.available` |
+| Verdict e badge | `verdict` (`Verdict::assess(&health, &current.swap)`) | — |
+| Boxes de PSI e de atividade de swap | `health.pressure`, `health.activity`, séries `health.*` | `KernelMemoryStats.pressure`, `.counters` (taxas calculadas no reducer) |
 | History chart | `ram_history.points()`, `swap_history.points()` | `&[(f64, f64)]` (segundos desde o início, % do total atual), calculados no `apply_snapshot` |
 | Device summary | `devices` | `Vec<SwapDevice>` |
 | Statusbar | `start_time`, `devices.len()` | — |
