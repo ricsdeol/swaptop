@@ -34,11 +34,15 @@ Without root the tab is read-only; the control keys show a "run with sudo" messa
 | Algo   | zram only: the compression algorithm in use, e.g. `zstd` |
 | Pri    | Kernel priority (higher is preferred) |
 | Status | `ACTIVE`, `INACTIVE`, `⏳ Ns` while an operation runs, then `✓ OK` or `✗ ERROR` |
+| Boot   | What brings the device back after a reboot: `fstab ✓`, `zram-gen`, `systemd`, or `✗ lost` (see "Swap at boot") |
 
 The three zram columns show `-` on other devices and on a zram whose sysfs files
 cannot be read. They appear only when some device is compressed and the block is at
 least 101 columns wide (the path keeps its 20 columns), so on 80 columns the path keeps its room and the same figures
 are in the details below.
+
+The Boot column needs the block to be at least 85 columns wide (111 with the zram
+columns), so on 80 columns it gives way and the same fact is in the details below.
 
 The column header is the first row inside the `Swap Devices` block, so it keeps
 the same border as the list. The block is as tall as its rows, and the space under
@@ -65,6 +69,39 @@ that it is inactive). On the device that takes the overflow it also says
 `Takes the overflow from /dev/zram0.`
 
 ![Partition selected](screenshots/issue-15/devices-partition-120x40.png)
+
+On a real machine, read without root: zram0 comes from zram-generator and the NVMe
+partition from the `/dev/disk/by-uuid/...` line of `/etc/fstab` (checked against
+`swapon --show` and `/etc/fstab` at the same moment):
+
+![Boot column and the fstab line of the selected device](screenshots/issue-17/devices-partition-120x40.png)
+
+At 80 columns the Boot column gives way and the details keep the fact:
+
+![Devices at 80x24](screenshots/issue-17/devices-80x24.png)
+
+A swap that is active but listed nowhere, which will not be there after a reboot,
+gets a warning as the first lines of the block:
+
+- `▲ Not in /etc/fstab: this swap will be off after the next reboot.`
+- `Press b to add it.` (without root: `Run swaptop as root and press b to add it.`)
+
+```
+┌ Swap Devices ────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│Path                                                    Type      Total     Used      %     Pri   Status     Boot     │
+│/dev/zram0                                              zram      4 GiB     1 GiB     25%   100   ACTIVE     zram-gen │
+│/dev/nvme0n1p1                                          partition 4 GiB     1 GiB     25%   -1    ACTIVE     fstab ✓  │
+│/swap1                                                  file      4 GiB     1 GiB     25%   0     ACTIVE     ✗ lost   │
+├ /swap1 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ ▲ Not in /etc/fstab: this swap will be off after the next reboot.                                                    │
+│ Press b to add it.                                                                                                   │
+│ file · 4 GiB · priority 0                                                                                            │
+│ Using 1 GiB of 4 GiB, 3 GiB free.                                                                                    │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+A device that has a boot origin says so under its facts: `In /etc/fstab: <the line>`,
+`Created at boot by zram-generator.` or `Started at boot by <unit>.`
 
 When the zswap module exists, the last line of the block is its state, for every
 device: `zswap: on · compressor lz4 · pool 412 MiB of max 20% RAM · holds 1.3 GiB`.
@@ -113,7 +150,7 @@ The Used column and the stored size can differ: Used counts swap slots from
 ## Footer hints
 
 The tab hints (`j/k navigate`, `a/d on/off`, `i explain`) and the closing ones
-(`q quit`, `? help`) share the status bar; `r`, `n` and the other keys are in the help
+(`q quit`, `? help`) share the status bar; `r`, `b`, `n` and the other keys are in the help
 (`?`, see [help.md](help.md)). They sit on one line when they fit (120 columns) and wrap to the next line only
 when the width requires it, with no blank line between them.
 
@@ -128,9 +165,10 @@ when the width requires it, with no blank line between them.
 | `a` | Activate the selected inactive device (`swapon`, kernel-assigned priority) |
 | `d` | Deactivate the selected device (`swapoff`); on a swap file opens the deactivate/delete modal |
 | `r` | Reset an active device (`swapoff`, then `swapon` with the same priority) |
+| `b` | Add the selected device to `/etc/fstab`, or remove its line (root only, with a confirmation that shows the diff) |
 | `n` | Open the create swap wizard |
 
-Every device operation (`a`, `d`, `r`) asks for confirmation first. The
+Every device operation (`a`, `d`, `r`, `b`) asks for confirmation first. The
 confirmation is tied to the device shown in it, even if the list changes while
 it is open. Creating a swap file has no separate confirmation: submitting a
 valid form starts the job.
@@ -140,8 +178,16 @@ valid form starts the job.
 | `c` / `Enter` | Confirm |
 | `Esc` | Cancel |
 | `Space` | In the swap file modal: toggle "also delete file" |
+| `f` | In the swap file modal, when the file has an fstab line: toggle "also remove its line" |
 
 Deleting only ever removes a regular file; symlinks, directories and devices are refused.
+
+When the swap file has a line in `/etc/fstab`, the deactivate and delete modal also
+offers to remove it (`[x] also remove its /etc/fstab line`, on by default, and applied
+only when the file is deleted). A line left for a file that is gone makes the next boot
+wait for it. The order is `swapoff`, the line, then the file: the line goes while the
+path still resolves, and when it cannot be removed the file is kept and the message says
+so. A failure at any step leaves the later ones undone.
 
 ## Reset
 
@@ -153,19 +199,20 @@ status bar.
 ## Create swap wizard
 
 `n` opens a form with Path, Size, Unit (MiB/GiB), Priority (`-1` for the kernel
-default, up to `32767`) and "activate after creation".
+default, up to `32767`), "activate after creation" and "On boot".
 
 | Key | Action |
 |-----|--------|
 | `↑` / `↓` | Move between fields |
 | `Tab` on Path | Complete the path; repeat or `↓` to move through the matches |
 | `Enter` on a match | Apply it |
-| `Space` | Toggle the unit or the activate checkbox |
+| `Space` | Toggle the unit, the activate checkbox or "On boot" |
 | `Enter` on Submit | Validate and start |
 | `Esc` | Close the popup, or the wizard |
 
 The steps run one by one with live status: target check, disk space, filesystem,
-create and allocate, permissions, `mkswap`, `swapon`. The file is created
+create and allocate, permissions, `mkswap`, `swapon` and, when "On boot" is ticked,
+adding the file to `/etc/fstab`. The file is created
 exclusively with mode `0600` and never through a symlink, and `mkswap` formats it
 through swaptop's open descriptor (`/proc/<pid>/fd/<fd>`), so renaming the path
 to a symlink meanwhile cannot redirect it. A failure while allocating, setting
@@ -186,6 +233,113 @@ running (`mkswap` or `swapon` included) may still finish. Cancellation seen befo
 the finished swap file and skips `swapon`. swaptop waits at most 2 seconds for that
 cleanup; a job still running after that is left behind when swaptop exits, and its
 partial file may stay on disk.
+
+### Hints in the form
+
+```
+┌ New Swap File ───────────────────────────────────────────────────────────────┐
+│Path:     [/swap1                        ]        ext4 · 112 GiB free         │
+│Size:     [2                             ]  GiB   suggested: 4 GiB            │
+│Priority: [0                             ]        zram0 uses 100, swap1 uses..│
+│Activate: [x] activate after create                                           │
+│On boot:  [x] add to /etc/fstab                                               │
+│  + /swap1  none  swap  defaults,pri=0  0  0                                  │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│   [  Create  ]                                                               │
+│                                                                              │
+│  ↑/↓ navigate · Space toggle · Enter submit · Esc cancel                     │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+The form answers three questions while you type, to the right of the fields:
+
+| Field | Hint | Source |
+|-------|------|--------|
+| Path | `ext4 · 112 GiB free`, or `directory not found`, `already swap: Create activates it`, `exists and is not swap` | The backend, asked about the path 250 ms after the last keystroke (`PlatformCommand::InspectSwapTarget`): `/proc/mounts` for the filesystem, `statvfs` for the free space of the directory, the swap header for what is already there |
+| Size | `suggested: 4 GiB`, or `does not fit: 3 GiB free` | The RAM size, whether a zram is active, and the free space (rules below) |
+| Priority | `zram0 uses 100, nvme0n1p1 uses -1`, or `outranks zram0 (100): disk first` | The active devices; the warning shows when the typed priority is at or above an active zram's |
+
+The suggestion, in whole GiB, is a starting point and not a measurement:
+
+- with an active zram: a quarter of the RAM, at least 1 GiB and at most 4 GiB (only the overflow needs room);
+- without zram, RAM up to 2 GiB: twice the RAM; up to 8 GiB: the RAM; above that, a quarter of it between 8 and 16 GiB (hibernation needs the whole RAM);
+- then cut to what fits in the free space with the 10% margin. When no whole GiB fits the hint says so.
+
+While the Size field is focused, the reason of the suggestion is written under the
+fields (`RAM 30 GiB, zram present: 4 GiB is enough for overflow`).
+
+A size that does not fit (the size plus the 10% margin the backend demands) is refused
+on submit with `not enough space: need 11 GiB (incl. 10% margin), have 10 GiB`, before
+anything is created. It is not refused when the path already holds a swap file, which
+is only activated and needs no room. Without an answer for exactly the typed path the
+form does not refuse and the backend still checks while it runs.
+
+On btrfs the form reads the `nodatacow` attribute of the directory. A copy-on-write
+directory is refused on submit (`btrfs directory is copy-on-write: run chattr +C on it
+first`) and flagged in the form, because `swapon` would reject the file only after the
+whole file was written. swaptop never runs `chattr +C` itself (see
+[ADR 0001](adr/0001-btrfs-swap-files-are-zero-filled.md)), so the issue's wording
+"created with nodatacow" is a refusal plus the instruction instead. When the attribute
+cannot be read the form warns and does not refuse.
+
+"On boot" shows the line it would add when no matching fstab entry exists, for example
+`+ /swap1  none  swap  defaults,pri=0  0  0`. The preview is shown only for a path and a
+priority the wizard accepts. The line is written after the swap file is created, whether
+or not "activate after creation" is ticked, and also when the wizard only activates a
+swap file that was already there. A file that already has a line, written in any form, is
+left unchanged and counts as done.
+
+## Swap at boot
+
+The Boot column and the details come from three places, read without root. The first
+match wins. Facts used for the rules below: systemd.swap(5) for `noauto`, systemd.unit(5)
+for the unit load path and masking, zram-generator.conf(5) for the configuration paths.
+
+| Origin | How it is found |
+|--------|-----------------|
+| `fstab ✓` | A swap line of `/etc/fstab` without `noauto` (systemd.swap(5): such a line is not brought up at boot) whose spec leads to the device: the path itself, a symlink to it (`/dev/disk/by-uuid/...`), or `UUID=`, `LABEL=`, `PARTUUID=`, `PARTLABEL=` resolved through `/dev/disk/by-*`. Read on every collection |
+| `zram-gen` | A zram device named by a `[zramN]` section of `zram-generator.conf` (zram-generator.conf(5): `/etc/systemd`, `/run/systemd`, `/usr/local/lib/systemd` or `/usr/lib/systemd`, the first main file found plus the `.conf.d` drop-ins, where a file name in a higher directory hides the same name below it, so a symlink to `/dev/null` turns a vendor drop-in off), when the generator binary is installed |
+| `systemd` | An enabled `.swap` unit whose `What=` is the device, searched in the load path of systemd.unit(5): `/etc/systemd/system`, `/run/systemd/system`, `/usr/local/lib/systemd/system`, `/usr/lib/systemd/system` (and `/lib`). The first directory with a unit of that name wins, and an empty unit or a symlink to `/dev/null` is a mask that hides the ones below it |
+| `✗ lost` | An active disk partition or swap file none of the above brings back |
+| `?` | An active zram none of the above explains. Distributions have their own ways to create one, so swaptop does not claim it will be lost: the details say `Not in /etc/fstab or the zram-generator configuration: swaptop cannot tell how this zram starts at boot.` |
+
+The units under `/run/systemd/generator` are not counted: they are made from fstab and
+from zram-generator, which are read directly. The unit and generator scan is cached for
+15 seconds; fstab is read every second, so editing it by hand shows up at once.
+
+`b` only touches `/etc/fstab`. On a device that comes from zram-generator or a unit it
+says so and does nothing, and on a zram nothing lists it refuses, because swaptop cannot
+tell how a zram starts at boot and a zram line in fstab would not recreate the device.
+
+### Safety rules of the fstab edit
+
+The full reasoning is in [ADR 0003](adr/0003-editar-o-fstab-uma-linha-por-vez.md).
+
+- Needs root, like every device operation.
+- One line is added at the end or one line is cut. Comments, order and every other byte stay as they were, including a missing final newline.
+- A line is cut only when it names the device exactly. It refuses, with a message, when two lines match, when the device already has a line written differently (instead of adding a duplicate), and when the path has control characters.
+- The first change of a session saves the file as `/etc/fstab.swaptop.bak`; the confirmation says so.
+- The write is atomic: a temporary file in `/etc` created exclusively, with the owner and mode of the original, synced and renamed over `/etc/fstab`, and the directory synced. A symlinked `/etc/fstab` is refused.
+- The file is read again right before the edit, so the confirmed diff is checked against what is there now.
+- A new line names the device by its path (partitions included) and carries `pri=` only for priorities from 0 up.
+
+The confirmation shows the exact change:
+
+```
+┌ Persist on boot ─────────────────────────────────────────────────────────────────────────────┐
+│                                                                                              │
+│  Persist /swap1 on boot                                                                      │
+│  /etc/fstab                                                                                  │
+│  + /swap1  none  swap  defaults,pri=0  0  0                                                  │
+│                                                                                              │
+│  A backup is saved as /etc/fstab.swaptop.bak                                                 │
+│                                                                                              │
+│   c  confirm     Esc  cancel                                                                 │
+│                                                                                              │
+└──────────────────────────────────────────────────────────────────────────────────────────────┘
+```
 
 ## Platform notes
 

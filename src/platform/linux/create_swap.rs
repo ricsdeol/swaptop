@@ -13,7 +13,7 @@ use crate::platform::error::CommandError;
 use crate::platform::swap_discovery::has_swap_magic;
 use crate::platform::{
     CreateSwapPlan, CreateSwapProgress, CreateSwapRequest, PlatformError, Result, StepId,
-    StepStatus,
+    StepStatus, required_space,
 };
 
 const SWAPFILE_MODE: u32 = 0o600;
@@ -412,12 +412,12 @@ fn zero_fill(file: &File, size_bytes: u64, cancel: &CancellationToken) -> io::Re
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum TargetFileCheck {
+pub(super) enum TargetFileCheck {
     DoesNotExist,
     AlreadySwap { size: u64 },
 }
 
-fn check_target_file(path: &Path) -> Result<TargetFileCheck> {
+pub(super) fn check_target_file(path: &Path) -> Result<TargetFileCheck> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -445,10 +445,15 @@ fn check_target_file(path: &Path) -> Result<TargetFileCheck> {
     }
 }
 
+/// Bytes a non-root user could still write under `directory`: the figure both the refusal and
+/// the wizard's hint go by.
+pub(super) fn available_bytes(directory: &Path) -> io::Result<u64> {
+    let stat = nix::sys::statvfs::statvfs(directory).map_err(io::Error::from)?;
+    Ok(stat.blocks_available().saturating_mul(stat.fragment_size()))
+}
+
 fn check_disk_space(parent: &Path, needed: u64) -> Result<()> {
-    let stat = nix::sys::statvfs::statvfs(parent)
-        .map_err(|errno| PlatformError::FreeSpace(errno.into()))?;
-    let available = stat.blocks_available().saturating_mul(stat.fragment_size());
+    let available = available_bytes(parent).map_err(PlatformError::FreeSpace)?;
     let required = required_space(needed);
     if available >= required {
         Ok(())
@@ -458,11 +463,6 @@ fn check_disk_space(parent: &Path, needed: u64) -> Result<()> {
             available,
         })
     }
-}
-
-/// Free space demanded for a file of `needed` bytes: 10% margin for filesystem metadata.
-fn required_space(needed: u64) -> u64 {
-    needed.saturating_add(needed / 10)
 }
 
 fn run_command(command: &mut StdCommand) -> std::result::Result<(), CommandError> {
@@ -1044,13 +1044,17 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
 
         let run = run_with(&commands, &path, 2 * MIB, 5, CREATE_ONLY);
 
-        for step in StepId::ALL {
+        for step in StepId::ALL
+            .into_iter()
+            .filter(|step| *step != StepId::Fstab)
+        {
             assert_eq!(
                 run.last_status(step),
                 Some(StepStatus::Done),
                 "step {step:?}"
             );
         }
+        assert_eq!(run.last_status(StepId::Fstab), None);
         let metadata = fs::metadata(&path).unwrap();
         assert_eq!(metadata.len(), 2 * MIB);
         assert_eq!(metadata.permissions().mode() & 0o777, 0o600);

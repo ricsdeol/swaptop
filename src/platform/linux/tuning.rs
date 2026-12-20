@@ -1,13 +1,16 @@
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+
+use super::atomic_write;
 
 use crate::platform::tuning::{
     SysctlFile, TunableChange, TunableId, TunableReading, TunableSource, TuningSnapshot,
     merge_assignment, overriding_file, resolve_persisted,
 };
 use crate::platform::{PlatformError, Result};
+
+const SETTINGS_FILE_MODE: u32 = 0o644;
 
 /// `sysctl.d(5)` search order: the first directory wins when a file name repeats.
 const SYSCTL_DIRECTORIES: [&str; 4] = [
@@ -145,34 +148,11 @@ pub fn persist(paths: &TuningPaths, change: TunableChange) -> Result<()> {
     }
 }
 
-/// A temp file in the same directory, flushed to disk and renamed over the target, so a
-/// crash leaves either the old file or the new one, never half of it.
 fn write_atomically(path: &Path, content: &str) -> io::Result<()> {
-    let directory = path
-        .parent()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no directory"))?;
-    fs::create_dir_all(directory)?;
-    let file_name = path.file_name().unwrap_or_default().to_string_lossy();
-    let temp_path = directory.join(format!(".{file_name}.swaptop-tmp"));
-
-    let result = write_and_rename(&temp_path, path, content);
-    if result.is_err() {
-        let _ = fs::remove_file(&temp_path);
+    if let Some(directory) = path.parent() {
+        fs::create_dir_all(directory)?;
     }
-    result?;
-    fs::File::open(directory)?.sync_all()
-}
-
-fn write_and_rename(temp_path: &Path, path: &Path, content: &str) -> io::Result<()> {
-    let _ = fs::remove_file(temp_path);
-    let mut temp_file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o644)
-        .open(temp_path)?;
-    temp_file.write_all(content.as_bytes())?;
-    temp_file.sync_all()?;
-    fs::rename(temp_path, path)
+    atomic_write::replace(path, content.as_bytes(), SETTINGS_FILE_MODE, None)
 }
 
 #[cfg(test)]

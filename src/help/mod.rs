@@ -148,6 +148,7 @@ pub const KEY_BINDINGS: &[Binding] = &[
     Binding::listed(Scope::Devices, &[plain('a')], "a", "activate (swapon), needs root"),
     Binding::listed(Scope::Devices, &[plain('d')], "d", "deactivate (swapoff), needs root"),
     Binding::listed(Scope::Devices, &[plain('r')], "r", "reset: off and on again, needs root"),
+    Binding::listed(Scope::Devices, &[plain('b')], "b", "add to or remove from /etc/fstab, needs root"),
     Binding::listed(Scope::Devices, &[plain('n')], "n", "new swap file, needs root"),
     Binding::listed(Scope::Devices, &[plain('i')], "i", "explain the selected device"),
 
@@ -164,11 +165,12 @@ pub const KEY_BINDINGS: &[Binding] = &[
 
     Binding::listed(Scope::DeviceConfirm, &[plain('c'), ENTER], "c  Enter", "confirm"),
     Binding::listed(Scope::DeviceConfirm, &[SPACE], "Space", "also delete the swap file"),
+    Binding::listed(Scope::DeviceConfirm, &[plain('f')], "f", "also remove its /etc/fstab line"),
     Binding::listed(Scope::DeviceConfirm, &[ESC], "Esc", "cancel"),
 
     Binding::listed(Scope::NewSwap, &[TAB], "Tab", "complete the path"),
     Binding::listed(Scope::NewSwap, MOVE, "\u{2191}/\u{2193}  j/k", "next / previous field"),
-    Binding::listed(Scope::NewSwap, &[SPACE], "Space", "toggle the unit or activation"),
+    Binding::listed(Scope::NewSwap, &[SPACE], "Space", "toggle the unit, activation or boot entry"),
     Binding::listed(Scope::NewSwap, &[ENTER], "Enter", "create, or pick a completion"),
     Binding::listed(Scope::NewSwap, &[plain('c')], "c", "activate a swap file that exists"),
     Binding::listed(Scope::NewSwap, &[ESC], "Esc", "close, or back to the form"),

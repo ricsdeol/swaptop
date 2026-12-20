@@ -78,6 +78,22 @@ mod tests {
     }
 
     #[test]
+    fn boot_configuration_is_unsupported_and_unknown() {
+        let mut backend = backend();
+
+        assert!(backend.boot_origins(&[]).is_none());
+        assert!(matches!(
+            backend.persist_swap(Path::new("/swapfile"), None),
+            Err(PlatformError::Unsupported(_))
+        ));
+        assert!(matches!(
+            backend.unpersist_swap(Path::new("/swapfile")),
+            Err(PlatformError::Unsupported(_))
+        ));
+        assert_eq!(backend.inspect_swap_target("/swapfile").filesystem, None);
+    }
+
+    #[test]
     fn capabilities_follow_the_constructor_and_never_offer_per_process() {
         let capabilities =
             UnsupportedBackend::new("macOS backend not yet implemented", false).capabilities();

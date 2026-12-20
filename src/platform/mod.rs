@@ -1,16 +1,21 @@
+pub mod boot;
 pub mod error;
 pub mod factory;
+pub mod fstab;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod path_completions;
 #[cfg(target_os = "linux")]
 pub(crate) mod swap_discovery;
+pub mod swap_target;
 pub mod tuning;
 pub mod types;
 #[cfg(any(not(target_os = "linux"), test))]
 pub mod unsupported;
 
+pub use boot::{BootOrigin, BootOrigins};
 pub use error::{PlatformError, Result};
+pub use swap_target::{ExistingTarget, TargetInspection, required_space};
 pub use tuning::{TunableChange, TunableId, TuningSnapshot};
 pub use types::*;
 
@@ -68,6 +73,28 @@ pub trait PlatformProvider: Send + Sync {
         ))
     }
     fn capabilities(&self) -> Capabilities;
+    /// What brings each of `devices` up at boot. `None` when the platform cannot tell, so a
+    /// failed read never makes every device look lost.
+    fn boot_origins(&mut self, _devices: &[SwapDevice]) -> Option<BootOrigins> {
+        None
+    }
+    /// Makes the device swap again after a reboot; `priority` is written only when a user
+    /// could have asked for it.
+    fn persist_swap(&self, _path: &Path, _priority: Option<i16>) -> Result<()> {
+        Err(PlatformError::Unsupported(
+            "persisting swap at boot is not supported on this platform",
+        ))
+    }
+    /// Takes the one boot entry that names the device out of the boot configuration.
+    fn unpersist_swap(&self, _path: &Path) -> Result<()> {
+        Err(PlatformError::Unsupported(
+            "persisting swap at boot is not supported on this platform",
+        ))
+    }
+    /// Facts about the place a swap file typed in the wizard would go.
+    fn inspect_swap_target(&self, path: &str) -> TargetInspection {
+        TargetInspection::unknown(path.to_string())
+    }
     /// The live value and the boot-time source of every tunable memory setting.
     fn read_tuning(&self) -> Result<TuningSnapshot> {
         Err(PlatformError::Unsupported(TUNING_UNSUPPORTED))

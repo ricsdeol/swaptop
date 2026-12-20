@@ -118,6 +118,8 @@ fn probes(scope: Scope) -> Probes {
                 path: PathBuf::from("/swapfile"),
                 delete_file: true,
                 active: true,
+                fstab_line: Some("/swapfile none swap sw 0 0".to_string()),
+                remove_fstab_line: false,
             })),
         ]),
         Scope::NewSwap => Probes {
@@ -127,6 +129,7 @@ fn probes(scope: Scope) -> Probes {
                     CreateSwapModeKind::Form,
                     Some(CreateSwapField::ActivateAfter),
                 ),
+                wizard(CreateSwapModeKind::Form, Some(CreateSwapField::OnBoot)),
                 wizard(CreateSwapModeKind::Form, Some(CreateSwapField::Submit)),
                 wizard(CreateSwapModeKind::ConfirmActivateOnly, None),
                 wizard(CreateSwapModeKind::Progress(CreationOutcome::Failed), None),

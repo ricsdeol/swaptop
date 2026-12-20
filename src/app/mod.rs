@@ -5,8 +5,9 @@ use std::time::Instant;
 use crate::actions::{Action, DeviceOp, DeviceOpRequest, SortColumn, SortDirection};
 use crate::commands::PlatformCommand;
 use crate::create_swap::CreateSwapModal;
-use crate::platform::{Capabilities, ProcessRow, SwapDevice, SwapInfo, ZswapStatus};
+use crate::platform::{BootOrigins, Capabilities, ProcessRow, SwapDevice, SwapInfo, ZswapStatus};
 
+pub use boot::BootStatus;
 pub use help::{ExplainTarget, OverviewPanel};
 pub use memory_health::MemoryHealth;
 pub use overflow::{Overflow, find_overflow};
@@ -30,6 +31,10 @@ pub struct ConfirmOffDelete {
     pub path: PathBuf,
     pub delete_file: bool,
     pub active: bool,
+    /// The `/etc/fstab` line of the file, when it has one.
+    pub fstab_line: Option<String>,
+    /// Whether deleting the file also takes `fstab_line` out of `/etc/fstab`.
+    pub remove_fstab_line: bool,
 }
 
 /// The modal or exclusive mode that owns the keyboard. One at a time: opening another
@@ -113,6 +118,8 @@ pub struct AppState {
     pub should_quit: bool,
     pub selected_device: usize,
     pub device_op: Option<RunningDeviceOp>,
+    /// `None` until the bridge has read the boot configuration once.
+    boot_origins: Option<BootOrigins>,
     processes: Vec<ProcessRow>,
     /// Bytes per second of swap growth of each process with two recent samples, recomputed
     /// with every snapshot.
@@ -159,6 +166,7 @@ impl AppState {
             should_quit: false,
             selected_device: 0,
             device_op: None,
+            boot_origins: None,
             processes: Vec::new(),
             swap_rates: HashMap::new(),
             group_by: GroupBy::None,
@@ -189,6 +197,12 @@ impl AppState {
     /// before drawing so the UI stays read-only.
     pub fn take_redraw(&mut self) -> bool {
         std::mem::take(&mut self.needs_redraw)
+    }
+
+    /// Work that became due because time passed, not because an action arrived: the wizard
+    /// asks about its path a moment after the last keystroke, not on every one.
+    pub fn due_command(&mut self, now: Instant) -> Option<PlatformCommand> {
+        self.due_target_inspection(now)
     }
 
     pub(crate) fn set_error(&mut self, message: String) {
@@ -395,6 +409,9 @@ impl AppState {
                 return Some(self.handle_execute_device_op(request));
             }
             Action::CreateSwapSubmit => return self.handle_create_swap_submit(),
+            Action::CreateSwapProgress(progress) => {
+                return self.handle_create_swap_progress(progress);
+            }
             Action::KillProcess { pid } => return Some(PlatformCommand::KillProcess { pid }),
             Action::TuningEditSubmit => return self.handle_tuning_edit_submit(),
             Action::TuningPersist => return self.handle_tuning_persist(),
@@ -448,7 +465,6 @@ impl AppState {
             Action::CreateSwapInputEvent(event) => self.handle_create_swap_input_event(event),
             Action::CreateSwapToggleUnit => self.handle_create_swap_toggle_unit(),
             Action::CreateSwapToggleActivate => self.handle_create_swap_toggle_activate(),
-            Action::CreateSwapProgress(progress) => self.handle_create_swap_progress(progress),
             Action::CreateSwapSetCompletions(items) => {
                 self.handle_create_swap_set_completions(items);
             }
@@ -477,6 +493,13 @@ impl AppState {
             Action::ExplainScroll(delta) => self.handle_explain_scroll(delta),
             Action::OverviewPanelUp => self.handle_move_overview_panel(-1),
             Action::OverviewPanelDown => self.handle_move_overview_panel(1),
+            Action::RequestBootEntry => self.handle_request_boot_entry(),
+            Action::ToggleConfirmRemoveFstabLine => self.handle_toggle_remove_fstab_line(),
+            Action::UpdateBootOrigins(origins) => self.boot_origins = origins,
+            Action::CreateSwapToggleOnBoot => self.handle_create_swap_toggle_on_boot(),
+            Action::CreateSwapTargetInspected(inspection) => {
+                self.handle_create_swap_target_inspected(inspection);
+            }
             Action::TuningLoaded(snapshot) => self.handle_tuning_loaded(snapshot),
             Action::TuningUp => self.handle_tuning_up(),
             Action::TuningDown => self.handle_tuning_down(),
@@ -490,6 +513,7 @@ impl AppState {
     }
 }
 
+mod boot;
 mod create_swap;
 mod devices;
 pub(crate) mod explain;
