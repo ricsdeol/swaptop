@@ -1,6 +1,7 @@
 pub(crate) mod create_swap;
 mod design;
 mod devices;
+mod health;
 mod overview;
 pub(crate) mod process_detail;
 mod processes;
@@ -96,13 +97,16 @@ fn render_tabbar(frame: &mut Frame, area: Rect, state: &AppState) {
         Tab::Tuning => 3,
     };
 
+    let mut block = Block::default()
+        .title(Span::styled(" swaptop ", design::accent()))
+        .borders(Borders::ALL)
+        .border_style(design::border_focus());
+    if let Some(badge) = health::badge(state, area.width) {
+        block = block.title(badge);
+    }
+
     let tabs = Tabs::new(titles)
-        .block(
-            Block::default()
-                .title(Span::styled(" swaptop ", design::accent()))
-                .borders(Borders::ALL)
-                .border_style(design::border_focus()),
-        )
+        .block(block)
         .select(selected)
         .style(design::dim())
         .highlight_style(design::tab_selected())
@@ -124,8 +128,9 @@ mod render_tests {
         CreateSwapField, CreateSwapModal, CreateSwapMode, CreateSwapStep, PathCompletions,
     };
     use crate::platform::{
-        CompressedSwap, CreateSwapPlan, CreateSwapRequest, StepId, StepStatus, SwapDevice,
-        SwapKind, SwapPriority, ZswapStatus,
+        CompressedSwap, CreateSwapPlan, CreateSwapRequest, KernelMemoryStats, MemoryPressure,
+        PressureAverages, StepId, StepStatus, SwapDevice, SwapKind, SwapPriority, VmCounters,
+        ZswapStatus,
     };
     use ratatui::style::{Color, Modifier};
     use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, layout::Position};
@@ -508,6 +513,212 @@ mod render_tests {
         state.start_time -= std::time::Duration::from_secs(120);
         let full = text_lines(&state, 120, 40).join("\n");
         assert!(!full.contains("collecting"), "{full}");
+    }
+
+    const PSI_SOME_HIGH: (f64, f64) = (18.4, 6.1);
+
+    /// Four snapshots, one second apart, with 1.2k pages/s swapped in.
+    fn state_with_health(tab: Tab, pressure: Option<(f64, f64)>) -> AppState {
+        let mut state = state_on(tab, Scenario::NoOverlay);
+        let averages = |avg10| PressureAverages {
+            avg10,
+            avg60: avg10 / 2.0,
+            avg300: avg10 / 4.0,
+        };
+        for second in 0..4_u64 {
+            let mut snapshot = make_snapshot();
+            snapshot.timestamp = state.start_time + std::time::Duration::from_secs(second);
+            snapshot.kernel = KernelMemoryStats {
+                available: Some(14 * 1024 * 1024 * 1024),
+                pressure: pressure.map(|(some, full)| MemoryPressure {
+                    some: averages(some),
+                    full: averages(full),
+                }),
+                counters: Some(VmCounters {
+                    swap_in: second * 1200,
+                    swap_out: second * 340,
+                    major_faults: second * 410,
+                }),
+                page_size: 4096,
+            };
+            state.handle_action(Action::UpdateSnapshot(snapshot));
+        }
+        state
+    }
+
+    #[rstest]
+    fn render_does_not_panic_with_pressure_data(
+        #[values(Tab::Overview, Tab::Processes, Tab::Devices)] tab: Tab,
+        #[values(None, Some(PSI_SOME_HIGH))] pressure: Option<(f64, f64)>,
+        #[values((120, 40), (80, 24), (80, 18), (40, 8), (20, 3), (1, 1))] size: (u16, u16),
+    ) {
+        let state = state_with_health(tab, pressure);
+        draw(&state, size.0, size.1);
+    }
+
+    #[test]
+    fn overview_shows_the_pressure_and_activity_boxes_and_the_verdict() {
+        let state = state_with_health(Tab::Overview, Some(PSI_SOME_HIGH));
+
+        let lines = text_lines(&state, 120, 40);
+
+        let (_, psi_title) = line_with(&lines, "Pressure (PSI)");
+        assert!(psi_title.contains("Swap activity"), "{psi_title}");
+        let (_, some_row) = line_with(&lines, "some ");
+        assert!(
+            some_row.contains("18.4%")
+                && some_row.contains("60s 9.2%")
+                && some_row.contains("5m 4.6%"),
+            "{some_row}"
+        );
+        assert!(
+            some_row.contains("in") && some_row.contains("1.2k pg/s"),
+            "{some_row}"
+        );
+        let (_, full_row) = line_with(&lines, "full ");
+        assert!(
+            full_row.contains("6.1%") && full_row.contains("340 pg/s"),
+            "{full_row}"
+        );
+        assert!(line_with(&lines, "major faults").1.contains("410 /s"));
+        let (verdict_row, _) = line_with(&lines, "Verdict");
+        assert!(
+            lines[verdict_row + 1].contains("Memory is short. Apps are waiting on swap."),
+            "{}",
+            lines.join("\n")
+        );
+    }
+
+    #[test]
+    fn overview_says_when_psi_is_unavailable_and_keeps_the_swap_activity() {
+        let state = state_with_health(Tab::Overview, None);
+
+        let lines = text_lines(&state, 120, 40);
+
+        assert!(line_with(&lines, "PSI unavailable").1.contains("1.2k pg/s"));
+        assert!(line_with(&lines, "CONFIG_PSI").1.contains("340 pg/s"));
+        assert!(line_with(&lines, "Swap is active").1.contains('▲'));
+    }
+
+    #[test]
+    fn ram_gauge_shows_the_available_memory() {
+        let state = state_with_health(Tab::Overview, None);
+
+        let lines = text_lines(&state, 120, 40);
+
+        assert!(line_with(&lines, "RAM ").1.contains("avail 14 GiB"));
+    }
+
+    #[test]
+    fn ram_gauge_drops_avail_before_it_would_push_the_percentage_out() {
+        let state = state_with_health(Tab::Overview, None);
+
+        let lines = text_lines(&state, 40, 24);
+
+        let (_, ram_row) = line_with(&lines, "RAM ");
+        assert!(
+            ram_row.contains("(50%)") && !ram_row.contains("avail"),
+            "{ram_row}"
+        );
+    }
+
+    #[test]
+    fn ram_gauge_omits_avail_when_the_kernel_does_not_report_it() {
+        let state = state_on(Tab::Overview, Scenario::NoOverlay);
+
+        let lines = text_lines(&state, 120, 40);
+
+        assert!(!line_with(&lines, "RAM ").1.contains("avail"));
+    }
+
+    #[test]
+    fn at_80x24_the_boxes_collapse_into_one_line_under_the_verdict() {
+        let state = state_with_health(Tab::Overview, Some(PSI_SOME_HIGH));
+
+        let lines = text_lines(&state, 80, 24);
+
+        let (verdict_row, _) = line_with(&lines, "Memory is short");
+        assert!(
+            lines[verdict_row + 1].contains("PSI some 18.4%  full 6.1%"),
+            "{}",
+            lines.join("\n")
+        );
+        assert!(lines[verdict_row + 1].contains("swap in 1.2k  out 340 pg/s"));
+        let text = lines.join("\n");
+        assert!(
+            !text.contains("Pressure (PSI)") && text.contains("Memory History"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn collapsed_line_says_psi_is_unavailable() {
+        let state = state_with_health(Tab::Overview, None);
+
+        let lines = text_lines(&state, 80, 24);
+
+        assert!(line_with(&lines, "PSI unavailable").1.contains("swap in"));
+    }
+
+    #[rstest]
+    #[case::wide(120, "● pressure: high")]
+    #[case::narrow(40, "● high")]
+    fn the_tab_bar_badge_follows_the_verdict_level(#[case] width: u16, #[case] badge: &str) {
+        let state = state_with_health(Tab::Overview, Some(PSI_SOME_HIGH));
+
+        let lines = text_lines(&state, width, 8);
+
+        let (row, line) = line_with(&lines, badge);
+        assert_eq!(row, 0, "the badge sits on the tab bar's top border");
+        assert!(line.contains("swaptop"), "{line}");
+    }
+
+    #[rstest]
+    #[case::processes(Tab::Processes)]
+    #[case::devices(Tab::Devices)]
+    fn the_badge_is_visible_on_every_tab(#[case] tab: Tab) {
+        let state = state_with_health(tab, Some(PSI_SOME_HIGH));
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(text.contains("● pressure: high"), "{text}");
+    }
+
+    #[rstest]
+    #[case::ok(None, "● pressure: ok", Color::Green)]
+    #[case::watch(Some((6.0, 0.0)), "● pressure: watch", Color::Yellow)]
+    #[case::high(Some(PSI_SOME_HIGH), "● pressure: high", Color::Red)]
+    fn the_badge_colour_follows_the_level(
+        #[case] pressure: Option<(f64, f64)>,
+        #[case] badge: &str,
+        #[case] expected_colour: Color,
+    ) {
+        let mut state = state_with_health(Tab::Overview, pressure);
+        if pressure.is_none() {
+            state.verdict = Some(crate::app::Verdict {
+                level: crate::app::verdict::PressureLevel::Ok,
+                kind: crate::app::verdict::VerdictKind::NoSwapInUse,
+            });
+        }
+
+        let terminal = draw(&state, 120, 40);
+
+        assert_eq!(
+            style_of(terminal.backend().buffer(), badge).0,
+            expected_colour
+        );
+    }
+
+    #[test]
+    fn the_overview_collapses_to_the_badge_when_the_content_has_no_rows() {
+        let state = state_with_health(Tab::Overview, Some(PSI_SOME_HIGH));
+
+        let text = text_lines(&state, 40, 8).join("\n");
+
+        assert!(
+            text.contains("● high") && !text.contains("Verdict"),
+            "{text}"
+        );
     }
 
     #[rstest]

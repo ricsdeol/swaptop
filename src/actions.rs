@@ -79,6 +79,10 @@ pub enum SortDirection {
 }
 
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one snapshot a second goes through the channel; boxing it would touch every test that builds one"
+)]
 pub enum Action {
     // Global
     Quit,

@@ -1,15 +1,108 @@
 # Overview Tab
 
-The Overview tab (`1`) is the landing screen: two usage gauges, a memory history
+The Overview tab (`1`) is the landing screen: two usage gauges, a verdict on whether swap
+is hurting the machine, the memory pressure and swap activity boxes, a memory history
 chart and a one-line device summary.
 
-![Overview tab](screenshots/issue-20/overview-full-120x40.png)
+![Overview tab](screenshots/issue-14/overview-120x40.png)
 
 ## Gauges
 
 RAM and swap usage, once per second, both from the system memory counters. (The
 `/proc/swaps` file feeds the device list and summary, not the gauges.) A machine
 without swap shows `no swap configured`.
+
+The RAM gauge ends with `avail <size>`, the kernel's `MemAvailable`: memory applications
+can get without swapping. The `used` figure beside it is the total minus that available
+memory, so page cache that the kernel can drop is not counted as used.
+
+## Verdict
+
+One line in plain language, with a symbol and colour, answering "is this swap a problem
+right now?". 48% of swap in use means little by itself: gigabytes can sit untouched for
+hours (harmless) or pages can move in and out every second (thrashing). The verdict reads
+swap-in, PSI and the swap-out rate to tell the two apart. The same level shows as a
+badge in the top right corner of the tab bar, on every tab:
+`● pressure: ok`, `watch` or `high`.
+
+A calm machine with 25 GiB parked in swap (`ok`), next to the `watch` state shown above:
+
+![Overview in the ok state](screenshots/issue-14/overview-ok-120x40.png)
+
+![Pressure badge on the Processes tab](screenshots/issue-14/processes-badge-120x40.png)
+
+The first rule that matches wins, worst first. All thresholds are `pub` constants in
+`src/app/verdict.rs` and are a first version to calibrate with real data.
+
+| Level | Rule | Text |
+|-------|------|------|
+| high | swap free divided by the average swap-out rate is under `EXHAUSTION_MINUTES` (10) | `At this rate swap fills in ~N min.` |
+| high | PSI `full` avg10 >= `PSI_FULL_HIGH_PERCENT` (5%) or `some` avg10 >= `PSI_SOME_HIGH_PERCENT` (20%) | `Memory is short. Apps are waiting on swap.` (without swap in use: `Memory is short, with no swap in use. Apps are stalling on reclaim.`) |
+| watch | average swap-in >= `SWAP_IN_WATCH_PAGES_PER_SEC` (10 pg/s) or PSI `some` avg10 >= `PSI_SOME_WATCH_PERCENT` (5%) | `Swap is active. Apps that were idle may lag when you switch to them.` (without swap in use: `Memory is under some pressure. Apps may stall briefly.`) |
+| ok | swap used is 0 | `No swap in use.` |
+| ok | anything else, with swap in use | `X sits in swap, nothing read back in the last 60s. Normal.` or `... only N pages read back in the last 60s. Normal.` |
+| ok | swap in use, no rate yet (first seconds) | `X sits in swap. Measuring swap activity…` |
+| ok | swap in use, platform without swap counters | `X sits in swap. Swap activity is not available on this system.` |
+
+Choices that go beyond the first draft of the rules:
+
+- The rules are checked from the worst to the best, so a machine without swap but with
+  high PSI is `high`, not "No swap in use". With no swap in use the exhaustion rule never
+  applies.
+- The swap-in and swap-out figures the verdict reads are averages over the last 10
+  seconds, like PSI `avg10`. The numbers in the boxes below are the last collection
+  interval, so they can read `in 0 pg/s` for a moment while the verdict still says swap is
+  active.
+- "Read back in the last 60s" counts the pages swapped in over the longest span observed,
+  up to 60s; right after start the text says how many seconds it covers.
+- The colour of the swap-in value follows the last interval, like the number; the verdict
+  reads the 10-second average.
+- Swap is assumed to fill at the swap-out rate. Pages that are read back often stay in the
+  swap cache and keep their slot, so swap-in is not subtracted.
+- A line saying which process swaps out the most (`Biggest swap-out: ...`) is not shown
+  yet, it needs the per-process rate of issue #16.
+
+## Pressure (PSI)
+
+`/proc/pressure/memory`, read every second: `some` is the share of time at least one task
+stalled waiting for memory, `full` the share of time every non-idle task stalled at once.
+Each row shows the 10-second average (coloured by the same thresholds as the verdict),
+a sparkline of that average, and the 60-second and 5-minute averages.
+
+The kernel needs 4.20+ with `CONFIG_PSI`, and some distributions boot with `psi=0`. Without
+the file the box says `PSI unavailable` and the verdict falls back to the swap activity.
+
+## Swap activity
+
+From `/proc/vmstat`, the counters `pswpin`, `pswpout` and `pgmajfault` since boot. Each
+value is the delta between two collections divided by the time between them. Swap-in and
+swap-out are in pages per second (`pg/s`, `1.2k` above a thousand; one page is typically
+4 KiB) and major faults in faults per second (`/s`). Each has a sparkline.
+
+There is no rate on the first sample or when a counter goes backwards, and the box shows
+`--`. Two samples less than half a second apart (the first tick fires right after the
+startup snapshot) are not turned into a rate: the second one is skipped and the previous
+rate stays on screen. If the platform stops reporting PSI or the counters, the matching
+sparkline history is cleared.
+
+A sparkline covers the same 120-second window as the chart. When it is narrower than the
+samples, each bar shows the peak of the samples it covers. Its tallest bar never scales
+below the watch threshold (5% for PSI, 10 pg/s for swap-in), so noise does not fill the
+cell and a full bar means the threshold was reached.
+
+## Small terminals
+
+| Rows available to the tab | What shows |
+|---------------------------|------------|
+| 24 or more | verdict box, the two boxes, chart, summary |
+| 15 to 23 | the verdict line and one line with the PSI and activity figures, chart, summary |
+| fewer | the gauges and the verdict line |
+
+![Overview at 80x24](screenshots/issue-14/overview-80x24.png)
+
+In a terminal too short for any tab content (40x8) only the badge in the tab bar remains.
+
+![Overview at 40x8](screenshots/issue-14/overview-40x8.png)
 
 ## Memory history
 
@@ -24,7 +117,8 @@ label on the left (`-Ns`) grows with it.
 
 ![Overview right after start](screenshots/issue-20/overview-collecting-120x40.png)
 
-History is in memory only and is lost when swaptop exits.
+History, including the pressure and activity series (same capacity), is in memory only and
+is lost when swaptop exits.
 
 ## Device summary
 

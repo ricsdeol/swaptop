@@ -2,6 +2,8 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 
+use crate::app::verdict::PressureLevel;
+
 /// Vertical gap between the main chrome sections (tab bar ↕ content ↕ status bar).
 /// Must be ≥ 2 so that INNER_GAP = OUTER_GAP / 2 ≥ 1.
 pub const OUTER_GAP: u16 = 2;
@@ -70,6 +72,31 @@ pub fn process_swap_series() -> Style {
 /// Stretches where the RAM and swap lines share a cell.
 pub fn overlap_series() -> Style {
     Style::default().fg(Color::White)
+}
+
+/// Verdict text and the pressure badge for each level.
+pub fn pressure_level(level: PressureLevel) -> Style {
+    match level {
+        PressureLevel::Ok => success(),
+        PressureLevel::Watch => warning_strong(),
+        PressureLevel::High => danger_strong(),
+    }
+}
+
+/// A metric value against its watch and high thresholds, both inclusive.
+pub fn threshold(value: f64, watch: f64, high: f64) -> Style {
+    if value >= high {
+        danger()
+    } else if value >= watch {
+        warning()
+    } else {
+        success()
+    }
+}
+
+/// Bars of the pressure and swap-activity sparklines.
+pub fn sparkline() -> Style {
+    highlight()
 }
 
 /// The number in front of a tab name.

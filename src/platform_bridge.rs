@@ -154,10 +154,12 @@ impl PlatformBridge {
             } else {
                 vec![]
             };
+            let kernel = backend.kernel_memory_stats();
             Ok(MemSnapshot {
                 timestamp: std::time::Instant::now(),
                 ram,
                 swap,
+                kernel,
                 devices,
                 processes,
                 zswap: backend.zswap_status(),
@@ -285,8 +287,8 @@ mod tests {
     use super::*;
     use crate::platform::{
         Capabilities, CreateSwapJob, CreateSwapPlan, CreateSwapProgress, CreateSwapRequest,
-        PlatformProvider, ProcessRow, StepId, StepStatus, SwapDevice, SwapInfo, SwapPriority,
-        TunableChange, TunableId, TuningSnapshot,
+        KernelMemoryStats, PlatformProvider, ProcessRow, StepId, StepStatus, SwapDevice, SwapInfo,
+        SwapPriority, TunableChange, TunableId, TuningSnapshot, VmCounters,
     };
     use crate::test_support::TempDir;
     use rstest::rstest;
@@ -300,6 +302,7 @@ mod tests {
         swap: SwapInfo,
         devices: Vec<SwapDevice>,
         processes: Vec<ProcessRow>,
+        kernel: KernelMemoryStats,
         zswap: Option<crate::platform::ZswapStatus>,
         fail: bool,
         fail_swap_off: bool,
@@ -327,6 +330,7 @@ mod tests {
                 ram: SwapInfo::new(16_000_000, 8_000_000),
                 swap: SwapInfo::new(4_000_000, 1_000_000),
                 devices: vec![],
+                kernel: KernelMemoryStats::default(),
                 processes: vec![ProcessRow {
                     pid: 1,
                     name: "init".into(),
@@ -435,6 +439,9 @@ mod tests {
         ) -> crate::platform::Result<Vec<ProcessRow>> {
             self.cgroup_requests.lock().unwrap().push(include_cgroups);
             Ok(self.processes.clone())
+        }
+        fn kernel_memory_stats(&self) -> KernelMemoryStats {
+            self.kernel.clone()
         }
         fn swap_on(&self, device: &Path, priority: Option<i16>) -> crate::platform::Result<()> {
             self.swap_on_calls
@@ -633,6 +640,41 @@ mod tests {
         let action = recv_action(&mut action_rx);
         if let Action::UpdateSnapshot(snapshot) = action {
             assert_eq!(snapshot.processes.len(), 1);
+        } else {
+            panic!("expected UpdateSnapshot");
+        }
+    }
+
+    #[test]
+    fn collect_forwards_the_kernel_memory_stats() {
+        let kernel = KernelMemoryStats {
+            available: Some(123),
+            counters: Some(VmCounters {
+                swap_in: 1,
+                swap_out: 2,
+                major_faults: 3,
+            }),
+            page_size: 16384,
+            ..KernelMemoryStats::default()
+        };
+        let backend = MockBackend {
+            kernel: kernel.clone(),
+            ..MockBackend::healthy()
+        };
+        let (action_tx, mut action_rx) = tokio::sync::mpsc::unbounded_channel();
+        let bridge = PlatformBridge::spawn_with_backend(Box::new(backend), action_tx);
+        bridge
+            .send(PlatformCommand::Collect {
+                include_processes: false,
+                include_cgroups: false,
+            })
+            .unwrap();
+        bridge.send(PlatformCommand::Shutdown).unwrap();
+        drop(bridge);
+        let _started = recv_action(&mut action_rx);
+        let action = recv_action(&mut action_rx);
+        if let Action::UpdateSnapshot(snapshot) = action {
+            assert_eq!(snapshot.kernel, kernel);
         } else {
             panic!("expected UpdateSnapshot");
         }

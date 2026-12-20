@@ -73,13 +73,17 @@ flowchart LR
         G["render_gauges<br/>RAM gauge · Swap gauge"]
         C["render_chart<br/>Memory History chart"]
         D["render_device_summary"]
+        HV["health.rs<br/>Verdict · boxes PSI/atividade"]
+        TB["render_tabbar<br/>badge de pressão, em todas as abas"]
     end
 
     subgraph State
         AS["AppState"]
         RAM["ram_history: UsageHistory<br/>pontos s · % prontos"]
         SWAP["swap_history: UsageHistory<br/>pontos s · % prontos"]
-        CUR["current: MemoryUsage<br/>ram.percent · swap.percent"]
+        CUR["current: MemoryUsage<br/>ram.percent · swap.percent · available"]
+        HLT["health: MemoryHealth<br/>PSI · taxas · séries"]
+        VRD["verdict: Option&lt;Verdict&gt;<br/>None até o primeiro snapshot"]
         DEVS["devices: Vec&lt;SwapDevice&gt;"]
     end
 
@@ -88,11 +92,16 @@ flowchart LR
         LX["LinuxBackend<br/>system_ram / system_swap<br/>swap_devices"]
         SI["SwapInfo<br/>total · used · percent"]
         SD["SwapDevice<br/>path · total · used · kind"]
+        KS["KernelMemoryStats<br/>available · PSI · contadores vmstat"]
     end
 
     OVER --> G
     OVER --> C
     OVER --> D
+    OVER --> HV
+    TB --> VRD
+    HV --> HLT
+    HV --> VRD
     G --> CUR
     C --> RAM
     C --> SWAP
@@ -101,6 +110,9 @@ flowchart LR
     AS --> SWAP
     AS --> CUR
     AS --> DEVS
+    AS --> HLT
+    AS --> VRD
+    HLT --> KS
     CUR --> SI
     DEVS --> SD
     LX --> BRG["platform_bridge.rs → main.rs<br/>handle_action"]
@@ -113,6 +125,9 @@ flowchart LR
 |---|---|---|
 | RAM gauge | `current.ram.percent` | `SwapInfo` |
 | Swap gauge | `current.swap.percent` | `SwapInfo` |
+| RAM gauge (avail) | `current.available` | `KernelMemoryStats.available` |
+| Verdict e badge | `verdict` (`Verdict::assess(&health, &current.swap)`) | — |
+| Boxes de PSI e de atividade de swap | `health.pressure`, `health.activity`, séries `health.*` | `KernelMemoryStats.pressure`, `.counters` (taxas calculadas no reducer) |
 | History chart | `ram_history.points()`, `swap_history.points()` | `&[(f64, f64)]` (segundos desde o início, % do total atual), calculados no `apply_snapshot` |
 | Device summary | `devices` | `Vec<SwapDevice>` |
 | Statusbar | `start_time`, `devices.len()` | — |
