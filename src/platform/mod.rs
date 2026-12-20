@@ -37,6 +37,10 @@ pub trait PlatformProvider: Send + Sync {
     fn kernel_memory_stats(&self) -> KernelMemoryStats {
         KernelMemoryStats::default()
     }
+    /// `None` when the zswap module is absent. Never an error: a collection must not fail on it.
+    fn zswap_status(&mut self) -> Option<ZswapStatus> {
+        None
+    }
     /// `include_cgroups` asks for the cgroup path of each process, which costs a read per process.
     fn process_list(&mut self, _include_cgroups: bool) -> Result<Vec<ProcessRow>> {
         Ok(vec![])

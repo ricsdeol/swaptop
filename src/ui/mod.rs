@@ -119,8 +119,9 @@ mod render_tests {
         CreateSwapField, CreateSwapModal, CreateSwapMode, CreateSwapStep, PathCompletions,
     };
     use crate::platform::{
-        CreateSwapPlan, CreateSwapRequest, KernelMemoryStats, MemoryPressure, PressureAverages,
-        StepId, StepStatus, SwapPriority, VmCounters,
+        CompressedSwap, CreateSwapPlan, CreateSwapRequest, KernelMemoryStats, MemoryPressure,
+        PressureAverages, StepId, StepStatus, SwapDevice, SwapKind, SwapPriority, VmCounters,
+        ZswapStatus,
     };
     use ratatui::style::{Color, Modifier};
     use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, layout::Position};
@@ -806,15 +807,19 @@ mod render_tests {
     }
 
     #[test]
-    fn dynamic_pager_warning_sits_below_the_device_table() {
+    fn dynamic_pager_warning_sits_below_the_device_table_and_its_details() {
         let mut state = state_on(Tab::Devices, Scenario::NoOverlay);
         state.capabilities.can_swap_on = false;
 
         let lines = text_lines(&state, 120, 40);
 
         let (warning_row, _) = line_with(&lines, "Managed by dynamic_pager");
+        let (details_row, _) = line_with(&lines, "Using 1 GiB of 4 GiB");
+        assert!(warning_row > details_row, "{}", lines.join("\n"));
         assert!(
-            lines[warning_row - 1].starts_with('└'),
+            lines[details_row + 1..warning_row]
+                .iter()
+                .any(|line| line.starts_with('└')),
             "{}",
             lines.join("\n")
         );
@@ -842,6 +847,261 @@ mod render_tests {
         let buffer = terminal.backend().buffer();
         assert_eq!(style_of(buffer, " y "), KEY_HINT);
         assert_eq!(style_of(buffer, " n "), KEY_HINT);
+    }
+
+    const GIB: u64 = 1024 * 1024 * 1024;
+
+    fn zram_device(used_percent: u64) -> SwapDevice {
+        SwapDevice {
+            path: "/dev/zram0".into(),
+            total: 6 * GIB,
+            used: 6 * GIB * used_percent / 100,
+            priority: 100,
+            kind: SwapKind::Zram,
+            active: true,
+            compressed: Some(CompressedSwap {
+                original: 6 * GIB,
+                ram_used: 3 * GIB / 2,
+                disksize: Some(6 * GIB),
+                algorithm: Some("zstd".into()),
+                incompressible: Some(142 * 1024 * 1024),
+            }),
+        }
+    }
+
+    fn state_with_zram(used_percent: u64, selected: usize) -> AppState {
+        let mut state = AppState::new(make_caps(), true);
+        let mut snapshot = make_snapshot();
+        snapshot.devices = vec![zram_device(used_percent), make_device("/dev/nvme0n1p1")];
+        snapshot.zswap = Some(ZswapStatus {
+            enabled: true,
+            compressor: Some("lz4".into()),
+            max_pool_percent: Some(20),
+            pool: Some(412 * 1024 * 1024),
+            stored: Some(GIB),
+        });
+        state.handle_action(Action::UpdateSnapshot(snapshot));
+        state.active_tab = Tab::Devices;
+        state.selected_device = selected;
+        state
+    }
+
+    #[rstest]
+    fn zram_details_render_without_panicking(
+        #[values(0, 1)] selected: usize,
+        #[values(100, 10)] used_percent: u64,
+        #[values((120, 40), (80, 24), (40, 8), (1, 1))] size: (u16, u16),
+    ) {
+        let state = state_with_zram(used_percent, selected);
+
+        draw(&state, size.0, size.1);
+    }
+
+    #[test]
+    fn a_full_zram_shows_its_columns_and_the_overflow_warning() {
+        let state = state_with_zram(100, 0);
+
+        let lines = text_lines(&state, 120, 40);
+
+        let (_, header) = line_with(&lines, "In RAM");
+        assert!(
+            header.contains("Ratio") && header.contains("Algo"),
+            "{header}"
+        );
+        let (_, row) = line_with(&lines, "/dev/zram0   ");
+        assert!(
+            row.contains("zram")
+                && row.contains("1.5 GiB")
+                && row.contains("4.0x")
+                && row.contains("zstd"),
+            "{row}"
+        );
+        let (_, partition_row) = line_with(&lines, "/dev/nvme0n1p1   ");
+        assert!(
+            partition_row.contains("partition") && partition_row.contains(" -  "),
+            "{partition_row}"
+        );
+        let (title_row, title) = line_with(&lines, "├");
+        assert!(
+            title.contains(" /dev/zram0 ") && title.trim_end().ends_with('┤'),
+            "{title}"
+        );
+        assert!(
+            lines[title_row - 1].contains("/dev/nvme0n1p1"),
+            "{}",
+            lines.join("\n")
+        );
+        let text = lines.join("\n");
+        assert!(
+            text.contains("▲ Full. New swap goes to /dev/nvme0n1p1 (disk, slower)."),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "Holds 6 GiB of pages in 1.5 GiB of RAM (4.0x with zstd), saving 4.5 GiB."
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("Max size 6 GiB (disksize). Incompressible pages: 142 MiB."),
+            "{text}"
+        );
+        assert!(
+            text.contains("zswap: on · compressor lz4 · pool 412 MiB of max 20% RAM · holds 1 GiB"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn every_zram_sharing_the_top_priority_shows_the_warning() {
+        let mut state = state_with_zram(100, 1);
+        let mut second = zram_device(100);
+        second.path = "/dev/zram1".into();
+        state.devices.insert(1, second);
+        state.selected_device = 1;
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(text.contains(" /dev/zram1 "), "{text}");
+        assert!(
+            text.contains("▲ Full. New swap goes to /dev/nvme0n1p1"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn many_destinations_are_cut_so_the_disk_qualifier_still_fits_at_80_columns() {
+        let mut state = state_with_zram(100, 0);
+        for name in ["/swap_a", "/swap_b", "/swap_c"] {
+            let mut file = make_device(name);
+            file.kind = SwapKind::File;
+            state.devices.push(file);
+        }
+
+        let text = text_lines(&state, 80, 24).join("\n");
+
+        assert!(
+            text.contains("New swap goes to /dev/nvme0n1p1, /swap_a, 2 more (disk, slower)."),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_zram_with_room_shows_no_warning() {
+        let state = state_with_zram(40, 0);
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(text.contains("Holds 6 GiB"), "{text}");
+        assert!(!text.contains("Full."), "{text}");
+    }
+
+    #[test]
+    fn the_partition_details_name_the_zram_it_takes_the_overflow_from() {
+        let state = state_with_zram(100, 1);
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(text.contains(" /dev/nvme0n1p1 "), "{text}");
+        assert!(
+            text.contains("Takes the overflow from /dev/zram0."),
+            "{text}"
+        );
+        assert!(text.contains("partition · 4 GiB · priority -1"), "{text}");
+        assert!(text.contains("Using 1 GiB of 4 GiB, 3 GiB free."), "{text}");
+        assert!(!text.contains("Holds"), "{text}");
+    }
+
+    #[test]
+    fn without_zram_the_table_has_no_compression_columns_and_the_details_still_show() {
+        let state = state_on(Tab::Devices, Scenario::NoOverlay);
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(
+            !text.contains("In RAM") && !text.contains("Ratio"),
+            "{text}"
+        );
+        assert!(text.contains("partition · 4 GiB · priority -1"), "{text}");
+    }
+
+    #[test]
+    fn the_compression_columns_give_way_to_the_path_on_an_80_column_terminal() {
+        let state = state_with_zram(100, 0);
+
+        let lines = text_lines(&state, 80, 24);
+
+        let text = lines.join("\n");
+        assert!(!text.contains("In RAM"), "{text}");
+        assert!(
+            text.contains("/dev/nvme0n1p1") && text.contains("Holds 6 GiB"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_details_stay_hidden_on_a_40x8_terminal() {
+        let state = state_with_zram(100, 0);
+
+        let lines = text_lines(&state, 40, 8);
+
+        let text = lines.join("\n");
+        assert!(!text.contains("Holds") && !text.contains("Full."), "{text}");
+    }
+
+    #[test]
+    fn the_overview_swap_gauge_says_when_zram_is_full() {
+        let mut state = state_with_zram(100, 0);
+        state.active_tab = Tab::Overview;
+        let roomy = {
+            let mut state = state_with_zram(40, 0);
+            state.active_tab = Tab::Overview;
+            state
+        };
+
+        let full = text_lines(&state, 120, 40).join("\n");
+        let free = text_lines(&roomy, 120, 40).join("\n");
+
+        assert!(full.contains("zram full"), "{full}");
+        assert!(!free.contains("zram full"), "{free}");
+    }
+
+    #[test]
+    fn the_zram_full_hint_outlives_the_percentage_on_a_narrow_gauge() {
+        let mut state = state_with_zram(100, 0);
+        state.active_tab = Tab::Overview;
+
+        let text = text_lines(&state, 40, 24).join("\n");
+
+        assert!(text.contains("Swap  zram full"), "{text}");
+        assert!(!text.contains("(65%)"), "{text}");
+    }
+
+    #[test]
+    fn a_full_partition_on_top_gets_the_warning_without_the_zram_hint() {
+        let mut state = state_with_zram(100, 1);
+        state.devices[0].priority = -5;
+        state.devices[0].used = 0;
+        state.devices[1].priority = 100;
+        state.devices[1].used = state.devices[1].total;
+        state.selected_device = 1;
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(
+            text.contains("▲ Full. New swap goes to /dev/zram0."),
+            "{text}"
+        );
+        state.active_tab = Tab::Overview;
+        assert!(!text_lines(&state, 120, 40).join("\n").contains("zram full"));
+    }
+
+    #[test]
+    fn the_compression_columns_appear_exactly_at_the_width_they_need() {
+        let state = state_with_zram(40, 0);
+
+        assert!(text_lines(&state, 101, 40).join("\n").contains("In RAM"));
+        assert!(!text_lines(&state, 100, 40).join("\n").contains("In RAM"));
     }
 
     #[test]

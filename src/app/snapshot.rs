@@ -13,6 +13,7 @@ impl AppState {
             kernel,
             devices,
             processes,
+            zswap,
         } = snapshot;
 
         let elapsed_secs = timestamp.duration_since(self.start_time).as_secs_f64();
@@ -24,6 +25,7 @@ impl AppState {
         self.push_process_history(timestamp, &processes);
 
         self.devices = devices;
+        self.zswap = zswap;
         self.processes = processes;
 
         self.on_processes_updated();
@@ -200,6 +202,7 @@ mod tests {
             priority: -1,
             kind: SwapKind::Partition,
             active: true,
+            compressed: None,
         }];
         state.handle_action(Action::UpdateSnapshot(snapshot));
         assert_eq!(state.devices.len(), 1);

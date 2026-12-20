@@ -144,6 +144,7 @@ impl PlatformBridge {
                 kernel,
                 devices,
                 processes,
+                zswap: backend.zswap_status(),
             })
         })();
         match result {
@@ -274,6 +275,7 @@ mod tests {
         devices: Vec<SwapDevice>,
         processes: Vec<ProcessRow>,
         kernel: KernelMemoryStats,
+        zswap: Option<crate::platform::ZswapStatus>,
         fail: bool,
         fail_swap_off: bool,
         swap_off_calls: Arc<AtomicUsize>,
@@ -310,6 +312,7 @@ mod tests {
                     status: 'S',
                     ..ProcessRow::default()
                 }],
+                zswap: None,
                 fail: false,
                 fail_swap_off: false,
                 swap_off_calls: Arc::new(AtomicUsize::new(0)),
@@ -384,6 +387,9 @@ mod tests {
                 return Err(io::Error::other("mock devices error").into());
             }
             Ok(self.devices.clone())
+        }
+        fn zswap_status(&mut self) -> Option<crate::platform::ZswapStatus> {
+            self.zswap.clone()
         }
         fn process_list(
             &mut self,
@@ -504,6 +510,38 @@ mod tests {
         let _started = recv_action(&mut action_rx);
         let action = recv_action(&mut action_rx);
         assert!(matches!(action, Action::UpdateSnapshot(_)));
+    }
+
+    #[test]
+    fn collect_carries_the_zswap_status_into_the_snapshot() {
+        let zswap = crate::platform::ZswapStatus {
+            enabled: true,
+            compressor: Some("zstd".into()),
+            max_pool_percent: Some(20),
+            pool: Some(1024),
+            stored: Some(4096),
+        };
+        let backend = MockBackend {
+            zswap: Some(zswap.clone()),
+            ..MockBackend::healthy()
+        };
+        let (action_tx, mut action_rx) = tokio::sync::mpsc::unbounded_channel();
+        let bridge = PlatformBridge::spawn_with_backend(Box::new(backend), action_tx);
+        bridge
+            .send(PlatformCommand::Collect {
+                include_processes: false,
+                include_cgroups: false,
+            })
+            .unwrap();
+        bridge.send(PlatformCommand::Shutdown).unwrap();
+        drop(bridge);
+        let _started = recv_action(&mut action_rx);
+
+        let Action::UpdateSnapshot(snapshot) = recv_action(&mut action_rx) else {
+            panic!("expected a snapshot");
+        };
+
+        assert_eq!(snapshot.zswap, Some(zswap));
     }
 
     #[test]

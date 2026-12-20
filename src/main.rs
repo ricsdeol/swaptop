@@ -75,6 +75,7 @@ async fn main() -> Result<()> {
         kernel: backend.kernel_memory_stats(),
         devices: backend.swap_devices()?,
         processes: vec![],
+        zswap: backend.zswap_status(),
     };
     state.handle_action(Action::UpdateSnapshot(snapshot));
 
