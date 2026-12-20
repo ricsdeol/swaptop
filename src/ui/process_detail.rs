@@ -58,16 +58,17 @@ fn build_layout(area: Rect) -> std::rc::Rc<[Rect]> {
 
 fn render_metadata(frame: &mut ratatui::Frame, area: Rect, state: &AppState, pid: u32) {
     let process_row = find_process(state, pid);
-    let (name, user, threads, status, exe_path) = if let Some(process) = process_row {
+    let (name, user, threads, status, exe_path, oom_score) = if let Some(process) = process_row {
         (
             process.name.clone(),
             process.user.clone(),
             process.threads,
             process.status,
             process.exe_path.clone(),
+            process.oom_score,
         )
     } else {
-        ("(process ended)".into(), "?".into(), 0, '?', None)
+        ("(process ended)".into(), "?".into(), 0, '?', None, None)
     };
 
     let status_description = match status {
@@ -90,7 +91,15 @@ fn render_metadata(frame: &mut ratatui::Frame, area: Rect, state: &AppState, pid
             Span::styled(format!("Threads: {threads} "), design::body()),
             Span::styled("| ", design::dim()),
             Span::styled(
-                format!("Status: {status} ({status_description})"),
+                format!("Status: {status} ({status_description}) "),
+                design::body(),
+            ),
+            Span::styled("| ", design::dim()),
+            Span::styled(
+                format!(
+                    "OOM score: {}",
+                    oom_score.map_or_else(|| "-".to_string(), |score| score.to_string())
+                ),
                 design::body(),
             ),
         ]),
@@ -229,8 +238,12 @@ fn render_footer(
                 ),
                 Span::styled("| ", design::dim()),
                 Span::styled(
-                    format!("Swap {}", design::format_bytes(swap)),
+                    format!("Swap {} ", design::format_bytes(swap)),
                     design::body(),
+                ),
+                Span::styled(
+                    format!("({})", design::format_rate(state.process_swap_rate(pid))),
+                    design::rate(state.process_swap_rate(pid)),
                 ),
             ]),
             Line::from(vec![

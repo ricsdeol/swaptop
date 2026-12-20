@@ -182,6 +182,28 @@ pub fn format_bytes(bytes: u64) -> String {
     human_bytes::human_bytes(bytes as f64)
 }
 
+/// A swap growth rate with its sign, `-` when there is none yet.
+pub fn format_rate(rate: Option<f64>) -> String {
+    match rate {
+        None => "-".to_string(),
+        Some(rate) if rate.abs() < 1.0 => "0 B/s".to_string(),
+        Some(rate) => {
+            let sign = if rate > 0.0 { '+' } else { '-' };
+            format!("{sign}{}/s", human_bytes::human_bytes(rate.abs()))
+        }
+    }
+}
+
+/// Swap growing is a warning, swap coming back to RAM is good news, the rest is plain.
+pub fn rate(rate: Option<f64>) -> Style {
+    match rate {
+        Some(rate) if rate >= 1.0 => warning(),
+        Some(rate) if rate <= -1.0 => success(),
+        Some(_) => body(),
+        None => dim(),
+    }
+}
+
 /// How big a centred modal is.
 #[derive(Debug, Clone, Copy)]
 pub enum ModalSize {
@@ -282,6 +304,16 @@ mod tests {
         #[case] expected: Rect,
     ) {
         assert_eq!(centered_rect(area, size), expected);
+    }
+
+    #[rstest]
+    #[case::growing(Some(12.0 * 1024.0 * 1024.0), "+12 MiB/s")]
+    #[case::shrinking(Some(-1024.0), "-1 KiB/s")]
+    #[case::flat(Some(0.0), "0 B/s")]
+    #[case::below_a_byte(Some(-0.4), "0 B/s")]
+    #[case::unknown(None, "-")]
+    fn format_rate_shows_sign_and_unit(#[case] rate: Option<f64>, #[case] expected: &str) {
+        assert_eq!(format_rate(rate), expected);
     }
 
     #[test]

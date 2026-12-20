@@ -54,9 +54,17 @@ impl PlatformBridge {
             let mut create_swap_jobs = CreateSwapJobs::default();
             while let Ok(command) = command_rx.recv() {
                 match command {
-                    PlatformCommand::Collect { include_processes } => {
+                    PlatformCommand::Collect {
+                        include_processes,
+                        include_cgroups,
+                    } => {
                         let _ = action_tx.send(Action::CollectStarted);
-                        Self::handle_collect(&mut *backend, &action_tx, include_processes);
+                        Self::handle_collect(
+                            &mut *backend,
+                            &action_tx,
+                            include_processes,
+                            include_cgroups,
+                        );
                         let _ = action_tx.send(Action::CollectFinished);
                     }
                     PlatformCommand::DeviceOp(request) => {
@@ -117,13 +125,14 @@ impl PlatformBridge {
         backend: &mut dyn PlatformProvider,
         action_tx: &UnboundedSender<Action>,
         include_processes: bool,
+        include_cgroups: bool,
     ) {
         let result: crate::platform::Result<MemSnapshot> = (|| {
             let ram = backend.system_ram()?;
             let swap = backend.system_swap()?;
             let devices = backend.swap_devices()?;
             let processes = if include_processes {
-                backend.process_list()?
+                backend.process_list(include_cgroups)?
             } else {
                 vec![]
             };
@@ -293,6 +302,7 @@ mod tests {
                     cpu_percent: 0.5,
                     threads: 1,
                     status: 'S',
+                    ..ProcessRow::default()
                 }],
                 fail: false,
                 fail_swap_off: false,
@@ -368,7 +378,10 @@ mod tests {
             }
             Ok(self.devices.clone())
         }
-        fn process_list(&mut self) -> crate::platform::Result<Vec<ProcessRow>> {
+        fn process_list(
+            &mut self,
+            _include_cgroups: bool,
+        ) -> crate::platform::Result<Vec<ProcessRow>> {
             Ok(self.processes.clone())
         }
         fn swap_on(&self, device: &Path, priority: Option<i16>) -> crate::platform::Result<()> {
@@ -471,6 +484,7 @@ mod tests {
         bridge
             .send(PlatformCommand::Collect {
                 include_processes: false,
+                include_cgroups: false,
             })
             .unwrap();
         bridge.send(PlatformCommand::Shutdown).unwrap();
@@ -489,6 +503,7 @@ mod tests {
         bridge
             .send(PlatformCommand::Collect {
                 include_processes: true,
+                include_cgroups: false,
             })
             .unwrap();
         bridge.send(PlatformCommand::Shutdown).unwrap();
@@ -511,6 +526,7 @@ mod tests {
         bridge
             .send(PlatformCommand::Collect {
                 include_processes: false,
+                include_cgroups: false,
             })
             .unwrap();
         bridge.send(PlatformCommand::Shutdown).unwrap();
@@ -533,6 +549,7 @@ mod tests {
         bridge
             .send(PlatformCommand::Collect {
                 include_processes: false,
+                include_cgroups: false,
             })
             .unwrap();
         bridge.send(PlatformCommand::Shutdown).unwrap();
@@ -707,6 +724,7 @@ mod tests {
         bridge
             .send(PlatformCommand::Collect {
                 include_processes: false,
+                include_cgroups: false,
             })
             .unwrap();
         assert!(matches!(
@@ -718,6 +736,7 @@ mod tests {
         let error = loop {
             match bridge.send(PlatformCommand::Collect {
                 include_processes: false,
+                include_cgroups: false,
             }) {
                 Err(error) => break error,
                 Ok(()) => {
@@ -739,6 +758,7 @@ mod tests {
         bridge
             .send(PlatformCommand::Collect {
                 include_processes: false,
+                include_cgroups: false,
             })
             .unwrap();
         assert!(matches!(
@@ -791,6 +811,7 @@ mod tests {
         bridge
             .send(PlatformCommand::Collect {
                 include_processes: false,
+                include_cgroups: false,
             })
             .unwrap();
         bridge.send(PlatformCommand::Shutdown).unwrap();
@@ -821,6 +842,7 @@ mod tests {
         bridge
             .send(PlatformCommand::Collect {
                 include_processes: false,
+                include_cgroups: false,
             })
             .unwrap();
         bridge.send(PlatformCommand::Shutdown).unwrap();
@@ -1038,6 +1060,7 @@ mod tests {
         bridge
             .send(PlatformCommand::Collect {
                 include_processes: false,
+                include_cgroups: false,
             })
             .unwrap();
         loop {

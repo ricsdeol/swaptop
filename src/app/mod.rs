@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -7,7 +7,10 @@ use crate::commands::PlatformCommand;
 use crate::create_swap::CreateSwapModal;
 use crate::platform::{Capabilities, ProcessRow, SwapDevice, SwapInfo};
 
+pub use process_groups::{GroupBy, ProcessGroup, ProcessSummary};
 pub use usage_history::UsageHistory;
+
+use process_groups::{RowLayout, VisibleRow};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -48,6 +51,18 @@ pub struct RunningDeviceOp {
 
 pub const PROCESS_HISTORY_LEN: usize = 900;
 
+/// How many names the table footer gives for the processes swapping out fastest, picked
+/// among the first `SWAPPING_OUT_CANDIDATES` so many processes of one app do not hide the rest.
+const SWAPPING_OUT_SHOWN: usize = 3;
+const SWAPPING_OUT_CANDIDATES: usize = 10;
+
+/// A row of the Processes table as the UI draws it.
+#[derive(Debug, Clone, Copy)]
+pub enum TableRow<'a> {
+    Group(&'a ProcessGroup),
+    Process(&'a ProcessRow),
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ProcessHistory {
     pub rss_history: VecDeque<(Instant, u64)>,
@@ -75,9 +90,18 @@ pub struct AppState {
     pub selected_device: usize,
     pub device_op: Option<RunningDeviceOp>,
     processes: Vec<ProcessRow>,
-    /// Indices into `processes` that pass the filter, rebuilt whenever the processes, the
-    /// filter or the sort order change, so each frame reads it without filtering again.
-    visible_rows: Vec<usize>,
+    /// Bytes per second of swap growth of each process with two recent samples, recomputed
+    /// with every snapshot.
+    swap_rates: HashMap<u32, f64>,
+    group_by: GroupBy,
+    /// Keys of the groups the user opened; kept across refreshes, dropped when the grouping
+    /// changes because keys of different modes can collide.
+    expanded_groups: HashSet<String>,
+    groups: Vec<ProcessGroup>,
+    /// The table rows, rebuilt whenever the processes, the filter, the sort order, the
+    /// grouping or an expansion change, so each frame reads them without filtering again.
+    visible_rows: Vec<VisibleRow>,
+    summary: ProcessSummary,
     pub sort_column: SortColumn,
     pub sort_direction: SortDirection,
     pub selected_row: usize,
@@ -107,7 +131,12 @@ impl AppState {
             selected_device: 0,
             device_op: None,
             processes: Vec::new(),
+            swap_rates: HashMap::new(),
+            group_by: GroupBy::None,
+            expanded_groups: HashSet::new(),
+            groups: Vec::new(),
             visible_rows: Vec::new(),
+            summary: ProcessSummary::default(),
             sort_column: SortColumn::Swap,
             sort_direction: SortDirection::Desc,
             selected_row: 0,
@@ -171,10 +200,16 @@ impl AppState {
         if self.collect_in_progress {
             return None;
         }
+        Some(self.start_collect())
+    }
+
+    fn start_collect(&mut self) -> PlatformCommand {
         self.collect_in_progress = true;
-        Some(PlatformCommand::Collect {
-            include_processes: self.active_tab == Tab::Processes,
-        })
+        let on_processes_tab = self.active_tab == Tab::Processes;
+        PlatformCommand::Collect {
+            include_processes: on_processes_tab,
+            include_cgroups: on_processes_tab && self.group_by == GroupBy::Cgroup,
+        }
     }
 
     pub fn processes(&self) -> &[ProcessRow] {
@@ -185,23 +220,74 @@ impl AppState {
         &self.filter_text
     }
 
-    pub fn visible_processes(&self) -> impl ExactSizeIterator<Item = &ProcessRow> {
-        self.visible_rows.iter().map(|row| &self.processes[*row])
+    pub fn group_by(&self) -> GroupBy {
+        self.group_by
     }
 
-    pub fn visible_process(&self, position: usize) -> Option<&ProcessRow> {
+    pub fn summary(&self) -> &ProcessSummary {
+        &self.summary
+    }
+
+    pub fn visible_rows(&self) -> impl ExactSizeIterator<Item = TableRow<'_>> {
+        self.visible_rows.iter().map(|row| self.table_row(*row))
+    }
+
+    pub fn visible_row(&self, position: usize) -> Option<TableRow<'_>> {
         self.visible_rows
             .get(position)
-            .map(|row| &self.processes[*row])
+            .map(|row| self.table_row(*row))
+    }
+
+    fn table_row(&self, row: VisibleRow) -> TableRow<'_> {
+        match row {
+            VisibleRow::Group(index) => TableRow::Group(&self.groups[index]),
+            VisibleRow::Process(index) => TableRow::Process(&self.processes[index]),
+        }
     }
 
     pub fn filtered_len(&self) -> usize {
         self.visible_rows.len()
     }
 
+    /// Bytes per second the swap of `pid` grew (positive) or shrank, from its two latest
+    /// samples; `None` for a process seen once or not sampled recently.
+    pub fn process_swap_rate(&self, pid: u32) -> Option<f64> {
+        self.swap_rates.get(&pid).copied()
+    }
+
+    /// The processes whose swap grows fastest, fastest first, with their rate in bytes per
+    /// second; those with a flat or shrinking swap are left out. Looks at every process, not
+    /// only the ones the filter shows.
+    pub fn top_swap_out(&self, limit: usize) -> Vec<(&ProcessRow, f64)> {
+        let mut growing: Vec<_> = self
+            .processes
+            .iter()
+            .filter_map(|process| {
+                let rate = self.process_swap_rate(process.pid)?;
+                (rate > 0.0).then_some((process, rate))
+            })
+            .collect();
+        growing.sort_by(|left, right| right.1.total_cmp(&left.1));
+        growing.truncate(limit);
+        growing
+    }
+
+    fn swapping_out_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for (process, _) in self.top_swap_out(SWAPPING_OUT_CANDIDATES) {
+            if names.len() == SWAPPING_OUT_SHOWN {
+                break;
+            }
+            if !names.contains(&process.name) {
+                names.push(process.name.clone());
+            }
+        }
+        names
+    }
+
     pub(crate) fn refresh_visible_rows(&mut self) {
         let filter_lower = self.filter_text.to_lowercase();
-        self.visible_rows = self
+        let matching: Vec<usize> = self
             .processes
             .iter()
             .enumerate()
@@ -215,11 +301,27 @@ impl AppState {
             })
             .map(|(row, _)| row)
             .collect();
+        let layout = RowLayout {
+            processes: &self.processes,
+            matching: &matching,
+            group_by: self.group_by,
+            swap_rates: &self.swap_rates,
+            expanded_groups: &self.expanded_groups,
+            sort_column: self.sort_column,
+            sort_direction: self.sort_direction,
+        };
+        let (groups, rows) = layout.build();
+        let mut summary = layout.summarize(groups.len());
+        summary.swapping_out = self.swapping_out_names();
+        self.summary = summary;
+        self.groups = groups;
+        self.visible_rows = rows;
     }
 
     pub(crate) fn sort_processes(&mut self) {
         let sort_column = self.sort_column;
         let sort_direction = self.sort_direction;
+        let swap_rates = &self.swap_rates;
         self.processes.sort_by(|left, right| {
             let ordering = match sort_column {
                 SortColumn::Pid => left.pid.cmp(&right.pid),
@@ -227,6 +329,13 @@ impl AppState {
                 SortColumn::User => left.user.cmp(&right.user),
                 SortColumn::Rss => left.rss.cmp(&right.rss),
                 SortColumn::Swap => left.swap.cmp(&right.swap),
+                SortColumn::SwapRate => {
+                    return process_groups::compare_rates(
+                        swap_rates.get(&left.pid).copied(),
+                        swap_rates.get(&right.pid).copied(),
+                        sort_direction,
+                    );
+                }
                 SortColumn::Cpu => left
                     .cpu_percent
                     .partial_cmp(&right.cpu_percent)
@@ -252,6 +361,7 @@ impl AppState {
             }
             Action::CreateSwapSubmit => return self.handle_create_swap_submit(),
             Action::KillProcess { pid } => return Some(PlatformCommand::KillProcess { pid }),
+            Action::CycleProcessGrouping => return self.handle_cycle_process_grouping(),
             Action::RequestPathCompletions(partial) => {
                 return Some(PlatformCommand::ListPathCompletions { partial });
             }
@@ -311,6 +421,8 @@ impl AppState {
             Action::ToggleConfirmDeleteFile => self.handle_toggle_confirm_delete_file(),
             Action::CancelConfirmOffDelete => self.handle_cancel_confirm_off_delete(),
             Action::OpenSelectedProcessDetail => self.handle_open_selected_process_detail(),
+            Action::ExpandSelectedGroup => self.set_selected_group_expanded(true),
+            Action::CollapseSelectedGroup => self.set_selected_group_expanded(false),
             Action::CloseProcessDetail => self.handle_close_process_detail(),
             Action::ConfirmKillProcess => self.handle_confirm_kill_process(),
             Action::CancelKillProcess => self.handle_cancel_kill_process(),
@@ -324,6 +436,7 @@ impl AppState {
 
 mod create_swap;
 mod devices;
+mod process_groups;
 mod processes;
 mod snapshot;
 mod usage_history;
@@ -372,6 +485,7 @@ pub(crate) mod test_helpers {
             cpu_percent: 0.0,
             threads: 1,
             status: 'S',
+            ..ProcessRow::default()
         }
     }
 }
@@ -477,6 +591,7 @@ mod tests {
 
     const COLLECT_WITHOUT_PROCESSES: Option<PlatformCommand> = Some(PlatformCommand::Collect {
         include_processes: false,
+        include_cgroups: false,
     });
 
     #[test]
@@ -522,7 +637,10 @@ mod tests {
         state.handle_action(Action::SelectTab(tab));
         assert_eq!(
             state.handle_action(Action::Tick),
-            Some(PlatformCommand::Collect { include_processes })
+            Some(PlatformCommand::Collect {
+                include_processes,
+                include_cgroups: false
+            })
         );
     }
 

@@ -69,7 +69,7 @@ impl std::fmt::Display for SwapKind {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ProcessRow {
     pub pid: u32,
     pub name: String,
@@ -80,6 +80,9 @@ pub struct ProcessRow {
     pub cpu_percent: f32,
     pub threads: u32,
     pub status: char,
+    /// Cgroup path from `/proc/<pid>/cgroup`; read only while the cgroup grouping is active.
+    pub cgroup: Option<String>,
+    pub oom_score: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

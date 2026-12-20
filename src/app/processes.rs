@@ -1,8 +1,15 @@
 use crate::actions::{SortColumn, SortDirection};
-use crate::app::{AppState, Overlay};
+use crate::app::process_groups::swap_rate;
+use crate::app::{AppState, GroupBy, Overlay, Tab, TableRow};
+use crate::commands::PlatformCommand;
 
 impl AppState {
     pub(crate) fn on_processes_updated(&mut self) {
+        self.swap_rates = self
+            .process_history
+            .iter()
+            .filter_map(|(pid, history)| Some((*pid, swap_rate(&history.swap_history)?)))
+            .collect();
         self.sort_processes();
         let len = self.filtered_len();
         self.selected_row = if len > 0 {
@@ -58,16 +65,45 @@ impl AppState {
     }
 
     pub(crate) fn handle_open_selected_process_detail(&mut self) {
-        let Some(pid) = self
-            .visible_process(self.selected_row)
-            .map(|process| process.pid)
-        else {
+        match self.visible_row(self.selected_row) {
+            Some(TableRow::Process(process)) => {
+                let pid = process.pid;
+                self.open_overlay(Overlay::ProcessDetail {
+                    pid,
+                    confirm_kill: false,
+                });
+            }
+            Some(TableRow::Group(group)) => {
+                let expanded = !group.expanded;
+                self.set_selected_group_expanded(expanded);
+            }
+            None => {}
+        }
+    }
+
+    pub(crate) fn set_selected_group_expanded(&mut self, expanded: bool) {
+        let Some(TableRow::Group(group)) = self.visible_row(self.selected_row) else {
             return;
         };
-        self.open_overlay(Overlay::ProcessDetail {
-            pid,
-            confirm_kill: false,
-        });
+        let key = group.key.clone();
+        if expanded {
+            self.expanded_groups.insert(key);
+        } else {
+            self.expanded_groups.remove(&key);
+        }
+        self.refresh_visible_rows();
+    }
+
+    /// Cycles none, app, user, cgroup. The cgroup of each process is only collected while
+    /// that grouping shows, so entering it asks for a collection right away instead of
+    /// waiting for the next tick to fill the groups in.
+    pub(crate) fn handle_cycle_process_grouping(&mut self) -> Option<PlatformCommand> {
+        self.group_by = self.group_by.next();
+        self.expanded_groups.clear();
+        self.selected_row = 0;
+        self.refresh_visible_rows();
+        let needs_cgroups = self.group_by == GroupBy::Cgroup && self.active_tab == Tab::Processes;
+        (needs_cgroups && !self.collect_in_progress).then(|| self.start_collect())
     }
 
     pub(crate) fn handle_close_process_detail(&mut self) {
@@ -131,8 +167,11 @@ mod tests {
 
     fn visible_pids(state: &AppState) -> Vec<u32> {
         state
-            .visible_processes()
-            .map(|process| process.pid)
+            .visible_rows()
+            .filter_map(|row| match row {
+                TableRow::Process(process) => Some(process.pid),
+                TableRow::Group(_) => None,
+            })
             .collect()
     }
 
@@ -451,5 +490,320 @@ mod tests {
         assert!(
             matches!(&state.error_message, Some((message, _)) if message == "Permission denied")
         );
+    }
+
+    fn grouped_state(group_by: GroupBy) -> AppState {
+        let mut state = state_with_processes(vec![
+            make_process(1, "chrome", 300),
+            make_process(2, "chrome", 100),
+            make_process(3, "insync", 500),
+            make_process(4, "bash", 0),
+        ]);
+        while state.group_by() != group_by {
+            state.handle_action(Action::CycleProcessGrouping);
+        }
+        state
+    }
+
+    fn row_labels(state: &AppState) -> Vec<String> {
+        state
+            .visible_rows()
+            .map(|row| match row {
+                TableRow::Group(group) => format!("group:{}", group.label),
+                TableRow::Process(process) => format!("pid:{}", process.pid),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn grouping_cycles_none_app_user_cgroup_and_back() {
+        let mut state = AppState::new(make_caps(), false);
+        let seen: Vec<_> = (0..5)
+            .map(|_| {
+                state.handle_action(Action::CycleProcessGrouping);
+                state.group_by()
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            vec![
+                GroupBy::App,
+                GroupBy::User,
+                GroupBy::Cgroup,
+                GroupBy::None,
+                GroupBy::App
+            ]
+        );
+    }
+
+    #[test]
+    fn grouped_rows_start_collapsed_and_sorted_by_the_aggregate() {
+        let state = grouped_state(GroupBy::App);
+
+        assert_eq!(
+            row_labels(&state),
+            vec!["group:insync", "group:chrome", "group:bash"]
+        );
+        assert_eq!(state.summary().group_count, 3);
+        assert_eq!(state.summary().process_count, 4);
+    }
+
+    #[test]
+    fn enter_on_a_group_expands_and_collapses_it() {
+        let mut state = grouped_state(GroupBy::App);
+        state.selected_row = 1;
+
+        state.handle_action(Action::OpenSelectedProcessDetail);
+        assert_eq!(
+            row_labels(&state),
+            vec![
+                "group:insync",
+                "group:chrome",
+                "pid:1",
+                "pid:2",
+                "group:bash"
+            ]
+        );
+        assert!(matches!(state.overlay, Overlay::None));
+
+        state.handle_action(Action::OpenSelectedProcessDetail);
+        assert_eq!(state.filtered_len(), 3);
+    }
+
+    #[test]
+    fn enter_on_a_process_inside_an_expanded_group_opens_its_detail() {
+        let mut state = grouped_state(GroupBy::App);
+        state.selected_row = 1;
+        state.handle_action(Action::ExpandSelectedGroup);
+        state.selected_row = 3;
+
+        state.handle_action(Action::OpenSelectedProcessDetail);
+
+        assert_eq!(detail(&state), Some((2, false)));
+    }
+
+    #[test]
+    fn right_expands_and_left_collapses_the_selected_group() {
+        let mut state = grouped_state(GroupBy::App);
+
+        state.handle_action(Action::ExpandSelectedGroup);
+        assert_eq!(state.filtered_len(), 4);
+        state.handle_action(Action::ExpandSelectedGroup);
+        assert_eq!(state.filtered_len(), 4);
+        state.handle_action(Action::CollapseSelectedGroup);
+        assert_eq!(state.filtered_len(), 3);
+    }
+
+    #[test]
+    fn expansion_and_collapse_keys_do_nothing_on_a_process_row() {
+        let mut state = state_with_processes(firefox_bash_fish());
+
+        state.handle_action(Action::ExpandSelectedGroup);
+        state.handle_action(Action::CollapseSelectedGroup);
+
+        assert_eq!(state.filtered_len(), 3);
+    }
+
+    #[test]
+    fn an_expanded_group_stays_expanded_across_snapshots() {
+        let mut state = grouped_state(GroupBy::App);
+        state.selected_row = 1;
+        state.handle_action(Action::ExpandSelectedGroup);
+
+        let mut snapshot = make_snapshot();
+        snapshot.processes = vec![
+            make_process(1, "chrome", 10),
+            make_process(2, "chrome", 20),
+            make_process(3, "insync", 500),
+        ];
+        state.handle_action(Action::UpdateSnapshot(snapshot));
+
+        assert_eq!(
+            row_labels(&state),
+            vec!["group:insync", "group:chrome", "pid:2", "pid:1"]
+        );
+    }
+
+    #[test]
+    fn changing_the_grouping_forgets_expansions_and_returns_to_the_top() {
+        let mut state = grouped_state(GroupBy::App);
+        state.selected_row = 1;
+        state.handle_action(Action::ExpandSelectedGroup);
+
+        state.handle_action(Action::CycleProcessGrouping);
+
+        assert_eq!(state.group_by(), GroupBy::User);
+        assert_eq!(state.selected_row, 0);
+        assert_eq!(row_labels(&state), vec!["group:user"]);
+    }
+
+    #[test]
+    fn a_group_shows_when_any_member_matches_the_filter() {
+        let mut state = grouped_state(GroupBy::App);
+        state.handle_action(Action::ExpandSelectedGroup);
+        type_filter(&mut state, "chr");
+
+        assert_eq!(row_labels(&state), vec!["group:chrome"]);
+        assert_eq!(state.summary().process_count, 2);
+        state.handle_action(Action::FilterBackspace);
+        state.handle_action(Action::FilterBackspace);
+        state.handle_action(Action::FilterBackspace);
+        type_filter(&mut state, "xyz");
+        assert!(row_labels(&state).is_empty());
+    }
+
+    #[test]
+    fn entering_the_cgroup_grouping_asks_for_the_cgroups_right_away() {
+        let mut state = AppState::new(make_caps(), false);
+        state.active_tab = Tab::Processes;
+        state.handle_action(Action::CycleProcessGrouping);
+        state.handle_action(Action::CycleProcessGrouping);
+
+        let command = state.handle_action(Action::CycleProcessGrouping);
+
+        assert_eq!(
+            command,
+            Some(PlatformCommand::Collect {
+                include_processes: true,
+                include_cgroups: true
+            })
+        );
+        assert!(state.collect_in_progress);
+    }
+
+    #[test]
+    fn entering_the_cgroup_grouping_waits_for_a_collection_already_running() {
+        let mut state = AppState::new(make_caps(), false);
+        state.active_tab = Tab::Processes;
+        state.collect_in_progress = true;
+        for _ in 0..2 {
+            state.handle_action(Action::CycleProcessGrouping);
+        }
+
+        assert_eq!(state.handle_action(Action::CycleProcessGrouping), None);
+    }
+
+    #[rstest::rstest]
+    #[case::none(GroupBy::None, false)]
+    #[case::app(GroupBy::App, false)]
+    #[case::user(GroupBy::User, false)]
+    #[case::cgroup(GroupBy::Cgroup, true)]
+    fn ticks_collect_cgroups_only_while_they_are_grouped_by(
+        #[case] group_by: GroupBy,
+        #[case] expected: bool,
+    ) {
+        let mut state = AppState::new(make_caps(), false);
+        state.active_tab = Tab::Processes;
+        state.group_by = group_by;
+
+        assert_eq!(
+            state.handle_action(Action::Tick),
+            Some(PlatformCommand::Collect {
+                include_processes: true,
+                include_cgroups: expected
+            })
+        );
+    }
+
+    fn snapshot_after(
+        seconds: u64,
+        processes: Vec<crate::platform::ProcessRow>,
+        base: std::time::Instant,
+    ) -> Action {
+        let mut snapshot = make_snapshot();
+        snapshot.timestamp = base + std::time::Duration::from_secs(seconds);
+        snapshot.processes = processes;
+        Action::UpdateSnapshot(snapshot)
+    }
+
+    #[test]
+    fn a_process_seen_twice_has_a_swap_rate_and_one_seen_once_has_none() {
+        let mut state = AppState::new(make_caps(), false);
+        let base = std::time::Instant::now();
+        state.handle_action(snapshot_after(0, vec![make_process(1, "a", 1000)], base));
+        assert_eq!(state.process_swap_rate(1), None);
+
+        state.handle_action(snapshot_after(
+            1,
+            vec![make_process(1, "a", 3000), make_process(2, "b", 5)],
+            base,
+        ));
+
+        assert_eq!(state.process_swap_rate(1), Some(2000.0));
+        assert_eq!(state.process_swap_rate(2), None);
+    }
+
+    #[test]
+    fn sorting_by_swap_rate_puts_the_fastest_first_and_unknown_rates_last() {
+        let mut state = AppState::new(make_caps(), false);
+        let base = std::time::Instant::now();
+        state.handle_action(snapshot_after(
+            0,
+            vec![
+                make_process(1, "slow", 0),
+                make_process(2, "fast", 0),
+                make_process(3, "shrinking", 9000),
+            ],
+            base,
+        ));
+        state.handle_action(snapshot_after(
+            1,
+            vec![
+                make_process(1, "slow", 10),
+                make_process(2, "fast", 5000),
+                make_process(3, "shrinking", 1000),
+                make_process(4, "new", 99999),
+            ],
+            base,
+        ));
+
+        state.handle_action(Action::SortBy(SortColumn::SwapRate));
+        assert_eq!(visible_pids(&state), vec![2, 1, 3, 4]);
+        state.handle_action(Action::SortBy(SortColumn::SwapRate));
+        assert_eq!(visible_pids(&state), vec![3, 1, 2, 4]);
+    }
+
+    #[test]
+    fn top_swap_out_lists_only_growing_swaps_fastest_first() {
+        let mut state = AppState::new(make_caps(), false);
+        let base = std::time::Instant::now();
+        state.handle_action(snapshot_after(
+            0,
+            vec![
+                make_process(1, "a", 0),
+                make_process(2, "b", 0),
+                make_process(3, "c", 500),
+            ],
+            base,
+        ));
+        state.handle_action(snapshot_after(
+            1,
+            vec![
+                make_process(1, "a", 100),
+                make_process(2, "b", 900),
+                make_process(3, "c", 100),
+            ],
+            base,
+        ));
+
+        let top: Vec<_> = state
+            .top_swap_out(5)
+            .into_iter()
+            .map(|(process, rate)| (process.pid, rate))
+            .collect();
+
+        assert_eq!(top, vec![(2, 900.0), (1, 100.0)]);
+        assert_eq!(state.top_swap_out(1).len(), 1);
+        assert_eq!(state.summary().swapping_out, vec!["b", "a"]);
+    }
+
+    #[test]
+    fn a_rate_is_dropped_when_the_last_two_samples_are_far_apart() {
+        let mut state = AppState::new(make_caps(), false);
+        let base = std::time::Instant::now();
+        state.handle_action(snapshot_after(0, vec![make_process(1, "a", 0)], base));
+        state.handle_action(snapshot_after(120, vec![make_process(1, "a", 9000)], base));
+
+        assert_eq!(state.process_swap_rate(1), None);
     }
 }
