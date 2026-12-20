@@ -150,7 +150,9 @@ impl AppState {
 mod tests {
     use super::*;
     use crate::actions::Action;
+    use crate::app::Verdict;
     use crate::app::test_helpers::*;
+    use crate::app::verdict::{PressureLevel, VerdictKind};
 
     fn detail(state: &AppState) -> Option<(u32, bool)> {
         match state.overlay {
@@ -795,6 +797,95 @@ mod tests {
         assert_eq!(top, vec![(2, 900.0), (1, 100.0)]);
         assert_eq!(state.top_swap_out(1).len(), 1);
         assert_eq!(state.summary().swapping_out, vec!["b", "a"]);
+    }
+
+    fn stressed_state_with_two_samples() -> (AppState, std::time::Instant) {
+        let mut state = AppState::new(make_caps(), false);
+        let base = std::time::Instant::now();
+        state.handle_action(snapshot_after(
+            0,
+            vec![make_process(1, "slow", 0), make_process(2, "fast", 0)],
+            base,
+        ));
+        state.handle_action(snapshot_after(
+            1,
+            vec![make_process(1, "slow", 1000), make_process(2, "fast", 9000)],
+            base,
+        ));
+        state.verdict = Some(Verdict {
+            level: PressureLevel::Watch,
+            kind: VerdictKind::SwapActive,
+        });
+        (state, base)
+    }
+
+    #[test]
+    fn the_biggest_swap_out_is_the_fastest_growing_process_while_memory_is_stressed() {
+        let (state, _) = stressed_state_with_two_samples();
+
+        let (process, rate) = state.biggest_swap_out().unwrap();
+
+        assert_eq!((process.name.as_str(), rate), ("fast", 9000.0));
+    }
+
+    #[test]
+    fn no_swap_out_is_named_while_memory_is_calm() {
+        let (mut state, _) = stressed_state_with_two_samples();
+        state.verdict = Some(Verdict {
+            level: PressureLevel::Ok,
+            kind: VerdictKind::NoSwapInUse,
+        });
+
+        assert!(state.biggest_swap_out().is_none());
+    }
+
+    #[test]
+    fn no_swap_out_is_named_when_no_swap_is_growing() {
+        let mut state = AppState::new(make_caps(), false);
+        let base = std::time::Instant::now();
+        state.handle_action(snapshot_after(0, vec![make_process(1, "a", 5000)], base));
+        state.handle_action(snapshot_after(1, vec![make_process(1, "a", 5000)], base));
+        state.verdict = Some(Verdict {
+            level: PressureLevel::High,
+            kind: VerdictKind::SwapActive,
+        });
+
+        assert!(state.biggest_swap_out().is_none());
+    }
+
+    #[test]
+    fn back_to_ok_the_collection_stops_and_old_samples_make_no_rate_when_memory_tightens_again() {
+        let (mut state, base) = stressed_state_with_two_samples();
+        assert_eq!(
+            state.handle_action(Action::Tick),
+            Some(PlatformCommand::Collect {
+                include_processes: true,
+                include_cgroups: false
+            })
+        );
+
+        state.handle_action(Action::CollectFinished);
+        state.handle_action(snapshot_after(2, vec![], base));
+        assert_eq!(state.verdict.unwrap().level, PressureLevel::Ok);
+        assert!(state.biggest_swap_out().is_none());
+        assert_eq!(
+            state.handle_action(Action::Tick),
+            Some(PlatformCommand::Collect {
+                include_processes: false,
+                include_cgroups: false
+            })
+        );
+
+        state.handle_action(snapshot_after(
+            200,
+            vec![make_process(2, "fast", 900_000)],
+            base,
+        ));
+        state.verdict = Some(Verdict {
+            level: PressureLevel::Watch,
+            kind: VerdictKind::SwapActive,
+        });
+        assert!(state.biggest_swap_out().is_none());
     }
 
     #[test]

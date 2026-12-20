@@ -643,6 +643,78 @@ fn the_verdict_panel_quotes_the_values_of_the_moment() {
     );
 }
 
+fn state_with_a_swap_out(level: PressureLevel) -> AppState {
+    let mut state = state_with(
+        Some(pressure(1.5, 0.0)),
+        Some(activity(12.0, 0.0)),
+        verdict(level, VerdictKind::SwapActive),
+    );
+    let first = make_snapshot();
+    let mut second = make_snapshot();
+    second.timestamp = first.timestamp + std::time::Duration::from_secs(1);
+    let mut first = first;
+    first.processes = vec![make_process(4242, "insync", 100 * MIB)];
+    second.processes = vec![make_process(4242, "insync", 112 * MIB)];
+    state.handle_action(Action::UpdateSnapshot(first));
+    state.handle_action(Action::UpdateSnapshot(second));
+    state.verdict = verdict(level, VerdictKind::SwapActive);
+    state
+}
+
+#[test]
+fn the_verdict_panel_names_the_biggest_swap_out_and_where_to_look() {
+    let state = state_with_a_swap_out(PressureLevel::Watch);
+
+    let explanation = panel(&state, OverviewPanel::Verdict);
+
+    assert_eq!(
+        section(&explanation, RIGHT_NOW).last().unwrap(),
+        "insync (pid 4242) is the process whose swap grows fastest: +12 MiB/s now, with 112 MiB of it in swap."
+    );
+    assert!(
+        section(&explanation, WHAT_TO_DO)[0].ends_with(
+            "insync is the one filling swap fastest: press 2, find it in the Processes tab and press i on it to see its swap history."
+        ),
+        "{:?}",
+        section(&explanation, WHAT_TO_DO)
+    );
+}
+
+#[test]
+fn the_verdict_panel_says_where_the_swap_out_rate_comes_from_with_or_without_a_process() {
+    for state in [
+        state_with_a_swap_out(PressureLevel::High),
+        state_with(
+            None,
+            None,
+            verdict(PressureLevel::Watch, VerdictKind::SwapActive),
+        ),
+    ] {
+        let explanation = panel(&state, OverviewPanel::Verdict);
+
+        let sources = section(&explanation, SOURCES).join(" ");
+        assert!(
+            sources.contains("VmSwap in /proc/<pid>/status"),
+            "{sources}"
+        );
+        assert!(sources.contains("only while the verdict is watch or high"));
+    }
+}
+
+#[test]
+fn the_verdict_panel_names_no_process_while_memory_is_calm() {
+    let state = state_with_a_swap_out(PressureLevel::Ok);
+
+    let explanation = panel(&state, OverviewPanel::Verdict);
+
+    assert!(
+        section(&explanation, RIGHT_NOW)
+            .iter()
+            .all(|line| !line.contains("insync"))
+    );
+    assert!(!section(&explanation, WHAT_TO_DO)[0].contains("insync"));
+}
+
 #[rstest]
 #[case::ram(OverviewPanel::Ram)]
 #[case::swap(OverviewPanel::Swap)]

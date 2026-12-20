@@ -127,6 +127,7 @@ flowchart LR
 | Swap gauge | `current.swap.percent` | `SwapInfo` |
 | RAM gauge (avail) | `current.available` | `KernelMemoryStats.available` |
 | Verdict e badge | `verdict` (`Verdict::assess(&health, &current.swap)`) | — |
+| Linha do maior swap-out no veredito | `biggest_swap_out()` (só com o veredito em watch ou high; o reducer coleta processos em qualquer aba nesse caso) | `ProcessRow.swap` (`VmSwap`), taxa de `process_history` |
 | Boxes de PSI e de atividade de swap | `health.pressure`, `health.activity`, séries `health.*` | `KernelMemoryStats.pressure`, `.counters` (taxas calculadas no reducer) |
 | History chart | `ram_history.points()`, `swap_history.points()` | `&[(f64, f64)]` (segundos desde o início, % do total atual), calculados no `apply_snapshot` |
 | Device summary | `devices` | `Vec<SwapDevice>` |

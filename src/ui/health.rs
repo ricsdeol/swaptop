@@ -29,6 +29,9 @@ const RATE_SPARKLINE_FLOOR: f64 = SWAP_IN_WATCH_PAGES_PER_SEC;
 /// One sample per second, so the sparklines span the chart window.
 const CHART_WINDOW_SAMPLES: usize = CHART_WINDOW_SECS as usize;
 
+/// Columns before the verdict text: the focus marker, the symbol and a space.
+const VERDICT_TEXT_INDENT: u16 = 3;
+
 const NO_RATE: &str = "--";
 
 pub(super) fn symbol(level: PressureLevel) -> &'static str {
@@ -88,6 +91,35 @@ pub fn verdict_message(verdict: &Verdict) -> String {
     }
 }
 
+/// The second row of the verdict, naming the process that fills swap fastest. With less
+/// width than the hints need, only the process and its rate are kept.
+pub fn swap_out_message(name: &str, rate: f64, width: u16) -> String {
+    let named = format!(
+        "Biggest swap-out: {name} ({}).",
+        crate::format::format_signed_rate(rate)
+    );
+    let with_hints = format!("{named} Press 2 for processes, i to explain.");
+    if with_hints.chars().count() <= usize::from(width) {
+        with_hints
+    } else {
+        named
+    }
+}
+
+/// The row under the verdict line, aligned with the verdict text; `None` when no process
+/// is swapping out, or while memory is calm.
+pub fn swap_out_line(state: &AppState, width: u16) -> Option<Line<'static>> {
+    let (process, rate) = state.biggest_swap_out()?;
+    let text_width = width.saturating_sub(VERDICT_TEXT_INDENT);
+    Some(Line::from(vec![
+        Span::raw(" ".repeat(usize::from(VERDICT_TEXT_INDENT))),
+        Span::styled(
+            swap_out_message(&process.name, rate, text_width),
+            design::body(),
+        ),
+    ]))
+}
+
 /// Takes the leading column of a row, so moving the focus shifts nothing.
 pub(super) fn focus_marker(focused: bool) -> Span<'static> {
     if focused {
@@ -111,7 +143,12 @@ fn verdict_line(verdict: &Verdict, focused: bool) -> Line<'static> {
 }
 
 /// A framed verdict, for tabs with room to spare.
-pub fn render_verdict_block(frame: &mut Frame, area: Rect, state: &AppState) {
+pub fn render_verdict_block(
+    frame: &mut Frame,
+    area: Rect,
+    state: &AppState,
+    swap_out: Option<Line<'static>>,
+) {
     let Some(verdict) = &state.verdict else {
         return;
     };
@@ -128,10 +165,9 @@ pub fn render_verdict_block(frame: &mut Frame, area: Rect, state: &AppState) {
         .title(title)
         .borders(Borders::ALL)
         .border_style(design::pressure_level(verdict.level));
-    frame.render_widget(
-        Paragraph::new(verdict_line(verdict, focused)).block(block),
-        area,
-    );
+    let mut lines = vec![verdict_line(verdict, focused)];
+    lines.extend(swap_out);
+    frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
 pub fn render_verdict_line(frame: &mut Frame, area: Rect, state: &AppState) {
@@ -494,6 +530,29 @@ mod tests {
     )]
     fn each_verdict_has_its_fixed_text(#[case] kind: VerdictKind, #[case] expected: &str) {
         assert_eq!(verdict_message(&verdict(PressureLevel::Ok, kind)), expected);
+    }
+
+    const TWELVE_MIB_PER_SEC: f64 = 12.0 * 1024.0 * 1024.0;
+
+    #[rstest]
+    #[case::room_for_the_hints(
+        100,
+        "Biggest swap-out: insync (+12 MiB/s). Press 2 for processes, i to explain."
+    )]
+    #[case::just_enough_room(
+        74,
+        "Biggest swap-out: insync (+12 MiB/s). Press 2 for processes, i to explain."
+    )]
+    #[case::one_column_short(73, "Biggest swap-out: insync (+12 MiB/s).")]
+    #[case::very_narrow(10, "Biggest swap-out: insync (+12 MiB/s).")]
+    fn the_swap_out_line_drops_the_hints_when_they_do_not_fit(
+        #[case] width: u16,
+        #[case] expected: &str,
+    ) {
+        assert_eq!(
+            swap_out_message("insync", TWELVE_MIB_PER_SEC, width),
+            expected
+        );
     }
 
     #[rstest]

@@ -13,6 +13,9 @@ use crate::ui::{design, health};
 
 pub(super) const CHART_WINDOW_SECS: u32 = 120;
 
+/// Columns the border of the verdict box takes from the text inside.
+const VERDICT_BOX_BORDER_COLUMNS: u16 = 2;
+
 /// How much of the overview fits: the pressure and activity boxes need the most rows, then
 /// the verdict with their figures collapsed onto one line, and last the verdict alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +52,16 @@ impl Density {
             Self::Minimal
         }
     }
+
+    /// Whether a row is left over for the swap-out line: only rows beyond what the density
+    /// needs count, so the line is the first thing to go when the terminal shrinks.
+    fn has_room_for_swap_out(self, height: u16) -> bool {
+        match self {
+            Self::Full => height > Self::FULL_MIN_HEIGHT,
+            Self::Compact => height > Self::COMPACT_MIN_HEIGHT,
+            Self::Minimal => false,
+        }
+    }
 }
 
 /// The collapsed one-line metrics still carry both panels; only the minimal layout drops them.
@@ -61,20 +74,30 @@ pub fn hints() -> &'static [Hint] {
 }
 
 pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
-    match Density::for_height(area.height) {
+    let density = Density::for_height(area.height);
+    let swap_out_width = match density {
+        Density::Full => area.width.saturating_sub(VERDICT_BOX_BORDER_COLUMNS),
+        Density::Compact | Density::Minimal => area.width,
+    };
+    let swap_out = density
+        .has_room_for_swap_out(area.height)
+        .then(|| health::swap_out_line(state, swap_out_width))
+        .flatten();
+    let swap_out_rows = u16::from(swap_out.is_some());
+    match density {
         Density::Full => {
             let layout = split_vertically(
                 area,
                 &[
                     Constraint::Length(Density::GAUGES_ROWS),
-                    Constraint::Length(health::VERDICT_BLOCK_HEIGHT),
+                    Constraint::Length(health::VERDICT_BLOCK_HEIGHT + swap_out_rows),
                     Constraint::Length(health::BOXES_HEIGHT),
                     Constraint::Min(Density::FULL_CHART_MIN_ROWS),
                     Constraint::Length(Density::SUMMARY_ROWS),
                 ],
             );
             render_gauges(frame, layout[0], state);
-            health::render_verdict_block(frame, layout[1], state);
+            health::render_verdict_block(frame, layout[1], state, swap_out);
             health::render_boxes(frame, layout[2], state);
             render_chart(frame, layout[3], state);
             render_device_summary(frame, layout[4], state);
@@ -84,15 +107,22 @@ pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
                 area,
                 &[
                     Constraint::Length(Density::GAUGES_ROWS),
-                    Constraint::Length(Density::VERDICT_AND_METRICS_ROWS),
+                    Constraint::Length(Density::VERDICT_AND_METRICS_ROWS + swap_out_rows),
                     Constraint::Min(Density::COMPACT_CHART_MIN_ROWS),
                     Constraint::Length(Density::SUMMARY_ROWS),
                 ],
             );
             render_gauges(frame, layout[0], state);
-            let [verdict_row, metrics_row] =
-                Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(layout[1]);
+            let [verdict_row, swap_out_row, metrics_row] = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Length(swap_out_rows),
+                Constraint::Length(1),
+            ])
+            .areas(layout[1]);
             health::render_verdict_line(frame, verdict_row, state);
+            if let Some(line) = swap_out {
+                frame.render_widget(Paragraph::new(line), swap_out_row);
+            }
             health::render_metrics_line(frame, metrics_row, state);
             render_chart(frame, layout[2], state);
             render_device_summary(frame, layout[3], state);
