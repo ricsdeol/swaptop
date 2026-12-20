@@ -50,7 +50,7 @@ Shows PID, name, user, threads, state and executable path, plus RAM and swap
 history charts for the last 15 minutes. History is kept while the Processes tab
 is open and dropped when the process exits.
 
-The footer shows the shortcuts as key badges, like every other footer and modal.
+The footer and the kill prompt show the shortcuts as key badges, like the status bar.
 
 ![Process detail](screenshots/issue-20/detail-120x40.png)
 

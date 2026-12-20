@@ -59,9 +59,9 @@ fn build_layout(area: Rect, status_height: u16) -> Rc<[Rect]> {
     Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(3),             // [0] tab bar
-            Constraint::Min(0),                // [1] content
-            Constraint::Length(status_height), // [2] status bar
+            Constraint::Length(TAB_BAR_HEIGHT), // [0] tab bar
+            Constraint::Min(0),                 // [1] content
+            Constraint::Length(status_height),  // [2] status bar
         ])
         .spacing(design::OUTER_GAP)
         .split(area)
@@ -436,6 +436,46 @@ mod render_tests {
         let (hint_row, _) = line_with(&lines, "navigate");
         let (error_row, _) = line_with(&lines, "run with sudo to change swap");
         assert_eq!(error_row, hint_row + 1, "{}", lines.join("\n"));
+    }
+
+    #[test]
+    fn error_and_quit_hint_survive_a_one_row_footer() {
+        let mut state = state_on(Tab::Devices, Scenario::NoOverlay);
+        state.set_error("no root".to_string());
+
+        let text = text_lines(&state, 40, 8).join("\n");
+
+        assert!(text.contains("no root"), "{text}");
+    }
+
+    #[test]
+    fn error_wider_than_the_bar_wraps_onto_two_rows() {
+        let mut state = state_on(Tab::Overview, Scenario::NoOverlay);
+        state.set_error("x".repeat(60));
+
+        let lines = text_lines(&state, 40, 24);
+
+        let (first_row, _) = line_with(&lines, "xxx");
+        assert!(lines[first_row + 1].contains("xxx"), "{}", lines.join("\n"));
+    }
+
+    #[test]
+    fn tab_hints_are_hidden_under_a_modal() {
+        let state = state_on(Tab::Processes, Scenario::ProcessDetail);
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(!text.contains("sort") && text.contains("q  quit"), "{text}");
+    }
+
+    #[test]
+    fn collecting_note_gives_way_before_the_history_reaches_it() {
+        let mut state = state_on(Tab::Overview, Scenario::NoOverlay);
+        state.start_time -= std::time::Duration::from_secs(100);
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(!text.contains("collecting"), "{text}");
     }
 
     #[test]

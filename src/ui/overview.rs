@@ -175,14 +175,16 @@ fn render_chart(frame: &mut Frame, area: Rect, state: &AppState) {
     }
 }
 
-/// The note sits mid-height on the right, where the history has not reached yet.
+/// The note sits mid-height on the right and gives way once the history reaches it.
 fn render_collecting_note(frame: &mut Frame, inner: Rect, now_secs: f64) {
     let note = format!(
         "collecting… ({}s of {CHART_WINDOW_SECS}s) ",
         now_secs.floor()
     );
     let note_width = u16::try_from(note.chars().count()).unwrap_or(u16::MAX);
-    if inner.width < note_width.saturating_mul(2) || inner.height < 3 {
+    let note_column = inner.width.saturating_sub(note_width);
+    let history_end = f64::from(inner.width) * now_secs / f64::from(CHART_WINDOW_SECS);
+    if inner.height < 3 || history_end >= f64::from(note_column) {
         return;
     }
     let note_area = Rect::new(

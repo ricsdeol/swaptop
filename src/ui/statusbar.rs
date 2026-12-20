@@ -3,12 +3,13 @@ use std::time::Duration;
 use ratatui::{
     Frame,
     layout::Rect,
+    style::Style,
     text::{Line, Span},
     widgets::Paragraph,
 };
 
 use crate::actions::OpStatus;
-use crate::app::{AppState, Tab};
+use crate::app::{AppState, Overlay, Tab};
 use crate::ui::{design, devices, processes};
 
 pub type Hint = (&'static str, &'static str);
@@ -18,85 +19,108 @@ const GLOBAL_HINTS: &[Hint] = &[("q", "quit"), ("Tab", "next tab"), ("1-3", "swi
 const MAX_HINT_ROWS: u16 = 2;
 const HINT_SEPARATOR: &str = "  ";
 
-fn hint_chunk((key, description): &Hint) -> Vec<Span<'static>> {
-    vec![
-        design::key_span(key),
-        design::description_span(&format!(" {description}{HINT_SEPARATOR}")),
-    ]
+/// Spans that stay on one row, plus the separator width a row end does not need.
+struct Chunk {
+    spans: Vec<Span<'static>>,
+    trailing_separator: usize,
 }
 
-fn status_chunks(state: &AppState) -> Vec<Vec<Span<'static>>> {
+fn hint_chunk((key, description): &Hint) -> Chunk {
+    Chunk {
+        spans: vec![
+            design::key_span(key),
+            design::description_span(&format!(" {description}{HINT_SEPARATOR}")),
+        ],
+        trailing_separator: HINT_SEPARATOR.len(),
+    }
+}
+
+fn status_chunk(text: String, style: Style) -> Chunk {
+    Chunk {
+        spans: vec![Span::styled(text, style)],
+        trailing_separator: 0,
+    }
+}
+
+/// A message wider than the bar is cut into one chunk per row.
+fn status_chunks(state: &AppState, width: u16) -> Vec<Chunk> {
     let mut chunks = Vec::new();
 
     if state.collect_in_progress {
-        chunks.push(vec![Span::styled(" ⟳ ", design::warning())]);
+        chunks.push(status_chunk(" ⟳ ".into(), design::warning()));
     } else if state.last_collect_completed.elapsed() >= Duration::from_secs(3) {
-        chunks.push(vec![Span::styled(" ⚠ stale ", design::danger_strong())]);
+        chunks.push(status_chunk(" ⚠ stale ".into(), design::danger_strong()));
     }
 
     if let Some(running) = &state.device_op
         && running.operation.status == OpStatus::Running
     {
         let elapsed = running.started.elapsed().as_secs();
-        chunks.push(vec![Span::styled(
+        chunks.push(status_chunk(
             format!(" {} ({elapsed}s) ", running.operation.kind.command_label()),
             design::warning(),
-        )]);
+        ));
     }
 
     if let Some((error, _)) = &state.error_message {
-        chunks.push(vec![Span::styled(
-            format!("  ⚠ {error}"),
-            design::danger_strong(),
-        )]);
+        let message: Vec<char> = format!("  ⚠ {error}").chars().collect();
+        for piece in message.chunks(usize::from(width.max(1))) {
+            chunks.push(status_chunk(
+                piece.iter().collect(),
+                design::danger_strong(),
+            ));
+        }
     }
     chunks
 }
 
-fn wrap(chunks: Vec<Vec<Span<'static>>>, width: u16) -> Vec<Vec<Span<'static>>> {
+fn wrap(chunks: Vec<Chunk>, width: u16) -> Vec<Vec<Span<'static>>> {
     let mut rows: Vec<Vec<Span<'static>>> = vec![Vec::new()];
     let mut row_width = 0;
     for chunk in chunks {
-        let chunk_width: usize = chunk.iter().map(Span::width).sum();
-        let trailing_separator = HINT_SEPARATOR.len();
-        if row_width > 0
-            && row_width + chunk_width.saturating_sub(trailing_separator) > usize::from(width)
-        {
+        let chunk_width: usize = chunk.spans.iter().map(Span::width).sum();
+        let needed = chunk_width.saturating_sub(chunk.trailing_separator);
+        if row_width > 0 && row_width + needed > usize::from(width) {
             rows.push(Vec::new());
             row_width = 0;
         }
         row_width += chunk_width;
         if let Some(row) = rows.last_mut() {
-            row.extend(chunk);
+            row.extend(chunk.spans);
         }
     }
     rows
 }
 
 /// Tab hints first, then the global ones and the status, wrapped only when the width
-/// requires it. When `max_rows` is not enough, tab hints are dropped before the global
-/// ones, so `q quit` stays visible.
+/// requires it. When `max_rows` is not enough, tab hints are dropped first, then the
+/// global ones, so the status and `q quit` stay visible.
 fn hint_rows(state: &AppState, width: u16, max_rows: u16) -> Vec<Vec<Span<'static>>> {
-    let tab_hints = match state.active_tab {
-        Tab::Overview => &[][..],
-        Tab::Processes => processes::hints(state),
-        Tab::Devices => devices::hints(),
+    let tab_hints = match (state.active_tab, &state.overlay) {
+        (_, overlay) if !matches!(overlay, Overlay::None | Overlay::Filter) => &[][..],
+        (Tab::Overview, _) => &[][..],
+        (Tab::Processes, _) => processes::hints(state),
+        (Tab::Devices, _) => devices::hints(),
     };
 
     let max_rows = usize::from(max_rows.clamp(1, MAX_HINT_ROWS));
-    let mut rows = Vec::new();
     for kept in (0..=tab_hints.len()).rev() {
         let chunks = tab_hints[..kept]
             .iter()
             .chain(GLOBAL_HINTS)
             .map(hint_chunk)
-            .chain(status_chunks(state))
+            .chain(status_chunks(state, width))
             .collect();
-        rows = wrap(chunks, width);
+        let rows = wrap(chunks, width);
         if rows.len() <= max_rows {
-            break;
+            return rows;
         }
     }
+    let chunks = status_chunks(state, width)
+        .into_iter()
+        .chain(GLOBAL_HINTS.iter().map(hint_chunk))
+        .collect();
+    let mut rows = wrap(chunks, width);
     rows.truncate(max_rows);
     rows
 }

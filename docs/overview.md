@@ -7,8 +7,8 @@ chart and a one-line device summary.
 
 ## Gauges
 
-RAM and swap usage, once per second. RAM comes from the system memory counters,
-swap from `/proc/swaps` (total and used across every active device). A machine
+RAM and swap usage, once per second, both from the system memory counters. (The
+`/proc/swaps` file feeds the device list and summary, not the gauges.) A machine
 without swap shows `no swap configured`.
 
 ## Memory history
