@@ -25,6 +25,10 @@ swap-in, PSI and the swap-out rate to tell the two apart. The same level shows a
 badge in the top right corner of the tab bar, on every tab:
 `● pressure: ok`, `watch` or `high`.
 
+A calm machine with 25 GiB parked in swap (`ok`), next to the `watch` state shown above:
+
+![Overview in the ok state](screenshots/issue-14/overview-ok-120x40.png)
+
 ![Pressure badge on the Processes tab](screenshots/issue-14/processes-badge-120x40.png)
 
 The first rule that matches wins, worst first. All thresholds are `pub` constants in
@@ -36,7 +40,7 @@ The first rule that matches wins, worst first. All thresholds are `pub` constant
 | high | PSI `full` avg10 >= `PSI_FULL_HIGH_PERCENT` (5%) or `some` avg10 >= `PSI_SOME_HIGH_PERCENT` (20%) | `Memory is short. Apps are waiting on swap.` (without swap in use: `Memory is short, with no swap in use. Apps are stalling on reclaim.`) |
 | watch | average swap-in >= `SWAP_IN_WATCH_PAGES_PER_SEC` (10 pg/s) or PSI `some` avg10 >= `PSI_SOME_WATCH_PERCENT` (5%) | `Swap is active. Apps that were idle may lag when you switch to them.` (without swap in use: `Memory is under some pressure. Apps may stall briefly.`) |
 | ok | swap used is 0 | `No swap in use.` |
-| ok | anything else, with swap in use | `X sits in swap, but nothing was read back in the last 60s. Normal.` or `... only N pages were read back in the last 60s. Normal.` |
+| ok | anything else, with swap in use | `X sits in swap, nothing read back in the last 60s. Normal.` or `... only N pages read back in the last 60s. Normal.` |
 | ok | swap in use, no rate yet (first seconds) | `X sits in swap. Measuring swap activity…` |
 | ok | swap in use, platform without swap counters | `X sits in swap. Swap activity is not available on this system.` |
 

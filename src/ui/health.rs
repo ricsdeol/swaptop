@@ -64,12 +64,17 @@ pub fn verdict_message(verdict: &Verdict) -> String {
             observed_secs,
         } => {
             let read_back = if pages_read_back == 0 {
-                "nothing was read back".to_string()
+                "nothing read back".to_string()
             } else {
-                format!("only {pages_read_back} pages were read back")
+                let unit = if pages_read_back == 1 {
+                    "page"
+                } else {
+                    "pages"
+                };
+                format!("only {pages_read_back} {unit} read back")
             };
             format!(
-                "{} sits in swap, but {read_back} in the last {observed_secs}s. Normal.",
+                "{} sits in swap, {read_back} in the last {observed_secs}s. Normal.",
                 design::format_bytes(swap_used)
             )
         }
@@ -401,11 +406,15 @@ mod tests {
     )]
     #[case::idle_nothing_read_back(
         VerdictKind::IdleSwap { swap_used: 2 * GIB, pages_read_back: 0, observed_secs: 60 },
-        "2 GiB sits in swap, but nothing was read back in the last 60s. Normal."
+        "2 GiB sits in swap, nothing read back in the last 60s. Normal."
     )]
     #[case::idle_a_few_pages(
         VerdictKind::IdleSwap { swap_used: 2 * GIB, pages_read_back: 37, observed_secs: 12 },
-        "2 GiB sits in swap, but only 37 pages were read back in the last 12s. Normal."
+        "2 GiB sits in swap, only 37 pages read back in the last 12s. Normal."
+    )]
+    #[case::idle_one_page(
+        VerdictKind::IdleSwap { swap_used: 2 * GIB, pages_read_back: 1, observed_secs: 5 },
+        "2 GiB sits in swap, only 1 page read back in the last 5s. Normal."
     )]
     #[case::swap_active(
         VerdictKind::SwapActive,
