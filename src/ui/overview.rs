@@ -55,20 +55,23 @@ fn render_gauges(frame: &mut Frame, area: Rect, state: &AppState) {
         " Swap  no swap configured".to_string()
     } else {
         format!(
-            " Swap  {}  /  {}   ({:.0}%){}",
+            " Swap {}{}  /  {}   ({:.0}%)",
+            zram_full_hint(&state.devices),
             design::format_bytes(snapshot.swap.used),
             design::format_bytes(snapshot.swap.total),
             snapshot.swap.percent,
-            zram_full_hint(&state.devices),
         )
     };
     render_usage_gauge(frame, rows[1], snapshot.swap.percent, &swap_label);
 }
 
+/// Sits before the figures, so a narrow gauge cuts the percentage first and keeps the warning.
 fn zram_full_hint(devices: &[SwapDevice]) -> &'static str {
     match find_overflow(devices) {
-        Some(overflow) if overflow.full.kind == SwapKind::Zram => "  zram full",
-        _ => "",
+        Some(overflow) if overflow.full.iter().any(|full| full.kind == SwapKind::Zram) => {
+            " zram full  "
+        }
+        _ => " ",
     }
 }
 

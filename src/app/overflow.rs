@@ -3,44 +3,49 @@ use crate::platform::SwapDevice;
 /// Usage at which the kernel is treated as about to skip a device for the next one.
 const FULL_PERCENT: u64 = 95;
 
-/// The swap area new pages prefer is full, so they go to a slower one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Some swap areas of the top priority are full, so their share of the new pages goes elsewhere.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Overflow<'a> {
-    pub full: &'a SwapDevice,
-    pub next: &'a SwapDevice,
+    /// The full devices of the top priority.
+    pub full: Vec<&'a SwapDevice>,
+    /// Where the new pages go instead: the top priority devices with room, or else the best
+    /// lower priority tier. Never empty.
+    pub next: Vec<&'a SwapDevice>,
 }
 
 impl Overflow<'_> {
-    /// Every device sharing the top priority is full together.
     pub fn is_full(&self, device: &SwapDevice) -> bool {
-        device.active && device.priority == self.full.priority
+        self.full.iter().any(|full| full.path == device.path)
     }
 
     pub fn takes_overflow(&self, device: &SwapDevice) -> bool {
-        device.path == self.next.path
+        self.next.iter().any(|next| next.path == device.path)
     }
 }
 
 /// The kernel fills active swap areas from the highest priority down, and equal priorities
-/// take turns. So the top priority is full only when every device at that priority is, and
-/// the overflow lands on the best of the lower priorities.
+/// take turns, skipping the full ones. So a full device of the top priority hands its share
+/// to the rest of that tier, and when the whole tier is full, to the best lower priority tier.
 pub fn find_overflow(devices: &[SwapDevice]) -> Option<Overflow<'_>> {
-    let top_priority = devices
-        .iter()
-        .filter(|device| device.active)
-        .map(|device| device.priority)
-        .max()?;
-    let mut top_devices = devices
-        .iter()
-        .filter(|device| device.active && device.priority == top_priority);
-    if !top_devices.clone().all(is_full) {
+    let active = || devices.iter().filter(|device| device.active);
+    let top_priority = active().map(|device| device.priority).max()?;
+    let (full, with_room): (Vec<_>, Vec<_>) = active()
+        .filter(|device| device.priority == top_priority)
+        .partition(|device| is_full(device));
+    if full.is_empty() {
         return None;
     }
-    let full = top_devices.next()?;
-    let next = devices
-        .iter()
-        .filter(|device| device.active && device.priority < top_priority)
-        .max_by_key(|device| device.priority)?;
+    let next = if with_room.is_empty() {
+        let lower_priority = active()
+            .filter(|device| device.priority < top_priority)
+            .map(|device| device.priority)
+            .max()?;
+        active()
+            .filter(|device| device.priority == lower_priority)
+            .collect()
+    } else {
+        with_room
+    };
     Some(Overflow { full, next })
 }
 
@@ -67,13 +72,18 @@ mod tests {
         }
     }
 
-    fn overflow_paths(devices: &[SwapDevice]) -> Option<(String, String)> {
-        find_overflow(devices).map(|overflow| {
-            (
-                overflow.full.path.display().to_string(),
-                overflow.next.path.display().to_string(),
-            )
-        })
+    fn overflow_paths(devices: &[SwapDevice]) -> Option<(Vec<String>, Vec<String>)> {
+        let paths = |devices: &[&SwapDevice]| {
+            devices
+                .iter()
+                .map(|device| device.path.display().to_string())
+                .collect::<Vec<_>>()
+        };
+        find_overflow(devices).map(|overflow| (paths(&overflow.full), paths(&overflow.next)))
+    }
+
+    fn paths(names: &[&str]) -> Vec<String> {
+        names.iter().map(ToString::to_string).collect()
     }
 
     #[test]
@@ -85,7 +95,7 @@ mod tests {
 
         assert_eq!(
             overflow_paths(&devices),
-            Some(("/dev/zram0".into(), "/dev/nvme0n1p1".into()))
+            Some((paths(&["/dev/zram0"]), paths(&["/dev/nvme0n1p1"])))
         );
     }
 
@@ -102,17 +112,24 @@ mod tests {
     }
 
     #[test]
-    fn nothing_spills_when_no_lower_priority_device_is_active() {
-        let devices = [
+    fn nothing_spills_when_there_is_nowhere_to_go() {
+        let inactive_lower = [
             device("/dev/zram0", 100, 100, true),
             device("/swapfile", 0, -2, false),
         ];
+        let alone = [device("/dev/zram0", 100, 100, true)];
+        let whole_tier_full = [
+            device("/dev/zram0", 100, 100, true),
+            device("/dev/zram1", 100, 100, true),
+        ];
 
-        assert_eq!(find_overflow(&devices), None);
+        assert_eq!(find_overflow(&inactive_lower), None);
+        assert_eq!(find_overflow(&alone), None);
+        assert_eq!(find_overflow(&whole_tier_full), None);
     }
 
     #[test]
-    fn only_the_highest_priority_device_counts() {
+    fn only_the_highest_priority_tier_counts() {
         let devices = [
             device("/dev/zram0", 10, 100, true),
             device("/swapfile", 100, -2, true),
@@ -122,36 +139,45 @@ mod tests {
     }
 
     #[test]
-    fn devices_sharing_the_top_priority_spill_only_when_all_are_full() {
-        let one_has_room = [
+    fn a_full_device_in_a_tied_top_tier_hands_its_share_to_the_rest_of_the_tier() {
+        let devices = [
+            device("/disk", 10, 100, true),
             device("/dev/zram0", 100, 100, true),
-            device("/dev/zram1", 50, 100, true),
             device("/swapfile", 0, -2, true),
         ];
-        let all_full = [
+
+        assert_eq!(
+            overflow_paths(&devices),
+            Some((paths(&["/dev/zram0"]), paths(&["/disk"])))
+        );
+    }
+
+    #[test]
+    fn a_fully_full_tied_top_tier_spills_to_the_lower_tier() {
+        let devices = [
             device("/dev/zram0", 100, 100, true),
             device("/dev/zram1", 99, 100, true),
             device("/swapfile", 0, -2, true),
         ];
 
-        assert_eq!(find_overflow(&one_has_room), None);
         assert_eq!(
-            overflow_paths(&all_full),
-            Some(("/dev/zram0".into(), "/swapfile".into()))
+            overflow_paths(&devices),
+            Some((paths(&["/dev/zram0", "/dev/zram1"]), paths(&["/swapfile"])))
         );
     }
 
     #[test]
-    fn the_overflow_lands_on_the_best_lower_priority() {
+    fn every_device_of_a_tied_lower_tier_takes_the_overflow() {
         let devices = [
             device("/dev/zram0", 100, 100, true),
             device("/slow", 0, -3, true),
             device("/fast", 0, 10, true),
+            device("/fast2", 50, 10, true),
         ];
 
         assert_eq!(
             overflow_paths(&devices),
-            Some(("/dev/zram0".into(), "/fast".into()))
+            Some((paths(&["/dev/zram0"]), paths(&["/fast", "/fast2"])))
         );
     }
 
@@ -173,5 +199,18 @@ mod tests {
         let devices = [empty, device("/swapfile", 0, -2, true)];
 
         assert_eq!(find_overflow(&devices), None);
+    }
+
+    #[test]
+    fn the_overflow_knows_which_devices_it_involves() {
+        let devices = [
+            device("/dev/zram0", 100, 100, true),
+            device("/swapfile", 0, -2, true),
+        ];
+
+        let overflow = find_overflow(&devices).unwrap();
+
+        assert!(overflow.is_full(&devices[0]) && !overflow.is_full(&devices[1]));
+        assert!(overflow.takes_overflow(&devices[1]) && !overflow.takes_overflow(&devices[0]));
     }
 }

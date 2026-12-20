@@ -736,6 +736,43 @@ mod render_tests {
     }
 
     #[test]
+    fn the_zram_full_hint_outlives_the_percentage_on_a_narrow_gauge() {
+        let mut state = state_with_zram(100, 0);
+        state.active_tab = Tab::Overview;
+
+        let text = text_lines(&state, 40, 24).join("\n");
+
+        assert!(text.contains("Swap  zram full"), "{text}");
+        assert!(!text.contains("(65%)"), "{text}");
+    }
+
+    #[test]
+    fn a_full_partition_on_top_gets_the_warning_without_the_zram_hint() {
+        let mut state = state_with_zram(100, 1);
+        state.devices[0].priority = -5;
+        state.devices[1].priority = 100;
+        state.devices[1].used = state.devices[1].total;
+        state.selected_device = 1;
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(
+            text.contains("▲ Full. New swap goes to /dev/zram0."),
+            "{text}"
+        );
+        state.active_tab = Tab::Overview;
+        assert!(!text_lines(&state, 120, 40).join("\n").contains("zram full"));
+    }
+
+    #[test]
+    fn the_compression_columns_appear_exactly_at_the_width_they_need() {
+        let state = state_with_zram(40, 0);
+
+        assert!(text_lines(&state, 101, 40).join("\n").contains("In RAM"));
+        assert!(!text_lines(&state, 100, 40).join("\n").contains("In RAM"));
+    }
+
+    #[test]
     fn path_cursor_sits_after_the_last_accented_character() {
         let mut state = state_on(Tab::Devices, Scenario::CreateSwapForm);
         if let Overlay::CreateSwap(modal) = &mut state.overlay {

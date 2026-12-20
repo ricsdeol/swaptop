@@ -37,7 +37,7 @@ Without root the tab is read-only; the control keys show a "run with sudo" messa
 
 The three zram columns show `-` on other devices and on a zram whose sysfs files
 cannot be read. They appear only when some device is compressed and the block is at
-least 93 columns wide, so on 80 columns the path keeps its room and the same figures
+least 101 columns wide (the path keeps its 20 columns), so on 80 columns the path keeps its room and the same figures
 are in the details below.
 
 The column header is the first row inside the `Swap Devices` block, so it keeps
@@ -51,10 +51,12 @@ it holds the details of the selected device.
 The block under the table is titled with the path of the selected device and follows
 `j`/`k`. Each fact is its own line.
 
+For any device that is full while others take its new pages (see "Overflow" below):
+
+- `▲ Full. New swap goes to /dev/nvme0n1p1 (disk, slower).`
+
 For a zram device:
 
-- `▲ Full. New swap goes to /dev/nvme0n1p1 (disk, slower).` when the device is full
-  and the kernel falls through to a lower priority one (see "Overflow" below)
 - `Holds 5.6 GiB of pages in 1.5 GiB of RAM (3.7x with zstd), saving 4.1 GiB.`
 - `Max size 6 GiB (disksize). Incompressible pages: 159.4 MiB.`
 
@@ -79,12 +81,14 @@ content area is too short for it.
 
 ## Overflow
 
-A device is full at 95% used or more. The kernel fills the highest priority first
-and rotates between devices of equal priority, so swaptop reports an overflow when
-every active device at the highest priority is full and a lower priority one is
-active. The overflow lands on the best of those. A full zram alone, or a full lower
-priority device, is not reported. The Overview swap gauge adds `zram full` to its
-label while the full device is a zram:
+A device is full at 95% used or more. The kernel fills the highest priority first,
+rotates between devices of equal priority and skips the full ones. So swaptop reports
+an overflow when some active device at the highest priority is full: the others at
+that priority take its share, and when the whole tier is full the best lower priority
+tier does (every device tied there is listed). A full device with nowhere to go, or a
+full lower priority device, is not reported. The Overview swap gauge puts `zram full`
+right after `Swap` while a full device of the top priority is a zram. It sits before
+the figures, so on a narrow terminal the percentage is cut first and the warning stays:
 
 ![Overview swap gauge](screenshots/issue-15/overview-120x40.png)
 

@@ -44,8 +44,6 @@ pub fn hints() -> &'static [Hint] {
 const TABLE_CHROME_HEIGHT: u16 = 3;
 /// Below this the details cannot show even a warning and one line, so they stay hidden.
 const DETAILS_MIN_HEIGHT: u16 = 3;
-/// Width of the table block from which the compression columns fit beside a usable path.
-const COMPRESSION_COLUMNS_MIN_WIDTH: u16 = 93;
 
 fn build_layout(area: Rect, show_warning: bool, device_count: usize) -> std::rc::Rc<[Rect]> {
     let table_height = u16::try_from(device_count)
@@ -113,7 +111,7 @@ fn format_ratio(ratio: f64) -> String {
 }
 
 fn render_table(frame: &mut Frame, area: Rect, state: &AppState) {
-    let with_compression = area.width >= COMPRESSION_COLUMNS_MIN_WIDTH
+    let with_compression = area.width >= min_table_width(&column_widths(true))
         && state
             .devices
             .iter()
@@ -210,6 +208,20 @@ fn column_widths(with_compression: bool) -> Vec<Constraint> {
     widths
 }
 
+/// Block width at which every column gets its width and the path its minimum: the column
+/// widths, the one-cell gaps between them and the two borders.
+fn min_table_width(widths: &[Constraint]) -> u16 {
+    let columns: u16 = widths
+        .iter()
+        .map(|width| match width {
+            Constraint::Length(cells) | Constraint::Min(cells) => *cells,
+            _ => 0,
+        })
+        .sum();
+    let gaps = u16::try_from(widths.len().saturating_sub(1)).unwrap_or(u16::MAX);
+    columns + gaps + 2
+}
+
 fn render_details(frame: &mut Frame, area: Rect, device: &SwapDevice, lines: Vec<Line<'static>>) {
     let block = Block::default()
         .borders(Borders::ALL)
@@ -244,21 +256,30 @@ fn overflow_lines(device: &SwapDevice, overflow: Option<Overflow<'_>>) -> Vec<Li
         return vec![];
     };
     if overflow.is_full(device) {
-        let slower = if overflow.next.kind == SwapKind::Zram {
-            ""
-        } else {
+        let destinations = overflow
+            .next
+            .iter()
+            .map(|next| next.path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let slower = if overflow.next.iter().any(|next| next.kind != SwapKind::Zram) {
             " (disk, slower)"
+        } else {
+            ""
         };
         vec![Line::from(Span::styled(
-            format!(
-                "▲ Full. New swap goes to {}{slower}.",
-                overflow.next.path.display()
-            ),
+            format!("▲ Full. New swap goes to {destinations}{slower}."),
             design::warning(),
         ))]
     } else if overflow.takes_overflow(device) {
+        let sources = overflow
+            .full
+            .iter()
+            .map(|full| full.path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
         vec![Line::from(Span::styled(
-            format!("Takes the overflow from {}.", overflow.full.path.display()),
+            format!("Takes the overflow from {sources}."),
             design::body(),
         ))]
     } else {
@@ -507,6 +528,12 @@ mod tests {
         let layout = build_layout(Rect::new(0, 0, 40, 1), true, 2);
         assert_eq!(layout[0].height, 0);
         assert_eq!(layout[2].height, 1);
+    }
+
+    #[test]
+    fn the_compression_columns_need_the_path_minimum_plus_every_column_and_gap() {
+        assert_eq!(min_table_width(&column_widths(false)), 75);
+        assert_eq!(min_table_width(&column_widths(true)), 101);
     }
 
     #[rstest]
