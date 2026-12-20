@@ -11,7 +11,7 @@ use crate::ui::create_swap_hints::{Hint, Severity, wizard_hints};
 use crate::ui::design;
 
 const MODAL_WIDTH: u16 = 80;
-const MODAL_HEIGHT: u16 = 17;
+const MODAL_HEIGHT: u16 = 14;
 const PATH_LABEL: &str = "Path:";
 const SIZE_LABEL: &str = "Size:";
 const PRIORITY_LABEL: &str = "Priority:";
@@ -236,7 +236,7 @@ fn hint_style(hint: &Hint) -> ratatui::style::Style {
 }
 
 fn note_line(hint: &Hint) -> Line<'static> {
-    Line::from(Span::styled(format!("  {}", hint.text), hint_style(hint)))
+    Line::from(Span::styled(hint.text.clone(), hint_style(hint)))
 }
 
 /// The hint of a row, to the right of its field and cut to the room the modal has there.

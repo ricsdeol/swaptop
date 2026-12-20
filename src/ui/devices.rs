@@ -258,7 +258,7 @@ fn column_widths(columns: Columns) -> Vec<Constraint> {
         Constraint::Length(10), // Status
     ]);
     if columns.boot {
-        widths.push(Constraint::Length(8)); // Boot
+        widths.push(Constraint::Length(9)); // Boot
     }
     widths
 }
@@ -474,6 +474,7 @@ const CONFIRM_HEIGHT: u16 = 7;
 const OFF_DELETE_MIN_WIDTH: u16 = 48;
 const OFF_DELETE_HEIGHT: u16 = 9;
 const OFF_DELETE_WITH_FSTAB_HEIGHT: u16 = 12;
+const OFF_DELETE_WITH_FSTAB_MIN_WIDTH: u16 = 62;
 
 pub fn render_confirm(frame: &mut Frame, area: Rect, pending: &DeviceOpRequest, state: &AppState) {
     if matches!(
@@ -527,7 +528,7 @@ pub fn render_confirm(frame: &mut Frame, area: Rect, pending: &DeviceOpRequest, 
 
 const BOOT_ENTRY_WIDTH_PERCENT: u16 = 80;
 const BOOT_ENTRY_MIN_WIDTH: u16 = 48;
-const BOOT_ENTRY_HEIGHT: u16 = 12;
+const BOOT_ENTRY_HEIGHT: u16 = 11;
 
 /// The change to `/etc/fstab` as a one line diff: what is added, or the line that goes.
 fn boot_entry_diff(pending: &DeviceOpRequest, state: &AppState) -> Line<'static> {
@@ -602,7 +603,11 @@ pub fn render_off_delete_confirm(frame: &mut Frame, area: Rect, modal: &ConfirmO
         area,
         design::ModalSize::WidthShare {
             percent: CONFIRM_WIDTH_PERCENT,
-            min_width: OFF_DELETE_MIN_WIDTH,
+            min_width: if modal.fstab_line.is_some() {
+                OFF_DELETE_WITH_FSTAB_MIN_WIDTH
+            } else {
+                OFF_DELETE_MIN_WIDTH
+            },
             height: if modal.fstab_line.is_some() {
                 OFF_DELETE_WITH_FSTAB_HEIGHT
             } else {

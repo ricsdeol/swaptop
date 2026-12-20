@@ -1328,4 +1328,377 @@ mod tests {
 
         assert_eq!(invalidations.load(Ordering::SeqCst), 1);
     }
+
+    mod boot_entries {
+        use super::*;
+        use crate::platform::fstab::FstabRefusal;
+        use crate::platform::{BootOrigin, BootOrigins, ExistingTarget, TargetInspection};
+
+        type Events = Arc<Mutex<Vec<String>>>;
+
+        /// Records what the bridge asks of the boot configuration, in order.
+        struct BootBackend {
+            events: Events,
+            unpersist_result: fn() -> crate::platform::Result<()>,
+            persist_result: fn() -> crate::platform::Result<()>,
+            boot_origins: Option<BootOrigins>,
+            refuse_deletion: bool,
+        }
+
+        impl BootBackend {
+            fn new() -> Self {
+                Self {
+                    events: Events::default(),
+                    unpersist_result: || Ok(()),
+                    persist_result: || Ok(()),
+                    boot_origins: None,
+                    refuse_deletion: false,
+                }
+            }
+
+            fn record(&self, event: String) {
+                self.events.lock().unwrap().push(event);
+            }
+        }
+
+        impl PlatformProvider for BootBackend {
+            fn system_ram(&mut self) -> crate::platform::Result<SwapInfo> {
+                Ok(SwapInfo::new(1, 0))
+            }
+            fn system_swap(&mut self) -> crate::platform::Result<SwapInfo> {
+                Ok(SwapInfo::new(1, 0))
+            }
+            fn swap_devices(&mut self) -> crate::platform::Result<Vec<SwapDevice>> {
+                Ok(vec![])
+            }
+            fn swap_on(&self, _: &Path, _: Option<i16>) -> crate::platform::Result<()> {
+                Ok(())
+            }
+            fn swap_off(&self, device: &Path) -> crate::platform::Result<()> {
+                self.record(format!("swapoff {}", device.display()));
+                Ok(())
+            }
+            fn kill_process(&self, _: u32) -> crate::platform::Result<()> {
+                Ok(())
+            }
+            fn check_swap_file_deletable(&self, path: &Path) -> crate::platform::Result<()> {
+                if self.refuse_deletion {
+                    return Err(PlatformError::NotRegularFile {
+                        path: path.to_path_buf(),
+                    });
+                }
+                Ok(())
+            }
+            fn delete_swap_file(&self, path: &Path) -> crate::platform::Result<()> {
+                self.check_swap_file_deletable(path)?;
+                self.record(format!("delete {}", path.display()));
+                Ok(())
+            }
+            fn capabilities(&self) -> Capabilities {
+                Capabilities {
+                    can_swap_on: true,
+                    has_per_process: true,
+                }
+            }
+            fn boot_origins(&mut self, _: &[SwapDevice]) -> Option<BootOrigins> {
+                self.boot_origins.clone()
+            }
+            fn persist_swap(
+                &self,
+                path: &Path,
+                priority: Option<i16>,
+            ) -> crate::platform::Result<()> {
+                self.record(format!("persist {} {priority:?}", path.display()));
+                (self.persist_result)()
+            }
+            fn unpersist_swap(&self, path: &Path) -> crate::platform::Result<()> {
+                self.record(format!("unpersist {}", path.display()));
+                (self.unpersist_result)()
+            }
+            fn inspect_swap_target(&self, path: &str) -> TargetInspection {
+                TargetInspection {
+                    filesystem: Some("ext4".into()),
+                    existing: ExistingTarget::Missing,
+                    ..TargetInspection::unknown(path.to_string())
+                }
+            }
+        }
+
+        fn run(backend: BootBackend, command: PlatformCommand) -> (Action, Vec<String>) {
+            let events = Arc::clone(&backend.events);
+            let (action_tx, mut action_rx) = tokio::sync::mpsc::unbounded_channel();
+            let bridge = PlatformBridge::spawn_with_backend(Box::new(backend), action_tx);
+            bridge.send(command).unwrap();
+            bridge.send(PlatformCommand::Shutdown).unwrap();
+            drop(bridge);
+            let action = recv_action(&mut action_rx);
+            let events = events.lock().unwrap().clone();
+            (action, events)
+        }
+
+        fn run_op(
+            backend: BootBackend,
+            kind: DeviceOpKind,
+            priority: Option<i16>,
+        ) -> (OpStatus, Vec<String>) {
+            let (action, events) = run(
+                backend,
+                PlatformCommand::DeviceOp(DeviceOpRequest {
+                    path: "/swapfile".into(),
+                    kind,
+                    priority,
+                }),
+            );
+            match action {
+                Action::DeviceOpUpdate(device_op) => (device_op.status, events),
+                other => panic!("expected DeviceOpUpdate, got {other:?}"),
+            }
+        }
+
+        #[test]
+        fn adding_to_fstab_persists_the_path_with_its_priority() {
+            let (status, events) = run_op(BootBackend::new(), DeviceOpKind::AddToFstab, Some(3));
+
+            assert_eq!(status, OpStatus::Done);
+            assert_eq!(events, ["persist /swapfile Some(3)"]);
+        }
+
+        #[test]
+        fn removing_from_fstab_unpersists_the_path() {
+            let (status, events) = run_op(BootBackend::new(), DeviceOpKind::RemoveFromFstab, None);
+
+            assert_eq!(status, OpStatus::Done);
+            assert_eq!(events, ["unpersist /swapfile"]);
+        }
+
+        #[test]
+        fn a_refusal_of_the_fstab_edit_reaches_the_status_as_text() {
+            let backend = BootBackend {
+                persist_result: || {
+                    Err(FstabRefusal::DifferentSpecification {
+                        existing: "UUID=a none swap sw 0 0".into(),
+                    }
+                    .into())
+                },
+                ..BootBackend::new()
+            };
+
+            let (status, _) = run_op(backend, DeviceOpKind::AddToFstab, None);
+
+            assert_eq!(
+                status,
+                OpStatus::Error(
+                    "/etc/fstab already has an entry for this device (UUID=a none swap sw 0 0); edit it by hand"
+                        .to_string()
+                )
+            );
+        }
+
+        #[test]
+        fn deactivating_deleting_and_cleaning_fstab_run_in_that_order() {
+            let (status, events) = run_op(
+                BootBackend::new(),
+                DeviceOpKind::OffDeleteAndRemoveFstab,
+                None,
+            );
+
+            assert_eq!(status, OpStatus::Done);
+            assert_eq!(
+                events,
+                [
+                    "swapoff /swapfile",
+                    "delete /swapfile",
+                    "unpersist /swapfile"
+                ]
+            );
+        }
+
+        #[test]
+        fn deleting_an_inactive_file_and_cleaning_fstab_skips_swapoff() {
+            let (status, events) =
+                run_op(BootBackend::new(), DeviceOpKind::DeleteAndRemoveFstab, None);
+
+            assert_eq!(status, OpStatus::Done);
+            assert_eq!(events, ["delete /swapfile", "unpersist /swapfile"]);
+        }
+
+        #[test]
+        fn the_line_stays_when_the_file_could_not_be_deleted() {
+            let backend = BootBackend {
+                refuse_deletion: true,
+                ..BootBackend::new()
+            };
+
+            let (status, events) = run_op(backend, DeviceOpKind::DeleteAndRemoveFstab, None);
+
+            assert!(matches!(status, OpStatus::Error(_)));
+            assert!(events.iter().all(|event| !event.starts_with("unpersist")));
+        }
+
+        #[test]
+        fn a_line_that_is_already_gone_does_not_fail_the_delete() {
+            let backend = BootBackend {
+                unpersist_result: || Err(FstabRefusal::NotPersisted.into()),
+                ..BootBackend::new()
+            };
+
+            let (status, _) = run_op(backend, DeviceOpKind::DeleteAndRemoveFstab, None);
+
+            assert_eq!(status, OpStatus::Done);
+        }
+
+        #[test]
+        fn a_line_that_cannot_be_removed_after_the_delete_is_reported() {
+            let backend = BootBackend {
+                unpersist_result: || Err(FstabRefusal::Ambiguous { count: 2 }.into()),
+                ..BootBackend::new()
+            };
+
+            let (status, _) = run_op(backend, DeviceOpKind::DeleteAndRemoveFstab, None);
+
+            assert_eq!(
+                status,
+                OpStatus::Error(
+                    "file deleted; its /etc/fstab line stays: 2 lines of /etc/fstab match this device; remove them by hand"
+                        .to_string()
+                )
+            );
+        }
+
+        #[test]
+        fn a_plain_delete_leaves_fstab_alone() {
+            let (_, events) = run_op(BootBackend::new(), DeviceOpKind::OffAndDelete, None);
+
+            assert!(events.iter().all(|event| !event.starts_with("unpersist")));
+        }
+
+        fn persist_new_swap_status(backend: BootBackend) -> (StepId, StepStatus) {
+            let (action, _) = run(
+                backend,
+                PlatformCommand::PersistNewSwap {
+                    path: "/swapfile".into(),
+                    priority: Some(2),
+                },
+            );
+            match action {
+                Action::CreateSwapProgress(CreateSwapProgress::StepUpdate { step, status }) => {
+                    (step, status)
+                }
+                other => panic!("expected a step update, got {other:?}"),
+            }
+        }
+
+        #[test]
+        fn a_new_swap_file_gets_its_line_and_the_wizard_hears_about_it() {
+            let (step, status) = persist_new_swap_status(BootBackend::new());
+
+            assert_eq!((step, status), (StepId::Fstab, StepStatus::Done));
+        }
+
+        #[test]
+        fn a_file_that_already_has_its_line_counts_as_persisted() {
+            let backend = BootBackend {
+                persist_result: || {
+                    Err(FstabRefusal::AlreadyPersisted {
+                        path: "/swapfile".into(),
+                    }
+                    .into())
+                },
+                ..BootBackend::new()
+            };
+
+            let (_, status) = persist_new_swap_status(backend);
+
+            assert_eq!(status, StepStatus::Done);
+        }
+
+        #[test]
+        fn a_file_listed_under_another_spec_counts_as_persisted_too() {
+            let backend = BootBackend {
+                persist_result: || {
+                    Err(FstabRefusal::DifferentSpecification {
+                        existing: "UUID=a none swap sw 0 0".into(),
+                    }
+                    .into())
+                },
+                ..BootBackend::new()
+            };
+
+            let (_, status) = persist_new_swap_status(backend);
+
+            assert_eq!(status, StepStatus::Done);
+        }
+
+        #[test]
+        fn a_failed_fstab_write_fails_the_wizard_step_with_the_reason() {
+            let backend = BootBackend {
+                persist_result: || Err(PlatformError::Io(io::Error::other("read-only"))),
+                ..BootBackend::new()
+            };
+
+            let (_, status) = persist_new_swap_status(backend);
+
+            assert_eq!(status, StepStatus::Error("read-only".to_string()));
+        }
+
+        #[test]
+        fn inspecting_a_target_answers_with_the_backends_findings() {
+            let (action, _) = run(
+                BootBackend::new(),
+                PlatformCommand::InspectSwapTarget {
+                    path: "/mnt/swap".into(),
+                },
+            );
+
+            match action {
+                Action::CreateSwapTargetInspected(inspection) => {
+                    assert_eq!(inspection.path, "/mnt/swap");
+                    assert_eq!(inspection.filesystem.as_deref(), Some("ext4"));
+                }
+                other => panic!("expected an inspection, got {other:?}"),
+            }
+        }
+
+        fn actions_of_a_collect(backend: BootBackend) -> Vec<Action> {
+            let (action_tx, mut action_rx) = tokio::sync::mpsc::unbounded_channel();
+            let bridge = PlatformBridge::spawn_with_backend(Box::new(backend), action_tx);
+            bridge
+                .send(PlatformCommand::Collect {
+                    include_processes: false,
+                    include_cgroups: false,
+                })
+                .unwrap();
+            bridge.send(PlatformCommand::Shutdown).unwrap();
+            drop(bridge);
+            std::iter::from_fn(|| action_rx.blocking_recv()).collect()
+        }
+
+        #[test]
+        fn a_collect_sends_the_boot_origins_the_backend_found() {
+            let origins: BootOrigins = [("/swapfile".into(), BootOrigin::ZramGenerator)]
+                .into_iter()
+                .collect();
+            let backend = BootBackend {
+                boot_origins: Some(origins.clone()),
+                ..BootBackend::new()
+            };
+
+            let actions = actions_of_a_collect(backend);
+
+            assert!(actions.iter().any(
+                |action| matches!(action, Action::UpdateBootOrigins(found) if *found == origins)
+            ));
+        }
+
+        #[test]
+        fn a_collect_without_boot_origins_sends_none() {
+            let actions = actions_of_a_collect(BootBackend::new());
+
+            assert!(
+                actions
+                    .iter()
+                    .all(|action| !matches!(action, Action::UpdateBootOrigins(_)))
+            );
+        }
+    }
 }

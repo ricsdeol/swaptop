@@ -10,8 +10,8 @@ flowchart TD
     APP["app/ · reducer puro<br/>mod · snapshot · devices<br/>processes · create_swap"]
     UI["ui/ · render somente leitura<br/>overview · processes · process_detail<br/>devices · create_swap · statusbar"]
     BRIDGE["platform_bridge.rs<br/>thread dedicada"]
-    PLATFORM["platform/<br/>PlatformProvider · types · error<br/>swap_discovery · path_completions"]
-    LINUX["platform/linux/<br/>proc_reader · create_swap<br/>swap_syscalls · inactive_cache"]
+    PLATFORM["platform/<br/>PlatformProvider · types · error<br/>swap_discovery · path_completions<br/>fstab · boot · swap_target"]
+    LINUX["platform/linux/<br/>proc_reader · create_swap<br/>swap_syscalls · inactive_cache<br/>boot_origin · fstab_file · target_inspection"]
 
     TERM -->|"evento"| MAIN
     MAIN <-->|"KeyEvent ⇄ Action"| INPUT

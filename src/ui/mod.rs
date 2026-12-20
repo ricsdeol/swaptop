@@ -131,6 +131,9 @@ mod render_tests {
         Filter,
         ConfirmDeviceOp,
         ConfirmOffDelete,
+        ConfirmOffDeleteWithFstabLine,
+        ConfirmAddToFstab,
+        ConfirmRemoveFromFstab,
         CreateSwapForm,
         CreateSwapFormWithCompletions,
         CreateSwapProgressWithError,
@@ -171,6 +174,25 @@ mod render_tests {
                 active: true,
                 fstab_line: None,
                 remove_fstab_line: false,
+            }),
+            Scenario::ConfirmOffDeleteWithFstabLine => {
+                Overlay::ConfirmOffDelete(ConfirmOffDelete {
+                    path: "/swapfile".into(),
+                    delete_file: true,
+                    active: true,
+                    fstab_line: Some("/swapfile none swap sw 0 0".into()),
+                    remove_fstab_line: true,
+                })
+            }
+            Scenario::ConfirmAddToFstab => Overlay::ConfirmDeviceOp(DeviceOpRequest {
+                path: "/swapfile".into(),
+                kind: DeviceOpKind::AddToFstab,
+                priority: Some(0),
+            }),
+            Scenario::ConfirmRemoveFromFstab => Overlay::ConfirmDeviceOp(DeviceOpRequest {
+                path: "/swapfile".into(),
+                kind: DeviceOpKind::RemoveFromFstab,
+                priority: None,
             }),
             Scenario::CreateSwapForm => create_swap(CreateSwapMode::Form {
                 focused_field: CreateSwapField::Path,
@@ -251,6 +273,9 @@ mod render_tests {
             Scenario::Filter,
             Scenario::ConfirmDeviceOp,
             Scenario::ConfirmOffDelete,
+            Scenario::ConfirmOffDeleteWithFstabLine,
+            Scenario::ConfirmAddToFstab,
+            Scenario::ConfirmRemoveFromFstab,
             Scenario::CreateSwapForm,
             Scenario::CreateSwapFormWithCompletions,
             Scenario::CreateSwapProgressWithError,
@@ -259,7 +284,7 @@ mod render_tests {
             Scenario::ProcessDetailConfirmingKill
         )]
         scenario: Scenario,
-        #[values((120, 40), (40, 8), (1, 1))] size: (u16, u16),
+        #[values((120, 40), (80, 24), (40, 8), (1, 1))] size: (u16, u16),
     ) {
         let state = state_on(tab, scenario);
         draw(&state, size.0, size.1);
@@ -922,5 +947,338 @@ mod render_tests {
             .expect("the Path value opens with a bracket");
         let cursor = terminal.get_cursor_position().unwrap();
         assert_eq!(cursor, Position::new(bracket_column + 1 + 2, path_row));
+    }
+
+    use crate::platform::{BootOrigin, BootOrigins, ExistingTarget, TargetInspection};
+
+    fn fstab_origin(line: &str) -> BootOrigin {
+        BootOrigin::Fstab { line: line.into() }
+    }
+
+    /// The devices of a typical machine: a zram that zram-generator creates, a partition
+    /// listed in fstab and a swap file nothing lists.
+    fn state_with_boot_origins(selected: usize) -> AppState {
+        let mut state = AppState::new(make_caps(), true);
+        let mut snapshot = make_snapshot();
+        snapshot.devices = vec![
+            SwapDevice {
+                kind: SwapKind::Zram,
+                priority: 100,
+                ..make_device("/dev/zram0")
+            },
+            SwapDevice {
+                kind: SwapKind::Partition,
+                ..make_device("/dev/nvme0n1p1")
+            },
+            SwapDevice {
+                kind: SwapKind::File,
+                priority: 0,
+                ..make_device("/swap1")
+            },
+        ];
+        state.handle_action(Action::UpdateSnapshot(snapshot));
+        let origins: BootOrigins = [
+            ("/dev/zram0".into(), BootOrigin::ZramGenerator),
+            (
+                "/dev/nvme0n1p1".into(),
+                fstab_origin("/dev/disk/by-uuid/31a3c266 none swap sw 0 0"),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        state.handle_action(Action::UpdateBootOrigins(origins));
+        state.active_tab = Tab::Devices;
+        state.selected_device = selected;
+        state
+    }
+
+    #[test]
+    fn the_boot_column_names_each_origin_and_flags_the_swap_that_is_lost() {
+        let state = state_with_boot_origins(2);
+
+        let lines = text_lines(&state, 120, 40);
+
+        let (_, header) = line_with(&lines, "Path");
+        assert!(header.contains("Status     Boot"), "{header}");
+        let (_, zram) = line_with(&lines, "/dev/zram0");
+        assert!(zram.contains("zram-gen"), "{zram}");
+        let (_, partition) = line_with(&lines, "/dev/nvme0n1p1  ");
+        assert!(partition.contains("fstab ✓"), "{partition}");
+        let (_, file) = line_with(&lines, "/swap1  ");
+        assert!(file.contains("✗ lost"), "{file}");
+    }
+
+    #[test]
+    fn the_boot_cells_use_the_status_colours() {
+        let state = state_with_boot_origins(0);
+
+        let terminal = draw(&state, 120, 40);
+
+        let buffer = terminal.backend().buffer();
+        assert_eq!(style_of(buffer, "fstab ✓").0, Color::Green);
+        assert_eq!(style_of(buffer, "✗ lost").0, Color::Red);
+    }
+
+    #[test]
+    fn the_panel_of_a_lost_swap_warns_and_says_how_to_fix_it() {
+        let state = state_with_boot_origins(2);
+
+        let lines = text_lines(&state, 120, 40);
+
+        let (warning_row, _) = line_with(
+            &lines,
+            "▲ Not in /etc/fstab: this swap will be off after the next reboot.",
+        );
+        assert!(
+            lines[warning_row + 1].contains("Press b to add it."),
+            "{}",
+            lines.join("\n")
+        );
+    }
+
+    #[test]
+    fn without_root_the_panel_says_to_run_as_root_first() {
+        let mut state = state_with_boot_origins(2);
+        state.is_root = false;
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(
+            text.contains("Run swaptop as root and press b to add it."),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_panel_of_a_listed_swap_shows_its_line_and_does_not_warn() {
+        let state = state_with_boot_origins(1);
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(
+            text.contains("In /etc/fstab: /dev/disk/by-uuid/31a3c266 none swap sw 0 0"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("will be off after the next reboot"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_panel_of_a_generated_zram_says_who_creates_it() {
+        let state = state_with_boot_origins(0);
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(
+            text.contains("Created at boot by zram-generator."),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn at_80_columns_the_boot_column_gives_way_but_the_warning_stays() {
+        let state = state_with_boot_origins(2);
+
+        let text = text_lines(&state, 80, 24).join("\n");
+
+        assert!(!text.contains("Boot"), "{text}");
+        assert!(text.contains("will be off after the next reboot"), "{text}");
+    }
+
+    #[test]
+    fn the_boot_column_appears_exactly_at_the_width_it_needs() {
+        let state = state_with_boot_origins(2);
+
+        assert!(text_lines(&state, 85, 40).join("\n").contains("Boot"));
+        assert!(!text_lines(&state, 84, 40).join("\n").contains("Boot"));
+    }
+
+    #[test]
+    fn before_the_boot_configuration_is_read_the_column_is_a_dash_and_nothing_warns() {
+        let state = state_on(Tab::Devices, Scenario::NoOverlay);
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(!text.contains("lost"), "{text}");
+    }
+
+    #[test]
+    fn the_add_confirmation_shows_the_exact_line_and_the_backup() {
+        let state = state_on(Tab::Devices, Scenario::ConfirmAddToFstab);
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(text.contains("Persist /swapfile on boot"), "{text}");
+        assert!(
+            text.contains("+ /swapfile  none  swap  defaults,pri=0  0  0"),
+            "{text}"
+        );
+        assert!(
+            text.contains("A backup is saved as /etc/fstab.swaptop.bak"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_remove_confirmation_shows_the_line_that_goes() {
+        let mut state = state_with_boot_origins(1);
+        state.overlay = Overlay::ConfirmDeviceOp(DeviceOpRequest {
+            path: "/dev/nvme0n1p1".into(),
+            kind: DeviceOpKind::RemoveFromFstab,
+            priority: None,
+        });
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(text.contains("Remove /dev/nvme0n1p1 from boot"), "{text}");
+        assert!(
+            text.contains("- /dev/disk/by-uuid/31a3c266 none swap sw 0 0"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_delete_confirmation_offers_the_fstab_line_of_the_file() {
+        let state = state_on(Tab::Devices, Scenario::ConfirmOffDeleteWithFstabLine);
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(
+            text.contains("[x] also remove its /etc/fstab line"),
+            "{text}"
+        );
+        assert!(text.contains("- /swapfile none swap sw 0 0"), "{text}");
+        assert!(text.contains(" fstab "), "{text}");
+    }
+
+    #[test]
+    fn the_delete_confirmation_of_an_unlisted_file_has_no_fstab_offer() {
+        let state = state_on(Tab::Devices, Scenario::ConfirmOffDelete);
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(!text.contains("fstab"), "{text}");
+    }
+
+    fn wizard_state(path: &str, found: Option<TargetInspection>) -> AppState {
+        let mut state = state_with_boot_origins(0);
+        let mut modal = CreateSwapModal {
+            path_input: tui_input::Input::from(path),
+            ..CreateSwapModal::default()
+        };
+        if let Some(found) = found {
+            modal.target.accept(found, path);
+        }
+        state.overlay = Overlay::CreateSwap(Box::new(modal));
+        state
+    }
+
+    fn ext4_with_room(path: &str) -> TargetInspection {
+        TargetInspection {
+            path: path.into(),
+            directory_exists: true,
+            filesystem: Some("ext4".into()),
+            free_bytes: Some(112 * 1024 * 1024 * 1024),
+            existing: ExistingTarget::Missing,
+            btrfs_nodatacow: None,
+        }
+    }
+
+    #[test]
+    fn the_wizard_shows_the_hints_the_checkbox_and_the_line_it_will_write() {
+        let state = wizard_state("/swap1", Some(ext4_with_room("/swap1")));
+
+        let lines = text_lines(&state, 120, 40);
+
+        let (_, path) = line_with(&lines, "Path:");
+        assert!(path.contains("ext4 · 112 GiB free"), "{path}");
+        let (_, size) = line_with(&lines, "Size:");
+        assert!(size.contains("suggested: 4 GiB"), "{size}");
+        let (_, priority) = line_with(&lines, "Priority:");
+        assert!(priority.contains("zram0 uses 100"), "{priority}");
+        let (_, on_boot) = line_with(&lines, "On boot:");
+        assert!(on_boot.contains("[x] add to /etc/fstab"), "{on_boot}");
+        line_with(&lines, "+ /swap1  none  swap  defaults,pri=0  0  0");
+    }
+
+    #[test]
+    fn the_wizard_fits_the_hints_at_80_columns() {
+        let state = wizard_state("/swap1", Some(ext4_with_room("/swap1")));
+
+        let lines = text_lines(&state, 80, 24);
+
+        let (_, path) = line_with(&lines, "Path:");
+        assert!(path.contains("ext4"), "{path}");
+        line_with(&lines, "On boot:");
+        line_with(&lines, "[  Create  ]");
+    }
+
+    #[test]
+    fn unticking_on_boot_removes_the_line_preview() {
+        let mut state = wizard_state("/swap1", None);
+        if let Overlay::CreateSwap(modal) = &mut state.overlay {
+            modal.on_boot = false;
+        }
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(text.contains("[ ] add to /etc/fstab"), "{text}");
+        assert!(!text.contains("+ /swap1"), "{text}");
+    }
+
+    #[test]
+    fn a_btrfs_directory_that_is_copy_on_write_is_flagged_in_the_wizard() {
+        let found = TargetInspection {
+            filesystem: Some("btrfs".into()),
+            btrfs_nodatacow: Some(false),
+            ..ext4_with_room("/swap1")
+        };
+        let state = wizard_state("/swap1", Some(found));
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(
+            text.contains("btrfs: the directory is copy-on-write"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_size_that_does_not_fit_is_flagged_next_to_the_field() {
+        let found = TargetInspection {
+            free_bytes: Some(GIB_FOR_TESTS),
+            ..ext4_with_room("/swap1")
+        };
+        let state = wizard_state("/swap1", Some(found));
+
+        let lines = text_lines(&state, 120, 40);
+
+        let (_, size) = line_with(&lines, "Size:");
+        assert!(size.contains("does not fit: 1 GiB free"), "{size}");
+    }
+
+    const GIB_FOR_TESTS: u64 = 1024 * 1024 * 1024;
+
+    #[test]
+    fn the_progress_lists_the_fstab_step_when_on_boot_was_ticked() {
+        let mut state = wizard_state("/swap1", None);
+        if let Overlay::CreateSwap(modal) = &mut state.overlay {
+            modal.mode = CreateSwapMode::Progress {
+                steps: StepId::ALL
+                    .into_iter()
+                    .map(|id| CreateSwapStep {
+                        id,
+                        status: StepStatus::Done,
+                    })
+                    .collect(),
+                request: request(),
+            };
+        }
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(text.contains("Add to /etc/fstab"), "{text}");
     }
 }
