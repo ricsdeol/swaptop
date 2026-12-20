@@ -142,6 +142,15 @@ pub enum Action {
         pid: u32,
         result: Result<(), String>,
     },
+    OpenHelp,
+    CloseHelp,
+    /// Rows to scroll the help by; negative scrolls up.
+    HelpScroll(i16),
+    /// Opens the explanation of what is selected on the active tab.
+    ExplainSelected,
+    CloseExplain,
+    OverviewPanelUp,
+    OverviewPanelDown,
 }
 
 #[cfg(test)]

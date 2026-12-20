@@ -31,13 +31,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
 }
 
 pub fn hints() -> &'static [Hint] {
-    &[
-        ("a", "activate"),
-        ("d", "deactivate"),
-        ("r", "reset"),
-        ("n", "new swap"),
-        ("j/k", "navigate"),
-    ]
+    &[("j/k", "navigate"), ("a/d", "on/off"), ("i", "explain")]
 }
 
 const MAX_LISTED_PATHS: usize = 2;

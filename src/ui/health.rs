@@ -10,7 +10,7 @@ use crate::app::verdict::{
     PSI_FULL_HIGH_PERCENT, PSI_SOME_HIGH_PERCENT, PSI_SOME_WATCH_PERCENT, PressureLevel,
     SWAP_IN_WATCH_PAGES_PER_SEC, Verdict, VerdictKind,
 };
-use crate::app::{AppState, MemoryHealth};
+use crate::app::{AppState, MemoryHealth, OverviewPanel};
 use crate::platform::PressureAverages;
 use crate::ui::design;
 use crate::ui::overview::CHART_WINDOW_SECS;
@@ -31,7 +31,7 @@ const CHART_WINDOW_SAMPLES: usize = CHART_WINDOW_SECS as usize;
 
 const NO_RATE: &str = "--";
 
-fn symbol(level: PressureLevel) -> &'static str {
+pub(super) fn symbol(level: PressureLevel) -> &'static str {
     match level {
         PressureLevel::Ok => "✓",
         PressureLevel::Watch | PressureLevel::High => "▲",
@@ -96,10 +96,24 @@ pub fn verdict_message(verdict: &Verdict) -> String {
     }
 }
 
-fn verdict_line(verdict: &Verdict) -> Line<'static> {
+/// Takes the leading column of a row, so moving the focus shifts nothing.
+pub(super) fn focus_marker(focused: bool) -> Span<'static> {
+    if focused {
+        Span::styled("\u{25b8}", design::accent())
+    } else {
+        Span::raw(" ")
+    }
+}
+
+fn is_focused(state: &AppState, panels: &[OverviewPanel]) -> bool {
+    panels.contains(&state.overview_panel)
+}
+
+fn verdict_line(verdict: &Verdict, focused: bool) -> Line<'static> {
     let style = design::pressure_level(verdict.level);
     Line::from(vec![
-        Span::styled(format!(" {} ", symbol(verdict.level)), style),
+        focus_marker(focused),
+        Span::styled(format!("{} ", symbol(verdict.level)), style),
         Span::styled(verdict_message(verdict), design::body()),
     ])
 }
@@ -109,26 +123,37 @@ pub fn render_verdict_block(frame: &mut Frame, area: Rect, state: &AppState) {
     let Some(verdict) = &state.verdict else {
         return;
     };
+    let focused = is_focused(state, &[OverviewPanel::Verdict]);
+    let title = if focused {
+        Span::styled(" \u{25b8} Verdict ", design::accent())
+    } else {
+        Span::styled(" Verdict ", design::strong())
+    };
     let block = Block::default()
-        .title(Span::styled(" Verdict ", design::strong()))
+        .title(title)
         .borders(Borders::ALL)
         .border_style(design::pressure_level(verdict.level));
-    frame.render_widget(Paragraph::new(verdict_line(verdict)).block(block), area);
+    frame.render_widget(
+        Paragraph::new(verdict_line(verdict, focused)).block(block),
+        area,
+    );
 }
 
 pub fn render_verdict_line(frame: &mut Frame, area: Rect, state: &AppState) {
     if let Some(verdict) = &state.verdict {
-        frame.render_widget(Paragraph::new(verdict_line(verdict)), area);
+        let focused = is_focused(state, &[OverviewPanel::Verdict]);
+        frame.render_widget(Paragraph::new(verdict_line(verdict, focused)), area);
     }
 }
 
 /// The pressure and activity boxes collapsed onto one line.
 pub fn render_metrics_line(frame: &mut Frame, area: Rect, state: &AppState) {
-    frame.render_widget(Paragraph::new(metrics_line(&state.health)), area);
+    let focused = is_focused(state, &[OverviewPanel::Pressure, OverviewPanel::Activity]);
+    frame.render_widget(Paragraph::new(metrics_line(&state.health, focused)), area);
 }
 
-fn metrics_line(health: &MemoryHealth) -> Line<'static> {
-    let mut spans = vec![Span::styled(" PSI ", design::dim())];
+fn metrics_line(health: &MemoryHealth, focused: bool) -> Line<'static> {
+    let mut spans = vec![focus_marker(focused), Span::styled("PSI ", design::dim())];
     match &health.pressure {
         Some(pressure) => {
             spans.push(Span::styled("some ", design::dim()));
@@ -193,19 +218,40 @@ pub fn render_boxes(frame: &mut Frame, area: Rect, state: &AppState) {
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
         .split(area);
-    render_pressure_box(frame, columns[0], &state.health);
-    render_activity_box(frame, columns[1], &state.health);
+    render_pressure_box(
+        frame,
+        columns[0],
+        &state.health,
+        is_focused(state, &[OverviewPanel::Pressure]),
+    );
+    render_activity_box(
+        frame,
+        columns[1],
+        &state.health,
+        is_focused(state, &[OverviewPanel::Activity]),
+    );
 }
 
-fn titled_box(title: &str) -> Block<'static> {
+fn titled_box(title: &str, focused: bool) -> Block<'static> {
+    let (title, border) = if focused {
+        (
+            Span::styled(format!(" \u{25b8} {title} "), design::accent()),
+            design::border_focus(),
+        )
+    } else {
+        (
+            Span::styled(format!(" {title} "), design::strong()),
+            design::dim(),
+        )
+    };
     Block::default()
-        .title(Span::styled(format!(" {title} "), design::strong()))
+        .title(title)
         .borders(Borders::ALL)
-        .border_style(design::dim())
+        .border_style(border)
 }
 
-fn render_pressure_box(frame: &mut Frame, area: Rect, health: &MemoryHealth) {
-    let block = titled_box("Pressure (PSI)");
+fn render_pressure_box(frame: &mut Frame, area: Rect, health: &MemoryHealth, focused: bool) {
+    let block = titled_box("Pressure (PSI)", focused);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -262,8 +308,8 @@ fn render_pressure_row(
     });
 }
 
-fn render_activity_box(frame: &mut Frame, area: Rect, health: &MemoryHealth) {
-    let block = titled_box("Swap activity");
+fn render_activity_box(frame: &mut Frame, area: Rect, health: &MemoryHealth, focused: bool) {
+    let block = titled_box("Swap activity", focused);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 

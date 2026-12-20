@@ -6,8 +6,9 @@ use ratatui::{
     widgets::{Axis, Block, Borders, Chart, Dataset, Gauge, GraphType, Paragraph},
 };
 
-use crate::app::{AppState, find_overflow};
+use crate::app::{AppState, OverviewPanel, find_overflow};
 use crate::platform::{SwapDevice, SwapKind};
+use crate::ui::statusbar::Hint;
 use crate::ui::{design, health};
 
 pub(super) const CHART_WINDOW_SECS: u32 = 120;
@@ -48,6 +49,10 @@ impl Density {
             Self::Minimal
         }
     }
+}
+
+pub fn hints() -> &'static [Hint] {
+    &[("j/k", "panel"), ("i", "explain")]
 }
 
 pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
@@ -141,6 +146,7 @@ fn render_gauges(frame: &mut Frame, area: Rect, state: &AppState) {
         None => ram_label,
     };
     render_usage_gauge(frame, rows[0], snapshot.ram.percent, &ram_label);
+    mark_focused_gauge(frame, rows[0], state.overview_panel == OverviewPanel::Ram);
 
     let swap_label = if snapshot.swap.total == 0 {
         " Swap  no swap configured".to_string()
@@ -154,6 +160,15 @@ fn render_gauges(frame: &mut Frame, area: Rect, state: &AppState) {
         )
     };
     render_usage_gauge(frame, rows[1], snapshot.swap.percent, &swap_label);
+    mark_focused_gauge(frame, rows[1], state.overview_panel == OverviewPanel::Swap);
+}
+
+/// Takes the first cell of the bar, keeping its colours, so the label does not move.
+fn mark_focused_gauge(frame: &mut Frame, area: Rect, focused: bool) {
+    let area = area.intersection(frame.area());
+    if focused && !area.is_empty() {
+        frame.buffer_mut()[(area.left(), area.top())].set_symbol("\u{25b8}");
+    }
 }
 
 /// Sits before the figures, so a narrow gauge cuts the percentage first and keeps the warning.

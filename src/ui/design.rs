@@ -2,6 +2,7 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 
+use crate::app::explain::NOTICEABLE_RATE_BYTES_PER_SEC;
 use crate::app::verdict::PressureLevel;
 
 /// Vertical gap between the main chrome sections (tab bar ↕ content ↕ status bar).
@@ -212,7 +213,7 @@ pub fn format_bytes(bytes: u64) -> String {
 pub fn format_rate(rate: Option<f64>) -> String {
     match rate {
         None => "-".to_string(),
-        Some(rate) if rate.abs() < 1.0 => "0 B/s".to_string(),
+        Some(rate) if rate.abs() < NOTICEABLE_RATE_BYTES_PER_SEC => "0 B/s".to_string(),
         Some(rate) => {
             let sign = if rate > 0.0 { '+' } else { '-' };
             format!("{sign}{}/s", human_bytes::human_bytes(rate.abs()))
@@ -223,8 +224,8 @@ pub fn format_rate(rate: Option<f64>) -> String {
 /// Swap growing is a warning, swap coming back to RAM is good news, the rest is plain.
 pub fn rate(bytes_per_second: Option<f64>) -> Style {
     match bytes_per_second {
-        Some(rate) if rate >= 1.0 => warning(),
-        Some(rate) if rate <= -1.0 => success(),
+        Some(rate) if rate >= NOTICEABLE_RATE_BYTES_PER_SEC => warning(),
+        Some(rate) if rate <= -NOTICEABLE_RATE_BYTES_PER_SEC => success(),
         Some(_) => body(),
         None => dim(),
     }
