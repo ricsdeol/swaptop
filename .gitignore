@@ -1,6 +1,7 @@
 /target
 .claude/settings.local.json
 .worktrees/
+.claude/worktrees/
 
 docs/handoffs/
 docs/superpowers/
