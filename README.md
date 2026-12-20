@@ -10,7 +10,7 @@ delete and create swap files.
 
 ## Features
 
-- RAM and swap gauges with a 120-second history chart
+- RAM and swap gauges with a 120-second history chart (see [docs/overview.md](docs/overview.md))
 - Per-process table (RSS, swap, CPU%) with sorting, filtering and a detail view
   with 15-minute history and `SIGTERM`
 - Swap device list (active and inactive) with `swapon`, `swapoff`, reset and delete

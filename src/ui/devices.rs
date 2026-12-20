@@ -8,38 +8,45 @@ use ratatui::{
 use crate::actions::{DeviceOpRequest, OpStatus};
 use crate::app::{AppState, ConfirmOffDelete};
 use crate::ui::design;
+use crate::ui::statusbar::Hint;
 
 pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
-    let layout = build_layout(area);
-    render_header(frame, layout[0]);
-    render_table(frame, layout[1], state);
-    render_footer(frame, layout[2], state);
+    let layout = build_layout(area, !state.capabilities.can_swap_on);
+    render_table(frame, layout[0], state);
+    if !state.capabilities.can_swap_on {
+        let warning = Paragraph::new(Span::styled(
+            "  Managed by dynamic_pager — control unavailable",
+            design::warning(),
+        ));
+        frame.render_widget(warning, layout[1]);
+    }
 }
 
-fn build_layout(area: Rect) -> std::rc::Rc<[Rect]> {
+pub fn hints() -> &'static [Hint] {
+    &[
+        ("a", "activate"),
+        ("d", "deactivate"),
+        ("r", "reset"),
+        ("n", "new swap"),
+        ("j/k", "navigate"),
+    ]
+}
+
+fn build_layout(area: Rect, show_warning: bool) -> std::rc::Rc<[Rect]> {
     Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(1), // [0] header row
-            Constraint::Min(0),    // [1] device list
-            Constraint::Length(2), // [2] footer hints
+            Constraint::Min(0),                          // [0] device list
+            Constraint::Length(u16::from(show_warning)), // [1] platform warning
         ])
-        .spacing(design::INNER_GAP)
         .split(area)
 }
 
-fn render_header(frame: &mut Frame, area: Rect) {
-    let header = Row::new(vec![
-        Cell::from("Path").style(design::column_header()),
-        Cell::from("Type").style(design::column_header()),
-        Cell::from("Total").style(design::column_header()),
-        Cell::from("Used").style(design::column_header()),
-        Cell::from("%").style(design::column_header()),
-        Cell::from("Pri").style(design::column_header()),
-        Cell::from("Status").style(design::column_header()),
-    ]);
-    let header_table = Table::new(vec![header], column_widths()).block(Block::default());
-    frame.render_widget(header_table, area);
+fn column_header() -> Row<'static> {
+    Row::new(
+        ["Path", "Type", "Total", "Used", "%", "Pri", "Status"]
+            .map(|title| Cell::from(title).style(design::column_header())),
+    )
 }
 
 fn render_table(frame: &mut Frame, area: Rect, state: &AppState) {
@@ -74,6 +81,7 @@ fn render_table(frame: &mut Frame, area: Rect, state: &AppState) {
         .collect();
 
     let table = Table::new(rows, column_widths())
+        .header(column_header())
         .block(
             Block::default()
                 .borders(Borders::ALL)
@@ -118,32 +126,6 @@ fn column_widths() -> Vec<Constraint> {
         Constraint::Length(5),  // Pri
         Constraint::Length(10), // Status
     ]
-}
-
-fn render_footer(frame: &mut Frame, area: Rect, state: &AppState) {
-    let hint_line = Line::from(vec![
-        design::key_span("a"),
-        design::description_span(" activate  "),
-        design::key_span("d"),
-        design::description_span(" deactivate  "),
-        design::key_span("r"),
-        design::description_span(" reset  "),
-        design::key_span("n"),
-        design::description_span(" new swap  "),
-        design::key_span("j/k"),
-        design::description_span(" navigate"),
-    ]);
-
-    let warning_line = if !state.capabilities.can_swap_on {
-        Line::from(Span::styled(
-            "  Managed by dynamic_pager — control unavailable",
-            design::warning(),
-        ))
-    } else {
-        Line::from("")
-    };
-
-    frame.render_widget(Paragraph::new(vec![hint_line, warning_line]), area);
 }
 
 const CONFIRM_WIDTH_PERCENT: u16 = 60;
@@ -266,26 +248,26 @@ mod tests {
     use ratatui::layout::Rect;
 
     #[test]
-    fn header_row_starts_at_top_and_is_one_line() {
+    fn the_table_fills_the_area_without_a_warning() {
         let area = Rect::new(0, 0, 120, 40);
-        let layout = build_layout(area);
-        assert_eq!(layout[0].y, 0);
-        assert_eq!(layout[0].height, 1);
+        let layout = build_layout(area, false);
+        assert_eq!(layout[0], area);
+        assert_eq!(layout[1].height, 0);
     }
 
     #[test]
-    fn footer_is_two_lines_at_bottom() {
+    fn the_warning_takes_one_line_at_the_bottom() {
         let area = Rect::new(0, 0, 120, 40);
-        let layout = build_layout(area);
-        assert_eq!(layout[2].height, 2);
-        assert_eq!(layout[2].y, area.height - 2);
+        let layout = build_layout(area, true);
+        assert_eq!(layout[0].height, 39);
+        assert_eq!(layout[1].height, 1);
+        assert_eq!(layout[1].y, area.height - 1);
     }
 
     #[test]
     fn layout_stable_on_minimal_terminal() {
-        // minimum: 1 (header) + INNER_GAP(1) + 0 (list Min) + INNER_GAP(1) + 2 (footer) = 5
-        let area = Rect::new(0, 0, 40, 5);
-        let layout = build_layout(area);
-        assert_eq!(layout[1].height, 0);
+        let layout = build_layout(Rect::new(0, 0, 40, 1), true);
+        assert_eq!(layout[0].height, 0);
+        assert_eq!(layout[1].height, 1);
     }
 }

@@ -212,12 +212,12 @@ fn render_footer(
     let lines = if confirm_kill {
         vec![Line::from(vec![
             Span::styled(format!(" Kill PID {pid}? "), design::danger()),
-            Span::styled("[y]", design::strong()),
-            Span::styled("es / ", design::dim()),
-            Span::styled("[n]", design::strong()),
-            Span::styled("o / ", design::dim()),
-            Span::styled("[Esc]", design::strong()),
-            Span::styled(" cancel", design::dim()),
+            design::key_span("y"),
+            design::description_span(" yes  "),
+            design::key_span("n"),
+            design::description_span(" no  "),
+            design::key_span("Esc"),
+            design::description_span(" cancel"),
         ])]
     } else {
         vec![
@@ -234,10 +234,10 @@ fn render_footer(
                 ),
             ]),
             Line::from(vec![
-                Span::styled(" [k]", design::strong()),
-                Span::styled(" kill  ", design::dim()),
-                Span::styled("[Esc/q]", design::strong()),
-                Span::styled(" back", design::dim()),
+                design::key_span("k"),
+                design::description_span(" kill  "),
+                design::key_span("Esc/q"),
+                design::description_span(" back"),
             ]),
             Line::from(""), // bottom margin
         ]

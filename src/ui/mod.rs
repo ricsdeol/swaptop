@@ -19,7 +19,7 @@ use ratatui::{
 use crate::app::{AppState, Overlay, Tab};
 
 pub fn render(frame: &mut Frame, state: &AppState) {
-    let layout = build_layout(frame.area());
+    let layout = build_layout(frame.area(), statusbar::height(state, frame.area().width));
 
     render_tabbar(frame, layout[0], state);
 
@@ -49,13 +49,13 @@ fn render_overlay(frame: &mut Frame, content_area: Rect, state: &AppState) {
     }
 }
 
-fn build_layout(area: Rect) -> Rc<[Rect]> {
+fn build_layout(area: Rect, status_height: u16) -> Rc<[Rect]> {
     Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(3), // [0] tab bar
-            Constraint::Min(0),    // [1] content
-            Constraint::Length(1), // [2] status bar
+            Constraint::Length(3),             // [0] tab bar
+            Constraint::Min(0),                // [1] content
+            Constraint::Length(status_height), // [2] status bar
         ])
         .spacing(design::OUTER_GAP)
         .split(area)
@@ -313,6 +313,124 @@ mod render_tests {
         let text = buffer_text(terminal.backend().buffer());
         assert!(text.contains("Deactivate /dev/sda2?"), "{text}");
         assert!(text.contains(" Confirm "), "{text}");
+    }
+
+    fn text_lines(state: &AppState, width: u16, height: u16) -> Vec<String> {
+        let terminal = draw(state, width, height);
+        buffer_text(terminal.backend().buffer())
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn line_with<'a>(lines: &'a [String], needle: &str) -> (usize, &'a str) {
+        lines
+            .iter()
+            .enumerate()
+            .find(|(_, line)| line.contains(needle))
+            .map(|(row, line)| (row, line.as_str()))
+            .unwrap_or_else(|| panic!("{needle:?} is not on screen:\n{}", lines.join("\n")))
+    }
+
+    #[test]
+    fn devices_column_header_sits_inside_the_swap_devices_block() {
+        let state = state_on(Tab::Devices, Scenario::NoOverlay);
+
+        let lines = text_lines(&state, 120, 40);
+
+        let (title_row, _) = line_with(&lines, "Swap Devices");
+        let (header_row, header) = line_with(&lines, "Path");
+        assert_eq!(header_row, title_row + 1, "{}", lines.join("\n"));
+        assert!(header.starts_with('│') && header.trim_end().ends_with('│'));
+    }
+
+    #[test]
+    fn overview_chart_legend_is_only_in_the_block_title() {
+        let state = state_on(Tab::Overview, Scenario::NoOverlay);
+
+        let lines = text_lines(&state, 120, 40);
+
+        let (title_row, title) = line_with(&lines, "Memory History");
+        assert!(
+            title.contains("━━ RAM") && title.contains("━━ Swap"),
+            "{title}"
+        );
+        let (summary_row, _) = line_with(&lines, "Devices active");
+        for line in &lines[title_row + 1..summary_row] {
+            assert!(!line.contains("RAM") && !line.contains("Swap"), "{line}");
+        }
+    }
+
+    #[test]
+    fn overview_shows_the_collecting_note_until_the_window_fills() {
+        let mut state = state_on(Tab::Overview, Scenario::NoOverlay);
+
+        let collecting = text_lines(&state, 120, 40).join("\n");
+        assert!(
+            collecting.contains("collecting… (0s of 120s)"),
+            "{collecting}"
+        );
+
+        state.start_time -= std::time::Duration::from_secs(120);
+        let full = text_lines(&state, 120, 40).join("\n");
+        assert!(!full.contains("collecting"), "{full}");
+    }
+
+    #[rstest]
+    #[case::processes(Tab::Processes, "j/k  navigate   s  sort   /  filter   Enter  details")]
+    #[case::devices(
+        Tab::Devices,
+        "a  activate   d  deactivate   r  reset   n  new swap   j/k  navigate"
+    )]
+    fn tab_and_global_hints_share_one_line_at_120_columns(
+        #[case] tab: Tab,
+        #[case] tab_hints: &str,
+    ) {
+        let state = state_on(tab, Scenario::NoOverlay);
+
+        let lines = text_lines(&state, 120, 40);
+
+        let (row, line) = line_with(&lines, tab_hints);
+        assert!(
+            line.contains("q  quit   Tab  next tab   1-3  switch tab"),
+            "{line}"
+        );
+        assert!(lines[row + 1..].iter().all(|line| line.trim().is_empty()));
+    }
+
+    #[test]
+    fn hints_wrap_onto_a_second_line_only_when_the_width_requires_it() {
+        let state = state_on(Tab::Devices, Scenario::NoOverlay);
+
+        let lines = text_lines(&state, 80, 24);
+
+        let (tab_row, _) = line_with(&lines, "navigate");
+        let (global_row, _) = line_with(&lines, "q  quit");
+        assert_eq!(global_row, tab_row + 1, "{}", lines.join("\n"));
+    }
+
+    #[test]
+    fn process_detail_hints_use_key_badges() {
+        let state = state_on(Tab::Processes, Scenario::ProcessDetail);
+
+        let terminal = draw(&state, 120, 40);
+
+        let buffer = terminal.backend().buffer();
+        assert_eq!(style_of(buffer, " k "), KEY_HINT);
+        assert_eq!(style_of(buffer, " Esc/q "), KEY_HINT);
+        let text = buffer_text(buffer);
+        assert!(!text.contains("[k]") && !text.contains("[Esc/q]"), "{text}");
+    }
+
+    #[test]
+    fn process_detail_kill_confirmation_uses_key_badges() {
+        let state = state_on(Tab::Processes, Scenario::ProcessDetailConfirmingKill);
+
+        let terminal = draw(&state, 120, 40);
+
+        let buffer = terminal.backend().buffer();
+        assert_eq!(style_of(buffer, " y "), KEY_HINT);
+        assert_eq!(style_of(buffer, " n "), KEY_HINT);
     }
 
     #[test]

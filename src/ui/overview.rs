@@ -107,8 +107,7 @@ fn filled_columns(width: u16, ratio: f64) -> u16 {
 fn render_chart(frame: &mut Frame, area: Rect, state: &AppState) {
     let now_secs = state.start_time.elapsed().as_secs_f64();
 
-    // Show a rolling 120-second window
-    let window = 120.0_f64;
+    let window = f64::from(CHART_WINDOW_SECS);
     let x_max = now_secs.max(window);
     let x_min = (x_max - window).max(0.0);
 
@@ -120,13 +119,11 @@ fn render_chart(frame: &mut Frame, area: Rect, state: &AppState) {
     );
     let mut datasets = vec![
         Dataset::default()
-            .name("RAM")
             .marker(symbols::Marker::Braille)
             .graph_type(GraphType::Line)
             .style(design::ram_series())
             .data(state.ram_history.points()),
         Dataset::default()
-            .name("Swap")
             .marker(symbols::Marker::Braille)
             .graph_type(GraphType::Line)
             .style(design::swap_series())
@@ -147,22 +144,7 @@ fn render_chart(frame: &mut Frame, area: Rect, state: &AppState) {
     };
 
     let chart = Chart::new(datasets)
-        .block(
-            Block::default()
-                .title(Line::from(vec![
-                    Span::raw(" "),
-                    Span::styled("Memory History", design::strong()),
-                    Span::raw("  "),
-                    Span::styled("━━", design::ram_series()),
-                    Span::styled(" RAM  ", design::ram_series()),
-                    Span::styled("━━", design::swap_series()),
-                    Span::styled(" Swap  ", design::swap_series()),
-                    Span::styled("━━", design::overlap_series()),
-                    Span::styled(" RAM = Swap ", design::overlap_series()),
-                ]))
-                .borders(Borders::ALL)
-                .border_style(design::dim()),
-        )
+        .block(chart_block())
         .x_axis(
             Axis::default()
                 .style(design::dim())
@@ -183,7 +165,50 @@ fn render_chart(frame: &mut Frame, area: Rect, state: &AppState) {
                 ]),
         );
 
+    let inner = chart_block().inner(area);
     frame.render_widget(chart, area);
+    if now_secs < window {
+        render_collecting_note(frame, inner, now_secs);
+    }
+}
+
+/// The note sits mid-height on the right, where the history has not reached yet.
+fn render_collecting_note(frame: &mut Frame, inner: Rect, now_secs: f64) {
+    let note = format!(
+        "collecting… ({}s of {CHART_WINDOW_SECS}s) ",
+        now_secs.floor()
+    );
+    let note_width = u16::try_from(note.chars().count()).unwrap_or(u16::MAX);
+    if inner.width < note_width.saturating_mul(2) || inner.height < 3 {
+        return;
+    }
+    let note_area = Rect::new(
+        inner.right() - note_width,
+        inner.top() + inner.height / 2,
+        note_width,
+        1,
+    );
+    frame.render_widget(Paragraph::new(note).style(design::dim()), note_area);
+}
+
+/// Seconds of history the chart shows, and the target of the "collecting" note.
+const CHART_WINDOW_SECS: u32 = 120;
+
+fn chart_block() -> Block<'static> {
+    Block::default()
+        .title(Line::from(vec![
+            Span::raw(" "),
+            Span::styled("Memory History", design::strong()),
+            Span::raw("  "),
+            Span::styled("━━", design::ram_series()),
+            Span::styled(" RAM  ", design::ram_series()),
+            Span::styled("━━", design::swap_series()),
+            Span::styled(" Swap  ", design::swap_series()),
+            Span::styled("━━", design::overlap_series()),
+            Span::styled(" RAM = Swap ", design::overlap_series()),
+        ]))
+        .borders(Borders::ALL)
+        .border_style(design::dim())
 }
 
 /// Rows taken by the chart's borders and its x axis line and labels.
