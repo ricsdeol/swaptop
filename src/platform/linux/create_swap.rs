@@ -445,10 +445,15 @@ pub(super) fn check_target_file(path: &Path) -> Result<TargetFileCheck> {
     }
 }
 
+/// Bytes a non-root user could still write under `directory`: the figure both the refusal and
+/// the wizard's hint go by.
+pub(super) fn available_bytes(directory: &Path) -> io::Result<u64> {
+    let stat = nix::sys::statvfs::statvfs(directory).map_err(io::Error::from)?;
+    Ok(stat.blocks_available().saturating_mul(stat.fragment_size()))
+}
+
 fn check_disk_space(parent: &Path, needed: u64) -> Result<()> {
-    let stat = nix::sys::statvfs::statvfs(parent)
-        .map_err(|errno| PlatformError::FreeSpace(errno.into()))?;
-    let available = stat.blocks_available().saturating_mul(stat.fragment_size());
+    let available = available_bytes(parent).map_err(PlatformError::FreeSpace)?;
     let required = required_space(needed);
     if available >= required {
         Ok(())

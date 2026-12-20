@@ -264,7 +264,7 @@ The form answers three questions while you type, to the right of the fields:
 The suggestion, in whole GiB, is a starting point and not a measurement:
 
 - with an active zram: a quarter of the RAM, at least 1 GiB and at most 4 GiB (only the overflow needs room);
-- without zram, RAM up to 2 GiB: twice the RAM; up to 8 GiB: the RAM; above that, a quarter of it between 4 and 16 GiB (hibernation needs the whole RAM);
+- without zram, RAM up to 2 GiB: twice the RAM; up to 8 GiB: the RAM; above that, a quarter of it between 8 and 16 GiB (hibernation needs the whole RAM);
 - then cut to what fits in the free space with the 10% margin. When no whole GiB fits the hint says so.
 
 While the Size field is focused, the reason of the suggestion is written under the
@@ -284,31 +284,34 @@ whole file was written. swaptop never runs `chattr +C` itself (see
 "created with nodatacow" is a refusal plus the instruction instead. When the attribute
 cannot be read the form warns and does not refuse.
 
-"On boot" shows the exact line it will append, for example
-`+ /swap1  none  swap  defaults,pri=0  0  0`. The line is written after the swap file
-is created, whether or not "activate after creation" is ticked, and also when the
-wizard only activates a swap file that was already there. A file that already has a line
-in any form counts as done.
+"On boot" shows the line it would add when no matching fstab entry exists, for example
+`+ /swap1  none  swap  defaults,pri=0  0  0`. The preview is shown only for a path and a
+priority the wizard accepts. The line is written after the swap file is created, whether
+or not "activate after creation" is ticked, and also when the wizard only activates a
+swap file that was already there. A file that already has a line, written in any form, is
+left unchanged and counts as done.
 
 ## Swap at boot
 
 The Boot column and the details come from three places, read without root. The first
-match wins.
+match wins. Facts used for the rules below: systemd.swap(5) for `noauto`, systemd.unit(5)
+for the unit load path and masking, zram-generator.conf(5) for the configuration paths.
 
 | Origin | How it is found |
 |--------|-----------------|
-| `fstab ✓` | A swap line of `/etc/fstab` whose spec leads to the device: the path itself, a symlink to it (`/dev/disk/by-uuid/...`), or `UUID=`, `LABEL=`, `PARTUUID=`, `PARTLABEL=` resolved through `/dev/disk/by-*`. Read on every collection |
-| `zram-gen` | A zram device named by a `[zramN]` section of `zram-generator.conf` (`/etc/systemd`, `/run/systemd` or `/usr/lib/systemd`, the first main file plus its `.conf.d` drop-ins), when the generator binary is installed |
-| `systemd` | An enabled `.swap` unit in `/etc/systemd/system`, `/run/systemd/system`, `/usr/lib/systemd/system` or `/lib/systemd/system` whose `What=` is the device |
-| `✗ lost` | An active device none of the above brings back (not shown for a zram: swaptop cannot trace how it is created, and it is not listed in fstab) |
+| `fstab ✓` | A swap line of `/etc/fstab` without `noauto` (systemd.swap(5): such a line is not brought up at boot) whose spec leads to the device: the path itself, a symlink to it (`/dev/disk/by-uuid/...`), or `UUID=`, `LABEL=`, `PARTUUID=`, `PARTLABEL=` resolved through `/dev/disk/by-*`. Read on every collection |
+| `zram-gen` | A zram device named by a `[zramN]` section of `zram-generator.conf` (zram-generator.conf(5): `/etc/systemd`, `/run/systemd`, `/usr/local/lib/systemd` or `/usr/lib/systemd`, the first main file found plus the `.conf.d` drop-ins, where a file name in a higher directory hides the same name below it, so a symlink to `/dev/null` turns a vendor drop-in off), when the generator binary is installed |
+| `systemd` | An enabled `.swap` unit whose `What=` is the device, searched in the load path of systemd.unit(5): `/etc/systemd/system`, `/run/systemd/system`, `/usr/local/lib/systemd/system`, `/usr/lib/systemd/system` (and `/lib`). The first directory with a unit of that name wins, and an empty unit or a symlink to `/dev/null` is a mask that hides the ones below it |
+| `✗ lost` | An active disk partition or swap file none of the above brings back |
+| `?` | An active zram none of the above explains. Distributions have their own ways to create one, so swaptop does not claim it will be lost: the details say `Not in /etc/fstab or the zram-generator configuration: swaptop cannot tell how this zram starts at boot.` |
 
 The units under `/run/systemd/generator` are not counted: they are made from fstab and
 from zram-generator, which are read directly. The unit and generator scan is cached for
 15 seconds; fstab is read every second, so editing it by hand shows up at once.
 
 `b` only touches `/etc/fstab`. On a device that comes from zram-generator or a unit it
-says so and does nothing, and on a zram nothing lists it refuses, because a zram line in
-fstab would fail at boot.
+says so and does nothing, and on a zram nothing lists it refuses, because swaptop cannot
+tell how a zram starts at boot and a zram line in fstab would not recreate the device.
 
 ### Safety rules of the fstab edit
 

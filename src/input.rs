@@ -228,7 +228,9 @@ fn process_detail_key(code: KeyCode, pid: u32, confirm_kill: bool) -> Option<Act
 fn confirm_off_delete_key(code: KeyCode, confirm: &ConfirmOffDelete) -> Option<Action> {
     match code {
         KeyCode::Char(' ') => Some(Action::ToggleConfirmDeleteFile),
-        KeyCode::Char('f') => Some(Action::ToggleConfirmRemoveFstabLine),
+        KeyCode::Char('f') if confirm.delete_file && confirm.fstab_line.is_some() => {
+            Some(Action::ToggleConfirmRemoveFstabLine)
+        }
         KeyCode::Char('c') | KeyCode::Enter => {
             let remove_fstab_line = confirm.fstab_line.is_some() && confirm.remove_fstab_line;
             let kind = match (confirm.delete_file, confirm.active, remove_fstab_line) {
@@ -1129,6 +1131,23 @@ mod tests {
         let action = resolve_key(key(KeyCode::Char('c')), &key_context);
 
         assert_eq!(kind_of(action), Some(DeviceOpKind::OffAndDelete));
+    }
+
+    #[test]
+    fn f_does_nothing_while_the_file_is_not_going_to_be_deleted() {
+        let mut key_context = off_delete_with_fstab_line(true, true);
+        if let OverlayContext::ConfirmOffDelete(confirm) = &mut key_context.overlay {
+            confirm.delete_file = false;
+        }
+
+        assert!(resolve_key(key(KeyCode::Char('f')), &key_context).is_none());
+    }
+
+    #[test]
+    fn f_does_nothing_for_a_file_without_a_line() {
+        let key_context = make_off_delete_key_context(true, true);
+
+        assert!(resolve_key(key(KeyCode::Char('f')), &key_context).is_none());
     }
 
     #[test]

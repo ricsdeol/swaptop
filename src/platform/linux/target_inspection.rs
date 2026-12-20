@@ -3,7 +3,9 @@
 
 use std::path::Path;
 
-use super::create_swap::{Filesystem, TargetFileCheck, check_target_file, detect_filesystem};
+use super::create_swap::{
+    Filesystem, TargetFileCheck, available_bytes, check_target_file, detect_filesystem,
+};
 use super::swap_syscalls::directory_is_nodatacow;
 use crate::platform::{ExistingTarget, PlatformError, TargetInspection};
 
@@ -19,7 +21,7 @@ pub(super) fn inspect(path_text: &str, mounts: &str) -> TargetInspection {
     if !inspection.directory_exists {
         return inspection;
     }
-    inspection.free_bytes = free_bytes(directory);
+    inspection.free_bytes = available_bytes(directory).ok();
     if let Filesystem::Named(name) = detect_filesystem(mounts, path) {
         if name == "btrfs" {
             inspection.btrfs_nodatacow = directory_is_nodatacow(directory).ok();
@@ -30,14 +32,9 @@ pub(super) fn inspect(path_text: &str, mounts: &str) -> TargetInspection {
         Ok(TargetFileCheck::DoesNotExist) => ExistingTarget::Missing,
         Ok(TargetFileCheck::AlreadySwap { .. }) => ExistingTarget::SwapFile,
         Err(PlatformError::TargetNotSwap | PlatformError::TargetIsSymlink) => ExistingTarget::Other,
-        Err(_) => ExistingTarget::Missing,
+        Err(_) => ExistingTarget::Other,
     };
     inspection
-}
-
-fn free_bytes(directory: &Path) -> Option<u64> {
-    let stat = nix::sys::statvfs::statvfs(directory).ok()?;
-    Some(stat.blocks_available().saturating_mul(stat.fragment_size()))
 }
 
 #[cfg(test)]

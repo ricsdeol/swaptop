@@ -18,7 +18,7 @@ Um swap file criado pelo wizard some do swap no próximo reboot, a menos que alg
 - **O arquivo é relido logo antes de editar**, então um diff confirmado minutos antes é conferido contra o conteúdo de agora.
 - **Backup uma vez por sessão.** A primeira alteração da sessão salva o arquivo como estava em `/etc/fstab.swaptop.bak` (também de forma atômica, com o mesmo dono e modo). As alterações seguintes da mesma sessão mantêm esse backup, e uma sessão nova o sobrescreve com o arquivo que encontrou. A confirmação mostra o caminho do backup.
 - **Quando se apaga o arquivo de swap, a linha sai antes do arquivo.** A ordem é `swapoff`, linha, arquivo. Depois do `unlink` o caminho não resolve mais, e uma linha escrita por um symlink não seria encontrada. Se a linha não puder ser removida, o arquivo fica e a mensagem diz isso. O contrário deixaria uma linha órfã e o próximo boot esperando.
-- **As outras origens são só leitura.** A unit `.swap` e o zram-generator aparecem na coluna Boot (`systemd`, `zram-gen`) e o `b` recusa mexer neles, dizendo quem os cria. As units em `/run/systemd/generator` não contam como origem: elas são geradas a partir do próprio fstab e da configuração do zram-generator, que são lidos diretamente. Um zram não é listado no fstab, e uma linha para `/dev/zram0` falharia no boot.
+- **As outras origens são só leitura.** A unit `.swap` e o zram-generator aparecem na coluna Boot (`systemd`, `zram-gen`) e o `b` recusa mexer neles, dizendo quem os cria. As units em `/run/systemd/generator` não contam como origem: elas são geradas a partir do próprio fstab e da configuração do zram-generator, que são lidos diretamente. Um zram que nenhuma origem explica aparece como `?`, nunca como `✗ lost`, porque cada distribuição tem o seu jeito de criá-lo, e o `b` o recusa: uma linha para `/dev/zram0` não recriaria o device.
 
 ## Alternativas descartadas
 
@@ -32,6 +32,6 @@ Um swap file criado pelo wizard some do swap no próximo reboot, a menos que alg
 
 - Ler a origem de boot de todos os devices custa uma leitura pequena do `/etc/fstab` por coleta, mais uma varredura de units e do zram-generator guardada por 15 segundos.
 - Uma partição listada por UUID aparece como `fstab ✓` e pode ser removida com `b`, mas a linha nova de uma partição nomeia o caminho, que pode mudar em máquinas com discos removíveis.
-- Um swap ativo ligado por outra ferramenta (`dphys-swapfile`, scripts de `rc.local`) aparece como `✗ lost` mesmo voltando sozinho, porque o swaptop só conhece as três origens acima.
+- Um swap em disco ou arquivo ligado por outra ferramenta (`dphys-swapfile`, scripts de `rc.local`) aparece como `✗ lost` mesmo voltando sozinho, porque o swaptop só conhece as três origens acima.
 - O wizard não consegue garantir que um diretório btrfs seja `nodatacow` (ver ADR 0001): lê o atributo e recusa a criação quando o diretório é copy-on-write, mas não o define.
 - Os testes apontam o `LinuxBackend` para um fstab dentro de um `TempDir` (`with_fstab_path`), então nenhum teste toca o `/etc/fstab` real.

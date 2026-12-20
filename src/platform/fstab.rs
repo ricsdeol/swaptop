@@ -42,11 +42,23 @@ impl FsSpec {
         } else if let Some(value) = tagged("PARTLABEL=") {
             Self::PartLabel(value)
         } else if decoded.first() == Some(&b'/') {
-            Self::Path(PathBuf::from(text.as_ref()))
+            Self::Path(path_from_bytes(&decoded))
         } else {
             Self::Other(text.into_owned())
         }
     }
+}
+
+/// The bytes of a path, as `/proc/swaps` gives them. Off Unix there is no such thing as raw
+/// path bytes, and the text is as close as it gets.
+fn path_from_bytes(bytes: &[u8]) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
+    }
+    #[cfg(not(unix))]
+    PathBuf::from(String::from_utf8_lossy(bytes).as_ref())
 }
 
 /// A swap line of the file: where it sits, how it reads and how it names its device.
@@ -57,6 +69,16 @@ pub struct SwapEntry {
     /// The line as written, without the newline.
     pub text: String,
     pub spec: FsSpec,
+    /// The fourth field, `defaults` when the line stops before it.
+    pub options: String,
+}
+
+impl SwapEntry {
+    /// `noauto` keeps the swap out of the boot (systemd.swap(5)): the line is there, but
+    /// nothing is brought up from it.
+    pub fn starts_at_boot(&self) -> bool {
+        !self.options.split(',').any(|option| option == "noauto")
+    }
 }
 
 /// The device an edit is about: the path as swaptop lists it and where that path leads now.
@@ -121,6 +143,10 @@ fn parse_line(line: &[u8], range: Range<usize>) -> Option<SwapEntry> {
     if fields.next()? != b"swap" {
         return None;
     }
+    let options = fields.next().map_or_else(
+        || "defaults".to_string(),
+        |field| String::from_utf8_lossy(field).into_owned(),
+    );
     let text = String::from_utf8_lossy(line)
         .trim_end_matches(['\n', '\r'])
         .to_string();
@@ -128,6 +154,7 @@ fn parse_line(line: &[u8], range: Range<usize>) -> Option<SwapEntry> {
         range,
         text,
         spec: FsSpec::parse(spec_field),
+        options,
     })
 }
 
@@ -161,10 +188,7 @@ pub fn swap_line(path: &Path, priority: Option<i16>) -> Result<String, FstabRefu
             reason: "it has control characters",
         });
     }
-    let escaped = text
-        .replace('\\', "\\134")
-        .replace(' ', "\\040")
-        .replace('\t', "\\011");
+    let escaped = text.replace('\\', "\\134").replace(' ', "\\040");
     let options = match priority.filter(|priority| *priority >= 0) {
         Some(priority) => format!("defaults,pri={priority}"),
         None => "defaults".to_string(),
@@ -182,6 +206,11 @@ pub fn with_swap_entry(
     let line = swap_line(&device.path, priority)?;
     let entries = parse(content);
     let present = entries_for(&entries, device, resolve);
+    if present.len() > 1 {
+        return Err(FstabRefusal::Ambiguous {
+            count: present.len(),
+        });
+    }
     if let Some(entry) = present.first() {
         let same_spec = present
             .iter()
@@ -722,5 +751,52 @@ mod tests {
     )]
     fn refusals_say_what_to_do_by_hand(#[case] refusal: FstabRefusal, #[case] expected: &str) {
         assert_eq!(refusal.to_string(), expected);
+    }
+
+    #[test]
+    fn adding_a_device_that_two_lines_name_is_refused_as_ambiguous() {
+        let result = with_swap_entry(
+            b"/swap1 none swap sw 0 0\n/swap1 none swap defaults 0 0\n",
+            &device("/swap1"),
+            None,
+            &nothing_resolves,
+        );
+
+        assert_eq!(result, Err(FstabRefusal::Ambiguous { count: 2 }));
+    }
+
+    #[rstest]
+    #[case::plain("/swap1 none swap sw 0 0\n", true)]
+    #[case::no_options_field("/swap1 none swap\n", true)]
+    #[case::noauto("/swap1 none swap noauto,sw 0 0\n", false)]
+    #[case::noauto_last("/swap1 none swap sw,noauto 0 0\n", false)]
+    #[case::nofail_still_boots("/swap1 none swap sw,nofail 0 0\n", true)]
+    #[case::a_value_that_only_contains_the_word("/swap1 none swap x-noautomatic 0 0\n", true)]
+    fn noauto_keeps_a_line_out_of_the_boot(#[case] content: &str, #[case] expected: bool) {
+        let entries = parse(content.as_bytes());
+
+        assert_eq!(entries[0].starts_at_boot(), expected);
+    }
+
+    #[test]
+    fn the_options_default_when_the_line_stops_before_them() {
+        assert_eq!(parse(b"/swap1 none swap\n")[0].options, "defaults");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_is_not_utf8_still_matches_its_device() {
+        use std::os::unix::ffi::OsStrExt;
+        let raw = b"/swap/caf\xe9";
+        let key = DeviceKey {
+            path: PathBuf::from(std::ffi::OsStr::from_bytes(raw)),
+            canonical: PathBuf::from(std::ffi::OsStr::from_bytes(raw)),
+        };
+        let mut content = raw.to_vec();
+        content.extend_from_slice(b" none swap sw 0 0\n");
+
+        let edited = without_swap_entry(&content, &key, &nothing_resolves).unwrap();
+
+        assert!(edited.is_empty());
     }
 }

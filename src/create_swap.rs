@@ -215,6 +215,9 @@ impl TargetHints {
     pub fn accept(&mut self, inspection: TargetInspection, current_path: &str) {
         if inspection.path == current_path {
             self.inspection = Some(inspection);
+        } else if self.requested.as_deref() == Some(inspection.path.as_str()) {
+            // Typing came back to that path: it has to be asked about again.
+            self.requested = None;
         }
     }
 
@@ -395,6 +398,7 @@ mod tests {
     fn steps_with(statuses: &[StepStatus]) -> Vec<CreateSwapStep> {
         StepId::ALL
             .into_iter()
+            .filter(|id| *id != StepId::Fstab)
             .zip(statuses.iter().cloned())
             .map(|(id, status)| CreateSwapStep { id, status })
             .collect()
@@ -533,6 +537,26 @@ mod tests {
         hints.accept(found("/swap"), "/swap");
         assert!(hints.exact("/swap").is_some());
         assert!(hints.exact("/swap2").is_none());
+    }
+
+    #[test]
+    fn a_dropped_answer_for_the_requested_path_lets_it_be_asked_again() {
+        let mut hints = TargetHints::default();
+        let edited_at = Instant::now();
+        hints.path_edited(edited_at);
+        assert!(
+            hints
+                .due_request("/swap", edited_at + Duration::from_secs(1))
+                .is_some()
+        );
+
+        hints.accept(found("/swap"), "/other");
+        hints.path_edited(edited_at + Duration::from_secs(2));
+
+        assert_eq!(
+            hints.due_request("/swap", edited_at + Duration::from_secs(3)),
+            Some("/swap".to_string())
+        );
     }
 
     #[test]

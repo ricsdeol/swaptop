@@ -11,9 +11,15 @@ pub enum BootStatus<'a> {
     From(&'a BootOrigin),
     /// Active now and listed nowhere: it will not be there after a reboot.
     Lost,
-    /// Nothing is expected to bring it up: an inactive device, or a zram swaptop cannot trace.
+    /// An active zram nothing swaptop knows brings up. Distros have their own ways to create
+    /// one, so it is not called lost.
+    Untraced,
+    /// Nothing is expected to bring it up: an inactive device.
     NotListed,
 }
+
+const ZRAM_NOT_LISTED: &str =
+    "A zram device is not listed in /etc/fstab: swaptop cannot tell how it starts at boot";
 
 impl AppState {
     pub fn boot_status(&self, device: &SwapDevice) -> BootStatus<'_> {
@@ -22,7 +28,8 @@ impl AppState {
         };
         match origins.get(&device.path) {
             Some(origin) => BootStatus::From(origin),
-            None if device.active && device.kind != SwapKind::Zram => BootStatus::Lost,
+            None if device.active && device.kind == SwapKind::Zram => BootStatus::Untraced,
+            None if device.active => BootStatus::Lost,
             None => BootStatus::NotListed,
         }
     }
@@ -63,10 +70,12 @@ impl AppState {
             BootStatus::From(BootOrigin::SystemdUnit { unit }) => Err(format!(
                 "Started at boot by {unit}: swaptop only edits /etc/fstab"
             )),
-            BootStatus::NotListed | BootStatus::Lost if device.kind == SwapKind::Zram => {
-                Err("A zram device is created at boot, not listed in /etc/fstab".to_string())
+            BootStatus::Untraced | BootStatus::NotListed | BootStatus::Lost
+                if device.kind == SwapKind::Zram =>
+            {
+                Err(ZRAM_NOT_LISTED.to_string())
             }
-            BootStatus::NotListed | BootStatus::Lost => {
+            BootStatus::Untraced | BootStatus::NotListed | BootStatus::Lost => {
                 let priority = device.active.then_some(device.priority);
                 fstab::swap_line(&device.path, priority).map_err(|refusal| refusal.to_string())?;
                 Ok(request(DeviceOpKind::AddToFstab, priority))
@@ -98,7 +107,7 @@ mod tests {
             .iter()
             .map(|(path, origin)| (PathBuf::from(path), origin.clone()))
             .collect();
-        state.handle_action(Action::UpdateBootOrigins(origins));
+        state.handle_action(Action::UpdateBootOrigins(Some(origins)));
         state
     }
 
@@ -163,13 +172,10 @@ mod tests {
     }
 
     #[test]
-    fn a_zram_nothing_lists_is_never_called_lost() {
+    fn an_active_zram_nothing_lists_is_untraced_not_lost() {
         let state = state_with(vec![zram("/dev/zram1")], &[]);
 
-        assert_eq!(
-            state.boot_status(&zram("/dev/zram1")),
-            BootStatus::NotListed
-        );
+        assert_eq!(state.boot_status(&zram("/dev/zram1")), BootStatus::Untraced);
     }
 
     #[test]
@@ -270,10 +276,7 @@ mod tests {
         state.handle_action(Action::RequestBootEntry);
 
         assert!(pending(&state).is_none());
-        assert_eq!(
-            error_of(&state),
-            Some("A zram device is created at boot, not listed in /etc/fstab")
-        );
+        assert_eq!(error_of(&state), Some(ZRAM_NOT_LISTED));
     }
 
     #[test]

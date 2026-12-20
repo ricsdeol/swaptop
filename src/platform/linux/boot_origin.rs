@@ -53,13 +53,23 @@ impl SystemdLayout {
     pub(super) fn system() -> Self {
         let paths = |list: &[&str]| list.iter().map(PathBuf::from).collect();
         Self {
+            // The load path of systemd.unit(5), highest precedence first (`/lib` is the
+            // usr-merge alias of `/usr/lib`).
             unit_dirs: paths(&[
                 "/etc/systemd/system",
                 "/run/systemd/system",
+                "/usr/local/lib/systemd/system",
                 "/usr/lib/systemd/system",
                 "/lib/systemd/system",
             ]),
-            zram_config_dirs: paths(&["/etc/systemd", "/run/systemd", "/usr/lib/systemd"]),
+            // zram-generator.conf(5) lists the four; the local administrator's /etc overrides
+            // what packages install under /usr/lib.
+            zram_config_dirs: paths(&[
+                "/etc/systemd",
+                "/run/systemd",
+                "/usr/local/lib/systemd",
+                "/usr/lib/systemd",
+            ]),
             zram_generator_binaries: paths(&[
                 "/usr/lib/systemd/system-generators/zram-generator",
                 "/lib/systemd/system-generators/zram-generator",
@@ -91,14 +101,17 @@ pub(super) fn read_unit_sources(layout: &SystemdLayout) -> UnitSources {
 
 fn read_swap_units(layout: &SystemdLayout) -> Vec<SwapUnit> {
     let mut units: Vec<SwapUnit> = Vec::new();
+    // systemd.unit(5): the first directory with a unit of that name wins, and that includes
+    // a mask (an empty file or a symlink to /dev/null), which hides the ones further down.
+    let mut seen_names: HashSet<String> = HashSet::new();
     for directory in &layout.unit_dirs {
         let Ok(entries) = std::fs::read_dir(directory) else {
             continue;
         };
         for entry in entries.filter_map(|entry| entry.ok()) {
             let name = entry.file_name().to_string_lossy().into_owned();
-            // The first directory with a unit of that name masks the later ones.
-            if !name.ends_with(".swap") || units.iter().any(|unit| unit.name == name) {
+            if !name.ends_with(".swap") || name.starts_with('.') || !seen_names.insert(name.clone())
+            {
                 continue;
             }
             let Some(what) = std::fs::read_to_string(entry.path())
@@ -153,7 +166,9 @@ fn read_zram_devices(layout: &SystemdLayout) -> HashSet<String> {
         return HashSet::new();
     }
     let mut devices = HashSet::new();
-    // The first main file wins, as the generator itself does; drop-ins only add sections.
+    // The main file is the first found, highest precedence first. Drop-ins are told apart by
+    // file name, and a name in a higher directory hides the same name below it, so an
+    // administrator's symlink to /dev/null (read as empty) turns a vendor drop-in off.
     let main_file = layout
         .zram_config_dirs
         .iter()
@@ -164,11 +179,19 @@ fn read_zram_devices(layout: &SystemdLayout) -> HashSet<String> {
             .iter()
             .flat_map(|content| parse_zram_sections(content)),
     );
+    let mut seen_names: HashSet<std::ffi::OsString> = HashSet::new();
     for directory in &layout.zram_config_dirs {
         let Ok(entries) = std::fs::read_dir(directory.join("zram-generator.conf.d")) else {
             continue;
         };
         for entry in entries.filter_map(|entry| entry.ok()) {
+            let is_conf = entry
+                .path()
+                .extension()
+                .is_some_and(|extension| extension == "conf");
+            if !is_conf || !seen_names.insert(entry.file_name()) {
+                continue;
+            }
             if let Ok(content) = std::fs::read_to_string(entry.path()) {
                 devices.extend(parse_zram_sections(&content));
             }
@@ -204,7 +227,8 @@ pub(super) fn origins(
         .filter_map(|device| {
             let key = device_key(&device.path);
             let origin = fstab::entries_for(&fstab_entries, &key, &resolve_spec)
-                .first()
+                .into_iter()
+                .find(|entry| entry.starts_at_boot())
                 .map(|entry| BootOrigin::Fstab {
                     line: entry.text.clone(),
                 })
@@ -405,8 +429,12 @@ zram-size = 6144
 
     fn layout_in(root: &TempDir) -> SystemdLayout {
         SystemdLayout {
-            unit_dirs: vec![root.join("etc/system"), root.join("lib/system")],
-            zram_config_dirs: vec![root.join("etc"), root.join("lib")],
+            unit_dirs: vec![
+                root.join("etc/system"),
+                root.join("local/system"),
+                root.join("lib/system"),
+            ],
+            zram_config_dirs: vec![root.join("etc"), root.join("local"), root.join("lib")],
             zram_generator_binaries: vec![root.join("generator")],
         }
     }
@@ -507,5 +535,111 @@ zram-size = 6144
         assert_eq!(resolve_disk_link("by-uuid", "../../etc/passwd"), None);
         assert_eq!(resolve_disk_link("by-uuid", ""), None);
         assert_eq!(resolve_spec(&FsSpec::Other("ID=x".into())), None);
+    }
+
+    fn enable(root: &TempDir, directory: &str, unit: &str) {
+        let wants = root.join(&format!("{directory}/swap.target.wants"));
+        std::fs::create_dir_all(&wants).unwrap();
+        std::os::unix::fs::symlink(root.join(&format!("{directory}/{unit}")), wants.join(unit))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_unit_under_usr_local_lib_counts() {
+        let root = TempDir::new();
+        write(&root.join("local/system/l.swap"), "[Swap]\nWhat=/local\n");
+        enable(&root, "local/system", "l.swap");
+
+        let found = read_swap_units(&layout_in(&root));
+
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].what, PathBuf::from("/local"));
+    }
+
+    #[test]
+    fn usr_local_lib_wins_over_usr_lib_for_the_same_name() {
+        let root = TempDir::new();
+        write(&root.join("local/system/a.swap"), "[Swap]\nWhat=/local\n");
+        write(&root.join("lib/system/a.swap"), "[Swap]\nWhat=/lib\n");
+        enable(&root, "lib/system", "a.swap");
+
+        let found = read_swap_units(&layout_in(&root));
+
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].what, PathBuf::from("/local"));
+    }
+
+    #[test]
+    fn an_empty_unit_masks_the_one_below_it() {
+        let root = TempDir::new();
+        write(&root.join("etc/system/a.swap"), "");
+        write(&root.join("lib/system/a.swap"), "[Swap]\nWhat=/vendor\n");
+        enable(&root, "lib/system", "a.swap");
+
+        assert!(read_swap_units(&layout_in(&root)).is_empty());
+    }
+
+    #[test]
+    fn a_symlink_to_dev_null_masks_the_unit_below_it() {
+        let root = TempDir::new();
+        std::fs::create_dir_all(root.join("etc/system")).unwrap();
+        std::os::unix::fs::symlink("/dev/null", root.join("etc/system/a.swap")).unwrap();
+        write(&root.join("lib/system/a.swap"), "[Swap]\nWhat=/vendor\n");
+        enable(&root, "lib/system", "a.swap");
+
+        assert!(read_swap_units(&layout_in(&root)).is_empty());
+    }
+
+    #[test]
+    fn a_zram_drop_in_masked_with_dev_null_adds_no_device() {
+        let root = TempDir::new();
+        write(&root.join("generator"), "");
+        write(
+            &root.join("lib/zram-generator.conf.d/90-vendor.conf"),
+            "[zram3]\n",
+        );
+        write(
+            &root.join("lib/zram-generator.conf.d/50-keep.conf"),
+            "[zram4]\n",
+        );
+        std::fs::create_dir_all(root.join("etc/zram-generator.conf.d")).unwrap();
+        std::os::unix::fs::symlink(
+            "/dev/null",
+            root.join("etc/zram-generator.conf.d/90-vendor.conf"),
+        )
+        .unwrap();
+
+        let devices = read_zram_devices(&layout_in(&root));
+
+        assert_eq!(devices, ["zram4".to_string()].into_iter().collect());
+    }
+
+    #[test]
+    fn a_zram_config_under_usr_local_lib_counts() {
+        let root = TempDir::new();
+        write(&root.join("generator"), "");
+        write(&root.join("local/zram-generator.conf"), "[zram0]\n");
+
+        assert_eq!(
+            read_zram_devices(&layout_in(&root)),
+            ["zram0".to_string()].into_iter().collect()
+        );
+    }
+
+    #[test]
+    fn a_noauto_line_is_not_a_boot_origin_but_a_plain_one_beside_it_is() {
+        let devices = [
+            device("/swap1", SwapKind::File),
+            device("/swap2", SwapKind::File),
+        ];
+
+        let found = origins(
+            &devices,
+            b"/swap1 none swap noauto,sw 0 0\n/swap2 none swap sw 0 0\n",
+            &UnitSources::default(),
+        );
+
+        assert!(!found.contains_key(&PathBuf::from("/swap1")));
+        assert!(found.contains_key(&PathBuf::from("/swap2")));
     }
 }

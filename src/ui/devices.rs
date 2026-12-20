@@ -231,6 +231,7 @@ fn boot_cell<'a>(device: &SwapDevice, state: &AppState) -> Cell<'a> {
         BootStatus::From(BootOrigin::ZramGenerator) => Cell::from(ZRAM_GENERATOR_LABEL),
         BootStatus::From(BootOrigin::SystemdUnit { .. }) => Cell::from(SYSTEMD_LABEL),
         BootStatus::Lost => Cell::from(LOST_LABEL).style(design::danger()),
+        BootStatus::Untraced => Cell::from(UNTRACED_LABEL).style(design::warning()),
         BootStatus::Unknown | BootStatus::NotListed => {
             Cell::from(NOT_AVAILABLE).style(design::dim())
         }
@@ -241,6 +242,7 @@ const FSTAB_LABEL: &str = "fstab ✓";
 const ZRAM_GENERATOR_LABEL: &str = "zram-gen";
 const SYSTEMD_LABEL: &str = "systemd";
 const LOST_LABEL: &str = "✗ lost";
+const UNTRACED_LABEL: &str = "?";
 
 fn column_widths(columns: Columns) -> Vec<Constraint> {
     let mut widths = vec![
@@ -332,6 +334,14 @@ fn lost_lines(boot_status: BootStatus<'_>, is_root: bool) -> Vec<Line<'static>> 
 }
 
 fn boot_origin_lines(boot_status: BootStatus<'_>) -> Vec<Line<'static>> {
+    if boot_status == BootStatus::Untraced {
+        return vec![Line::from(Span::styled(
+            format!(
+                "Not in {SYSTEM_FSTAB} or the zram-generator configuration: swaptop cannot tell how this zram starts at boot."
+            ),
+            design::dim(),
+        ))];
+    }
     let BootStatus::From(origin) = boot_status else {
         return vec![];
     };
@@ -657,7 +667,7 @@ pub fn render_off_delete_confirm(frame: &mut Frame, area: Rect, modal: &ConfirmO
     }
     text.push(Line::from(""));
     let mut hints = vec![Span::raw("  "), design::key_span("Space")];
-    hints.push(design::description_span(" delete    "));
+    hints.push(design::description_span(" toggle    "));
     if modal.fstab_line.is_some() {
         hints.push(design::key_span("f"));
         hints.push(design::description_span(" fstab    "));
@@ -672,7 +682,7 @@ pub fn render_off_delete_confirm(frame: &mut Frame, area: Rect, modal: &ConfirmO
 
     frame.render_widget(Clear, modal_rect);
     frame.render_widget(
-        Paragraph::new(text).block(
+        Paragraph::new(text).wrap(Wrap { trim: false }).block(
             Block::default()
                 .title(Span::styled(" Deactivate Swap File ", title_style))
                 .borders(Borders::ALL)

@@ -473,7 +473,7 @@ impl AppState {
             }
             Action::RequestBootEntry => self.handle_request_boot_entry(),
             Action::ToggleConfirmRemoveFstabLine => self.handle_toggle_remove_fstab_line(),
-            Action::UpdateBootOrigins(origins) => self.boot_origins = Some(origins),
+            Action::UpdateBootOrigins(origins) => self.boot_origins = origins,
             Action::CreateSwapToggleOnBoot => self.handle_create_swap_toggle_on_boot(),
             Action::CreateSwapTargetInspected(inspection) => {
                 self.handle_create_swap_target_inspected(inspection);

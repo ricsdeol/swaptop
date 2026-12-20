@@ -15,9 +15,9 @@ pub enum DeviceOpKind {
     Reset,
     AddToFstab,
     RemoveFromFstab,
-    /// `OffAndDelete`, then the line of the file leaves `/etc/fstab`.
+    /// `swapoff`, then the file's `/etc/fstab` line is removed, then the file is deleted.
     OffDeleteAndRemoveFstab,
-    /// `DeleteOnly`, then the line of the file leaves `/etc/fstab`.
+    /// The file's `/etc/fstab` line is removed, then the file is deleted.
     DeleteAndRemoveFstab,
 }
 
@@ -161,7 +161,9 @@ pub enum Action {
     /// `b` on the Devices tab: asks to add the selected device to `/etc/fstab`, or to remove it.
     RequestBootEntry,
     ToggleConfirmRemoveFstabLine,
-    UpdateBootOrigins(BootOrigins),
+    /// `None` when the backend could not read the boot configuration, which makes every
+    /// device's origin unknown again instead of keeping a stale answer.
+    UpdateBootOrigins(Option<BootOrigins>),
     CreateSwapToggleOnBoot,
     CreateSwapTargetInspected(TargetInspection),
     TuningLoaded(TuningSnapshot),

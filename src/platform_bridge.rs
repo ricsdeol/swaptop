@@ -10,8 +10,8 @@ use crate::commands::PlatformCommand;
 use crate::platform::fstab::FstabRefusal;
 use crate::platform::path_completions::list_path_completions;
 use crate::platform::{
-    CreateSwapJob, CreateSwapProgress, MemSnapshot, PlatformError, PlatformProvider, StepId,
-    StepStatus,
+    BootOrigins, CreateSwapJob, CreateSwapProgress, MemSnapshot, PlatformError, PlatformProvider,
+    StepId, StepStatus,
 };
 
 /// The bridge thread is gone (it panicked or already handled `Shutdown`), so commands go nowhere.
@@ -57,6 +57,7 @@ impl PlatformBridge {
         let thread = std::thread::spawn(move || {
             let _finished_tx = finished_tx;
             let mut create_swap_jobs = CreateSwapJobs::default();
+            let mut boot_origins_sent = false;
             while let Ok(command) = command_rx.recv() {
                 match command {
                     PlatformCommand::Collect {
@@ -64,13 +65,20 @@ impl PlatformBridge {
                         include_cgroups,
                     } => {
                         let _ = action_tx.send(Action::CollectStarted);
-                        Self::handle_collect(
+                        let boot_origins = Self::handle_collect(
                             &mut *backend,
                             &action_tx,
                             include_processes,
                             include_cgroups,
                         );
                         let _ = action_tx.send(Action::CollectFinished);
+                        // A backend that never knows has nothing to clear, so it sends nothing.
+                        if let Some(boot_origins) = boot_origins
+                            && (boot_origins.is_some() || boot_origins_sent)
+                        {
+                            boot_origins_sent = boot_origins.is_some();
+                            let _ = action_tx.send(Action::UpdateBootOrigins(boot_origins));
+                        }
                     }
                     PlatformCommand::DeviceOp(request) => {
                         Self::handle_device_op(&mut *backend, &action_tx, request);
@@ -156,7 +164,7 @@ impl PlatformBridge {
         action_tx: &UnboundedSender<Action>,
         include_processes: bool,
         include_cgroups: bool,
-    ) {
+    ) -> Option<Option<BootOrigins>> {
         let result: crate::platform::Result<MemSnapshot> = (|| {
             let ram = backend.system_ram()?;
             let swap = backend.system_swap()?;
@@ -181,12 +189,11 @@ impl PlatformBridge {
             Ok(snapshot) => {
                 let boot_origins = backend.boot_origins(&snapshot.devices);
                 let _ = action_tx.send(Action::UpdateSnapshot(snapshot));
-                if let Some(boot_origins) = boot_origins {
-                    let _ = action_tx.send(Action::UpdateBootOrigins(boot_origins));
-                }
+                Some(boot_origins)
             }
             Err(error) => {
                 let _ = action_tx.send(Action::SetError(error.to_string()));
+                None
             }
         }
     }
@@ -278,19 +285,25 @@ fn delete_swap_file(
     } else {
         check.map_err(DeviceOpError::Delete)?;
     }
+    let mut line_removed = false;
     if forget_boot_entry {
         match backend.unpersist_swap(path) {
             Err(PlatformError::Fstab(FstabRefusal::NotPersisted)) => {}
-            result => result.map_err(DeviceOpError::BootEntryKept)?,
+            Ok(()) => line_removed = true,
+            Err(error) if deactivated => {
+                return Err(DeviceOpError::BootEntryKeptAfterDeactivate(error));
+            }
+            Err(error) => return Err(DeviceOpError::BootEntryKept(error)),
         }
     }
-    backend.delete_swap_file(path).map_err(|error| {
-        if deactivated {
-            DeviceOpError::DeleteAfterDeactivate(error)
-        } else {
-            DeviceOpError::Delete(error)
-        }
-    })
+    backend
+        .delete_swap_file(path)
+        .map_err(|error| match (deactivated, line_removed) {
+            (true, true) => DeviceOpError::DeleteAfterDeactivateAndBootEntry(error),
+            (true, false) => DeviceOpError::DeleteAfterDeactivate(error),
+            (false, true) => DeviceOpError::DeleteAfterBootEntry(error),
+            (false, false) => DeviceOpError::Delete(error),
+        })
 }
 
 /// The create-swap jobs the bridge started, each on its own thread, and the token that
@@ -354,6 +367,12 @@ enum DeviceOpError {
     DeleteAfterDeactivate(#[source] PlatformError),
     #[error("/etc/fstab line not removed, file kept: {0}")]
     BootEntryKept(#[source] PlatformError),
+    #[error("deactivated; /etc/fstab line not removed, file kept: {0}")]
+    BootEntryKeptAfterDeactivate(#[source] PlatformError),
+    #[error("/etc/fstab line removed; delete failed: {0}")]
+    DeleteAfterBootEntry(#[source] PlatformError),
+    #[error("deactivated and /etc/fstab line removed; delete failed: {0}")]
+    DeleteAfterDeactivateAndBootEntry(#[source] PlatformError),
 }
 
 #[cfg(test)]
@@ -1459,7 +1478,9 @@ mod tests {
             events: Events,
             unpersist_result: fn() -> crate::platform::Result<()>,
             persist_result: fn() -> crate::platform::Result<()>,
-            boot_origins: Option<BootOrigins>,
+            delete_result: fn() -> crate::platform::Result<()>,
+            /// What each collection finds, in order; none left means it cannot tell.
+            boot_origin_answers: Vec<Option<BootOrigins>>,
             refuse_deletion: bool,
         }
 
@@ -1469,7 +1490,8 @@ mod tests {
                     events: Events::default(),
                     unpersist_result: || Ok(()),
                     persist_result: || Ok(()),
-                    boot_origins: None,
+                    delete_result: || Ok(()),
+                    boot_origin_answers: vec![],
                     refuse_deletion: false,
                 }
             }
@@ -1510,7 +1532,7 @@ mod tests {
             fn delete_swap_file(&self, path: &Path) -> crate::platform::Result<()> {
                 self.check_swap_file_deletable(path)?;
                 self.record(format!("delete {}", path.display()));
-                Ok(())
+                (self.delete_result)()
             }
             fn capabilities(&self) -> Capabilities {
                 Capabilities {
@@ -1519,7 +1541,11 @@ mod tests {
                 }
             }
             fn boot_origins(&mut self, _: &[SwapDevice]) -> Option<BootOrigins> {
-                self.boot_origins.clone()
+                if self.boot_origin_answers.is_empty() {
+                    None
+                } else {
+                    self.boot_origin_answers.remove(0)
+                }
             }
             fn persist_swap(
                 &self,
@@ -1684,6 +1710,74 @@ mod tests {
             );
         }
 
+        fn failing_to_delete() -> BootBackend {
+            BootBackend {
+                delete_result: || Err(PlatformError::Io(io::Error::other("busy"))),
+                ..BootBackend::new()
+            }
+        }
+
+        #[test]
+        fn a_delete_that_fails_after_the_line_went_says_the_line_is_gone() {
+            let (status, _) = run_op(
+                failing_to_delete(),
+                DeviceOpKind::DeleteAndRemoveFstab,
+                None,
+            );
+
+            assert_eq!(
+                status,
+                OpStatus::Error("/etc/fstab line removed; delete failed: busy".to_string())
+            );
+        }
+
+        #[test]
+        fn a_delete_that_fails_after_swapoff_and_the_line_says_both() {
+            let (status, _) = run_op(
+                failing_to_delete(),
+                DeviceOpKind::OffDeleteAndRemoveFstab,
+                None,
+            );
+
+            assert_eq!(
+                status,
+                OpStatus::Error(
+                    "deactivated and /etc/fstab line removed; delete failed: busy".to_string()
+                )
+            );
+        }
+
+        #[test]
+        fn a_line_that_cannot_be_removed_after_swapoff_says_the_swap_is_off() {
+            let backend = BootBackend {
+                unpersist_result: || Err(FstabRefusal::Ambiguous { count: 2 }.into()),
+                ..BootBackend::new()
+            };
+
+            let (status, _) = run_op(backend, DeviceOpKind::OffDeleteAndRemoveFstab, None);
+
+            assert_eq!(
+                status,
+                OpStatus::Error(
+                    "deactivated; /etc/fstab line not removed, file kept: 2 lines of /etc/fstab match this device; remove them by hand"
+                        .to_string()
+                )
+            );
+        }
+
+        #[test]
+        fn a_line_that_was_already_gone_is_not_claimed_as_removed() {
+            let backend = BootBackend {
+                unpersist_result: || Err(FstabRefusal::NotPersisted.into()),
+                delete_result: || Err(PlatformError::Io(io::Error::other("busy"))),
+                ..BootBackend::new()
+            };
+
+            let (status, _) = run_op(backend, DeviceOpKind::DeleteAndRemoveFstab, None);
+
+            assert_eq!(status, OpStatus::Error("delete failed: busy".to_string()));
+        }
+
         #[test]
         fn a_plain_delete_leaves_fstab_alone() {
             let (_, events) = run_op(BootBackend::new(), DeviceOpKind::OffAndDelete, None);
@@ -1779,14 +1873,20 @@ mod tests {
         }
 
         fn actions_of_a_collect(backend: BootBackend) -> Vec<Action> {
+            actions_of_collects(backend, 1)
+        }
+
+        fn actions_of_collects(backend: BootBackend, count: usize) -> Vec<Action> {
             let (action_tx, mut action_rx) = tokio::sync::mpsc::unbounded_channel();
             let bridge = PlatformBridge::spawn_with_backend(Box::new(backend), action_tx);
-            bridge
-                .send(PlatformCommand::Collect {
-                    include_processes: false,
-                    include_cgroups: false,
-                })
-                .unwrap();
+            for _ in 0..count {
+                bridge
+                    .send(PlatformCommand::Collect {
+                        include_processes: false,
+                        include_cgroups: false,
+                    })
+                    .unwrap();
+            }
             bridge.send(PlatformCommand::Shutdown).unwrap();
             drop(bridge);
             std::iter::from_fn(|| action_rx.blocking_recv()).collect()
@@ -1798,19 +1898,19 @@ mod tests {
                 .into_iter()
                 .collect();
             let backend = BootBackend {
-                boot_origins: Some(origins.clone()),
+                boot_origin_answers: vec![Some(origins.clone())],
                 ..BootBackend::new()
             };
 
             let actions = actions_of_a_collect(backend);
 
             assert!(actions.iter().any(
-                |action| matches!(action, Action::UpdateBootOrigins(found) if *found == origins)
+                |action| matches!(action, Action::UpdateBootOrigins(Some(found)) if *found == origins)
             ));
         }
 
         #[test]
-        fn a_collect_without_boot_origins_sends_none() {
+        fn a_backend_that_never_knows_the_boot_configuration_sends_nothing() {
             let actions = actions_of_a_collect(BootBackend::new());
 
             assert!(
@@ -1818,6 +1918,27 @@ mod tests {
                     .iter()
                     .all(|action| !matches!(action, Action::UpdateBootOrigins(_)))
             );
+        }
+
+        #[test]
+        fn a_collect_that_loses_the_boot_configuration_clears_what_was_known() {
+            let origins: BootOrigins = [("/swapfile".into(), BootOrigin::ZramGenerator)]
+                .into_iter()
+                .collect();
+            let backend = BootBackend {
+                boot_origin_answers: vec![Some(origins.clone()), None],
+                ..BootBackend::new()
+            };
+
+            let sent: Vec<Option<BootOrigins>> = actions_of_collects(backend, 3)
+                .into_iter()
+                .filter_map(|action| match action {
+                    Action::UpdateBootOrigins(found) => Some(found),
+                    _ => None,
+                })
+                .collect();
+
+            assert_eq!(sent, vec![Some(origins), None]);
         }
     }
 

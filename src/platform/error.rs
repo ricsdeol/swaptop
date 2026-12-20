@@ -141,6 +141,14 @@ mod tests {
         },
         "saved to /etc/sysctl.d/90-swaptop.conf, but /etc/sysctl.d/99-zram.conf sets it later and wins at boot"
     )]
+    #[case::fstab_io(
+        PlatformError::FstabIo { path: PathBuf::from("/etc/fstab"), source: io::Error::from_raw_os_error(30) },
+        "cannot update /etc/fstab: Read-only file system (os error 30)"
+    )]
+    #[case::fstab_is_symlink(
+        PlatformError::FstabIsSymlink { path: PathBuf::from("/etc/fstab") },
+        "/etc/fstab is a symlink: refusing to replace it"
+    )]
     #[case::signal_refused(
         PlatformError::from(SignalRefused::Init),
         "refusing to signal pid 1 (init)"

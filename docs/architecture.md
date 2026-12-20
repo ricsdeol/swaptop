@@ -200,7 +200,7 @@ flowchart LR
 flowchart LR
     subgraph UI
         DEV["ui/devices.rs"]
-        TBL["render_table<br/>Path · Type · Total · Used · Pri · Active"]
+        TBL["render_table<br/>Path · Type · Total · Used · Pri · Active · Boot"]
         FOOT["hints()<br/>shown by statusbar"]
         MOD["render_confirm<br/>ConfirmOp dialog"]
         DELMOD["render_off_delete_confirm"]
@@ -216,14 +216,16 @@ flowchart LR
         DEVOP["device_op: Option&lt;RunningDeviceOp&gt;"]
         CSMODAL["Overlay::CreateSwap(Box&lt;CreateSwapModal&gt;)"]
         ROOT["is_root: bool"]
+        BOOT["boot_origins: Option&lt;BootOrigins&gt;<br/>BootStatus por device"]
     end
 
     subgraph Platform
         PF["PlatformProvider"]
         LX["LinuxBackend"]
         DISC["swap_discovery.rs<br/>pattern-matched inactive files"]
+        FSTAB["fstab.rs · boot_origin.rs · fstab_file.rs<br/>origem de boot e edição do /etc/fstab"]
         SOD["SwapDevice<br/>path · total · used<br/>priority · kind · active"]
-        OPS["swap_on / swap_off<br/>swap_reset<br/>check_swap_file_deletable · delete_swap_file"]
+        OPS["swap_on / swap_off<br/>swap_reset<br/>check_swap_file_deletable · delete_swap_file<br/>boot_origins · persist_swap · unpersist_swap"]
     end
 
     DEV --> TBL
@@ -240,8 +242,10 @@ flowchart LR
     DEVS --> SOD
     LX --> OPS
     LX --> DISC
+    LX --> FSTAB
     LX --> BRG["platform_bridge.rs → main.rs<br/>handle_action"]
-    BRG -->|"Action::UpdateSnapshot / DeviceOpUpdate"| AS
+    BRG -->|"Action::UpdateSnapshot / DeviceOpUpdate / UpdateBootOrigins"| AS
+    AS --> BOOT
     LX -.->|"implements"| PF
 ```
 
@@ -252,10 +256,12 @@ flowchart LR
 | `a` | `RequestConfirm(On)` | `app/devices.rs` |
 | `d` | `RequestConfirmOffDelete` (swap file) / `RequestConfirm(Off)` (others) | `app/devices.rs` |
 | `r` | `RequestConfirm(Reset)` | `app/devices.rs` |
+| `b` | `RequestBootEntry` (só root): abre `ConfirmDeviceOp` com `AddToFstab` ou `RemoveFromFstab`, ou explica por que não pode | `app/boot.rs` |
 | `n` | `OpenCreateSwap` | `app/create_swap.rs` |
 | `c` / `Enter` (confirmation) | `ExecuteDeviceOp` → `PlatformCommand::DeviceOp` | `app/devices.rs` → bridge |
 | `Esc` (confirmation) | `CancelConfirm` / `CancelConfirmOffDelete` | `app/devices.rs` |
 | `Space` (swap file confirmation) | `ToggleConfirmDeleteFile` | `app/devices.rs` |
+| `f` (swap file confirmation, com linha no fstab e "delete" marcado) | `ToggleConfirmRemoveFstabLine` | `app/boot.rs` |
 
 ---
 
@@ -280,7 +286,7 @@ A aba `4` lê os sysctls de memória pelo bridge ao entrar (`PlatformCommand::Lo
 flowchart LR
     subgraph UI
         CS["ui/create_swap.rs"]
-        FORM["render_form<br/>Path · Size · Unit · Priority<br/>ActivateAfter · Submit"]
+        FORM["render_form<br/>Path · Size · Unit · Priority<br/>ActivateAfter · OnBoot · Submit<br/>dicas de create_swap_hints.rs"]
         PROG["render_progress<br/>step list + status icons"]
         CONFIRM["render_confirm_activate_only"]
     end
@@ -293,7 +299,7 @@ flowchart LR
     end
 
     subgraph WizardTypes["create_swap.rs (types)"]
-        CWM["CreateSwapModal<br/>path · size · unit · priority<br/>activate_after"]
+        CWM["CreateSwapModal<br/>path · size · unit · priority<br/>activate_after · on_boot · target: TargetHints"]
         CSF["CreateSwapField<br/>focusable fields enum"]
         SU["SizeUnit — GiB · MiB"]
         CSS["CreateSwapStep<br/>StepId · StepStatus"]
@@ -338,7 +344,9 @@ flowchart LR
 | `↑` / `↓` / `Tab` (completions showing) | `CreateSwapCompletionMove(-1 / +1)` | `app/create_swap.rs` |
 | `Enter` (completions showing) | `CreateSwapApplyCompletion` | `app/create_swap.rs` |
 | `Esc` (completions showing) | `CreateSwapClearCompletions`, keeps the wizard open | `app/create_swap.rs` |
-| `Space` on Unit / Activate | `CreateSwapToggleUnit` / `CreateSwapToggleActivate` | `app/create_swap.rs` |
+| `Space` on Unit / Activate / On boot | `CreateSwapToggleUnit` / `CreateSwapToggleActivate` / `CreateSwapToggleOnBoot` | `app/create_swap.rs` |
+| (path parado por 250 ms) | `state.due_command(now)` chamado pelo `main` a cada frame → `PlatformCommand::InspectSwapTarget` | bridge → `CreateSwapTargetInspected` |
+| (criação concluída com "On boot") | `CreateSwapProgress` devolve `PlatformCommand::PersistNewSwap` | bridge → `CreateSwapProgress(StepUpdate { Fstab })` |
 | `Enter` on Submit | `CreateSwapSubmit` → reducer valida e devolve `PlatformCommand::CreateSwap(CreateSwapRequest)` | `app/create_swap.rs` → bridge → `linux/create_swap.rs` |
 | `Esc` (form, activate-only prompt, or progress after every step succeeded) | `CloseCreateSwap` | `app/create_swap.rs` |
 | `Esc` (progress with a failed step) | `CreateSwapReturnToForm` | `app/create_swap.rs` |
@@ -351,12 +359,13 @@ flowchart LR
 ```mermaid
 graph TD
     FACT["platform/factory.rs<br/>detect"]
-    TRAIT["PlatformProvider trait<br/>system_ram · system_swap<br/>swap_devices · process_list<br/>swap_on · swap_off · swap_reset<br/>check_swap_file_deletable · delete_swap_file<br/>prepare_create_swap · kill_process<br/>capabilities"]
+    TRAIT["PlatformProvider trait<br/>system_ram · system_swap<br/>swap_devices · process_list<br/>swap_on · swap_off · swap_reset<br/>check_swap_file_deletable · delete_swap_file<br/>boot_origins · persist_swap · unpersist_swap<br/>inspect_swap_target · prepare_create_swap · kill_process<br/>capabilities"]
 
     LINUX["LinuxBackend<br/>sysinfo · /proc · nix"]
     LINMOD["proc_reader.rs<br/>per-process VmSwap"]
     LINCOL["create_swap.rs<br/>target check · disk space · create 0600<br/>allocate · mkswap on the open fd · swapon<br/>checks the cancel token between steps"]
     LINDISC["swap_discovery.rs<br/>pattern-matched inactive swap files"]
+    LINBOOT["boot_origin.rs · fstab_file.rs · atomic_write.rs<br/>target_inspection.rs<br/>origem de boot, edição atômica do fstab, dicas do wizard"]
 
     STUB["unsupported.rs<br/>UnsupportedBackend · Unsupported"]
 
@@ -369,6 +378,7 @@ graph TD
     LINUX --> LINMOD
     LINUX --> LINCOL
     LINUX --> LINDISC
+    LINUX --> LINBOOT
 ```
 
 ---

@@ -1430,7 +1430,7 @@ mod render_tests {
         ]
         .into_iter()
         .collect();
-        state.handle_action(Action::UpdateBootOrigins(origins));
+        state.handle_action(Action::UpdateBootOrigins(Some(origins)));
         state.active_tab = Tab::Devices;
         state.selected_device = selected;
         state
@@ -1724,5 +1724,26 @@ mod render_tests {
         let text = text_lines(&state, 120, 40).join("\n");
 
         assert!(text.contains("Add to /etc/fstab"), "{text}");
+    }
+
+    #[test]
+    fn an_active_zram_nothing_explains_is_untraced_and_not_called_lost() {
+        let mut state = state_with_boot_origins(0);
+        state.handle_action(Action::UpdateBootOrigins(Some(BootOrigins::new())));
+
+        let lines = text_lines(&state, 120, 40);
+
+        let (_, zram_row) = line_with(&lines, "/dev/zram0  ");
+        assert!(zram_row.contains(" ?"), "{zram_row}");
+        assert!(!zram_row.contains("lost"), "{zram_row}");
+        let text = lines.join("\n");
+        assert!(
+            text.contains("swaptop cannot tell how this zram starts at boot"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("will be off after the next reboot"),
+            "{text}"
+        );
     }
 }

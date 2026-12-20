@@ -5,7 +5,7 @@
 use crate::app::AppState;
 use crate::create_swap::{CreateSwapField, CreateSwapModal};
 use crate::platform::fstab;
-use crate::platform::{ExistingTarget, SwapKind, TargetInspection, required_space};
+use crate::platform::{ExistingTarget, SwapKind, SwapPriority, TargetInspection, required_space};
 use crate::ui::design;
 
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -210,8 +210,8 @@ fn fstab_preview(path: &str, typed_priority: Option<i32>) -> Option<String> {
     if path.is_empty() || !path.starts_with('/') || path.chars().any(char::is_whitespace) {
         return None;
     }
-    let priority = typed_priority.and_then(|value| i16::try_from(value).ok());
-    fstab::swap_line(std::path::Path::new(path), priority).ok()
+    let priority = SwapPriority::try_from(typed_priority?).ok()?.get();
+    fstab::swap_line(std::path::Path::new(path), Some(priority)).ok()
 }
 
 fn has_active_zram(state: &AppState) -> bool {
@@ -246,7 +246,7 @@ pub fn suggest_size(ram: u64, has_zram: bool, free_bytes: Option<u64>) -> SizeSu
         (ram, "as much as the RAM".to_string())
     } else {
         (
-            (ram / 4).clamp(MEDIUM_MACHINE_RAM / 2, MAX_SPIKE_BUFFER),
+            (ram / 4).clamp(MEDIUM_MACHINE_RAM, MAX_SPIKE_BUFFER),
             "a quarter of it covers spikes, hibernation needs the whole RAM".to_string(),
         )
     };
@@ -294,6 +294,7 @@ mod tests {
     #[case::small_ram_is_doubled(2 * GIB, false, None, 4 * GIB)]
     #[case::medium_ram_matches(8 * GIB, false, None, 8 * GIB)]
     #[case::big_ram_gets_a_quarter(30 * GIB, false, None, 8 * GIB)]
+    #[case::just_past_medium_does_not_shrink(9 * GIB, false, None, 8 * GIB)]
     #[case::huge_ram_is_capped(256 * GIB, false, None, 16 * GIB)]
     #[case::odd_ram_rounds_up_to_whole_gib(3 * GIB / 2, false, None, 3 * GIB)]
     #[case::free_space_has_the_last_word(30 * GIB, false, Some(5 * GIB), 4 * GIB)]
@@ -561,6 +562,27 @@ mod tests {
             hints(&modal, &state).fstab_line.as_deref(),
             Some("/swap1  none  swap  defaults  0  0")
         );
+    }
+
+    #[rstest]
+    #[case::too_high("99999")]
+    #[case::below_the_kernel_default("-5")]
+    #[case::empty("")]
+    #[case::text("high")]
+    fn a_priority_the_wizard_rejects_has_no_line_preview(#[case] priority: &str) {
+        let state = state_with(vec![]);
+        let mut modal = modal_for("/swap1", None);
+        modal.priority_input = tui_input::Input::from(priority);
+
+        assert_eq!(hints(&modal, &state).fstab_line, None);
+    }
+
+    #[test]
+    fn nothing_known_about_a_target_hints_at_no_missing_directory() {
+        let state = state_with(vec![]);
+        let modal = modal_for("/swap1", Some(TargetInspection::unknown("/swap1".into())));
+
+        assert_eq!(hints(&modal, &state).path, None);
     }
 
     #[rstest]

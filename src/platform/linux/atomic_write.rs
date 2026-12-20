@@ -4,8 +4,11 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const PRIVATE_MODE: u32 = 0o600;
+
+static NEXT_TEMPORARY_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Who owns the new file; `None` leaves it to the user swaptop runs as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,9 +17,12 @@ pub(super) struct Owner {
     pub group_id: u32,
 }
 
-/// Writes `content` to a temporary file in the directory of `target`, created exclusively and
-/// never through a symlink, gives it `mode` (and `owner`), flushes it, renames it over `target`
-/// and flushes the directory. The temporary file is removed when anything before the rename fails.
+/// Writes `content` to a temporary file in the directory of `target`, created exclusively under
+/// a name of its own and never through a symlink, gives it `mode` (and `owner`), flushes it,
+/// renames it over `target` and flushes the directory. A `target` that is a symlink is refused:
+/// the rename would replace the link, not the file it points to. The temporary file is removed
+/// when anything before the rename fails. If only the final flush of the directory fails the
+/// content is in place already, and the error says so.
 pub(super) fn replace(
     target: &Path,
     content: &[u8],
@@ -30,9 +36,17 @@ pub(super) fn replace(
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?
         .to_string_lossy();
-    let temporary = directory.join(format!(".{file_name}.swaptop-tmp"));
-    // A leftover of a crashed run; the exclusive create below still refuses anything that appears after.
-    let _ = fs::remove_file(&temporary);
+    if fs::symlink_metadata(target).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the target is a symlink: refusing to replace it",
+        ));
+    }
+    let temporary_id = NEXT_TEMPORARY_ID.fetch_add(1, Ordering::Relaxed);
+    let temporary = directory.join(format!(
+        ".{file_name}.swaptop-{}-{temporary_id}.tmp",
+        std::process::id()
+    ));
 
     let mut file = OpenOptions::new()
         .write(true)
@@ -53,9 +67,14 @@ pub(super) fn replace(
     drop(file);
     fs::rename(&guard.path, target)?;
     guard.disarm();
-    // The new content is already in place: a directory that cannot be flushed only costs durability.
-    let _ = File::open(directory).and_then(|handle| handle.sync_all());
-    Ok(())
+    File::open(directory)
+        .and_then(|handle| handle.sync_all())
+        .map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("the file was written, but flushing its directory failed, so it may not survive a crash: {error}"),
+            )
+        })
 }
 
 struct TemporaryFile {
@@ -131,14 +150,41 @@ mod tests {
     }
 
     #[test]
-    fn a_leftover_temporary_file_of_an_earlier_crash_does_not_block_the_write() {
+    fn a_leftover_of_an_earlier_run_is_left_alone_and_does_not_block_the_write() {
         let directory = TempDir::new();
         let target = directory.join("file");
         fs::write(directory.join(".file.swaptop-tmp"), "crashed").unwrap();
 
         replace(&target, b"new", 0o644, None).unwrap();
 
+        assert_eq!(names_in(&directory), [".file.swaptop-tmp", "file"]);
+    }
+
+    #[test]
+    fn every_replacement_uses_a_temporary_name_of_its_own() {
+        let directory = TempDir::new();
+        let target = directory.join("file");
+
+        replace(&target, b"one", 0o644, None).unwrap();
+        replace(&target, b"two", 0o644, None).unwrap();
+
+        assert_eq!(fs::read_to_string(&target).unwrap(), "two");
         assert_eq!(names_in(&directory), ["file"]);
+    }
+
+    #[test]
+    fn a_symlinked_target_is_refused_and_untouched() {
+        let directory = TempDir::new();
+        let real = directory.join("real");
+        fs::write(&real, "old").unwrap();
+        let link = directory.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        let result = replace(&link, b"new", 0o644, None);
+
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(fs::read_to_string(&real).unwrap(), "old");
+        assert_eq!(names_in(&directory), ["link", "real"]);
     }
 
     #[test]
@@ -154,7 +200,8 @@ mod tests {
     }
 
     #[test]
-    fn a_path_without_a_file_name_is_refused() {
+    fn a_path_without_a_directory_or_a_file_name_is_refused() {
         assert!(replace(Path::new("/"), b"new", 0o644, None).is_err());
+        assert!(replace(Path::new("/tmp/.."), b"new", 0o644, None).is_err());
     }
 }

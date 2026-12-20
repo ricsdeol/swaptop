@@ -20,6 +20,7 @@ pub enum ExistingTarget {
 pub struct TargetInspection {
     /// The path typed in the wizard when this was asked, so a late answer is told apart.
     pub path: String,
+    /// False only when the backend looked and the directory is not there.
     pub directory_exists: bool,
     pub filesystem: Option<String>,
     pub free_bytes: Option<u64>,
@@ -30,11 +31,11 @@ pub struct TargetInspection {
 }
 
 impl TargetInspection {
-    /// The answer for a path that cannot name a file: nothing known.
+    /// The answer when nothing was looked at: nothing is known, so nothing is reported missing.
     pub fn unknown(path: String) -> Self {
         Self {
             path,
-            directory_exists: false,
+            directory_exists: true,
             filesystem: None,
             free_bytes: None,
             existing: ExistingTarget::Missing,
