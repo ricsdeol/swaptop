@@ -96,8 +96,8 @@ fn the_full_zram_shows_the_arithmetic_behind_every_number() {
     assert_eq!(
         section(&zram_explanation(), HOW_IT_ADDS_UP),
         [
-            "Used 6 GiB of 6 GiB in the table is the uncompressed size of the pages zram holds. It is not what zram costs in RAM.",
-            "5.6 GiB is what the processes sent to zram, before compression. 1.5 GiB (In RAM) is the memory those pages really take, allocator overhead included. 3.8x = 5.6 GiB \u{f7} 1.5 GiB, and the saving of 4.1 GiB = 5.6 GiB \u{2212} 1.5 GiB.",
+            "Used 6 GiB of 6 GiB in the table counts every swap slot zram has in use, at the uncompressed size of the pages. It is not what zram costs in RAM.",
+            "5.6 GiB is what the processes sent to zram, before compression, not counting pages that hold one repeated value, which take no memory at all (that is why it can be a little under Used). 1.5 GiB (In RAM) is the memory those pages really take, allocator overhead included. 3.8x = 5.6 GiB \u{f7} 1.5 GiB, and the saving of 4.1 GiB = 5.6 GiB \u{2212} 1.5 GiB.",
             "Max size 6 GiB (disksize) limits the uncompressed size: zram is full at 6 GiB of pages, however little RAM they take (1.5 GiB here).",
             "Incompressible pages 167.4 MiB: pages that did not shrink at all and are stored as they are. They cost their full size in RAM and pull the ratio down.",
         ]
@@ -222,7 +222,7 @@ fn a_zram_zswap_that_is_on_is_said_to_leave_the_figures_alone() {
 
     assert_eq!(
         section(&explanation, CONFUSING_TERMS)[2],
-        "zswap is on, compressor zstd, pool of at most 20% of RAM. It is a different mechanism from zram: a compressed cache in front of disk swap. It does not change the figures above."
+        "zswap is on, compressor zstd, pool of at most 20% of RAM. It is a different mechanism from zram: a compressed cache in front of disk swap. With zram active the two are normally not combined, because zswap would compress pages a second time."
     );
 }
 
@@ -632,8 +632,8 @@ fn the_verdict_panel_quotes_the_values_of_the_moment() {
     assert_eq!(
         section(&explanation, RIGHT_NOW),
         [
-            "Right now: PSI some 1.5%, full 0.0%.",
-            "Swap-in averages 12 pg/s over the last 10 seconds.",
+            "PSI some is 1.5% (watch from 5%, high from 20%) and full is 0.0% (high from 5%).",
+            "Swap-in averages 12 pg/s over the last 10 seconds (watch from 10 pg/s).",
         ]
     );
 }
@@ -881,4 +881,102 @@ fn every_target_has_an_explanation_with_every_section_filled_or_skipped() {
         assert!(rows.len() >= 3, "{target:?}");
         assert_eq!(row_count(&state, &target), rows.len(), "{target:?}");
     }
+}
+
+#[test]
+fn a_full_disk_below_a_zram_with_room_is_not_the_end_of_the_line() {
+    let mut state = zram_state();
+    state.devices[0].used = GIB;
+    state.devices[1].used = 31 * GIB;
+
+    let explanation = explain(
+        &state,
+        &ExplainTarget::Device {
+            path: "/dev/nvme0n1p1".into(),
+        },
+    );
+
+    assert_eq!(explanation.assessment.level, PressureLevel::Ok);
+    assert_eq!(
+        explanation.assessment.text,
+        "It is over 95% full, but /dev/zram0 still has room, so swapping goes on there."
+    );
+}
+
+#[test]
+fn a_full_zram_names_the_disk_that_still_has_room_even_without_an_overflow_tier() {
+    let mut state = zram_state();
+    state.devices[1].priority = 100;
+
+    let explanation = explain(
+        &state,
+        &ExplainTarget::Device {
+            path: "/dev/zram0".into(),
+        },
+    );
+
+    assert!(
+        section(&explanation, RIGHT_NOW)[0].contains("so new swap goes to /dev/nvme0n1p1."),
+        "{:?}",
+        section(&explanation, RIGHT_NOW)
+    );
+}
+
+#[test]
+fn the_current_numbers_are_given_for_every_panel_and_setting() {
+    let state = state_with(
+        Some(pressure(2.5, 0.5)),
+        Some(activity(4.0, 2.0)),
+        verdict(PressureLevel::Ok, VerdictKind::NoSwapInUse),
+    );
+
+    assert_eq!(
+        section(&panel(&state, OverviewPanel::Swap), RIGHT_NOW),
+        [
+            "1 GiB of 4 GiB are used and 3 GiB are free.",
+            "The verdict is ok."
+        ]
+    );
+    assert_eq!(
+        section(&panel(&state, OverviewPanel::Pressure), RIGHT_NOW),
+        ["some is 2.5% (watch from 5%, high from 20%) and full is 0.5% (high from 5%)."]
+    );
+    assert_eq!(
+        section(&panel(&state, OverviewPanel::Activity), RIGHT_NOW),
+        ["Swap-in averages 4 pg/s against the watch level of 10 pg/s. Swap-out averages 2 pg/s."]
+    );
+    assert_eq!(
+        section(
+            &explain(
+                &tuning_state(true),
+                &ExplainTarget::Tunable(TunableId::PageCluster)
+            ),
+            RIGHT_NOW
+        ),
+        ["Live 0, default 3, saved for boot 0 (/etc/sysctl.d/99-zram.conf)."]
+    );
+}
+
+#[test]
+fn an_idle_swap_verdict_quotes_the_pages_read_back() {
+    let state = state_with(
+        None,
+        None,
+        verdict(
+            PressureLevel::Ok,
+            VerdictKind::IdleSwap {
+                swap_used: GIB,
+                pages_read_back: 17,
+                observed_secs: 4,
+            },
+        ),
+    );
+
+    let explanation = panel(&state, OverviewPanel::Verdict);
+
+    assert!(
+        section(&explanation, RIGHT_NOW)
+            .contains(&"17 pages were read back from swap in the last 4 seconds.".to_string())
+    );
+    assert!(section(&explanation, WHAT_IT_IS)[0].starts_with("This is the line at the top"));
 }

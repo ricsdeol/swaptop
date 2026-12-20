@@ -80,10 +80,12 @@ to also show rows.
 
 ## Footer hints
 
-`j/k navigate  s sort  g group  / filter  Enter details` share one line with the global
-hints (`q quit  Tab next tab  1-4 switch tab`) when the width allows it, and wrap only
-when it does not. In a grouping `Enter` reads `expand/details`. While the filter is open
-the tab hints become `Enter/Esc exit filter` and `Backspace delete char`.
+`j/k navigate  Enter details  i explain` share one line with the closing hints
+(`q quit  ? help`) when the width allows it, and wrap only when it does not. In a
+grouping `Enter` reads `expand/details`. The other keys (`s`, `g`, `/`, `Tab`, the tab
+digits) are in the help (`?`, see [help.md](help.md)). While the filter is open the
+footer becomes `Enter/Esc exit filter` and `Backspace delete char`, because `q` and `?`
+are typed there.
 
 ![Processes tab at 80x24](screenshots/issue-16/grouped-app-80x24.png)
 

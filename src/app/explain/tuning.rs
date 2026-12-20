@@ -111,7 +111,19 @@ pub(super) fn explain_tunable(state: &AppState, id: TunableId) -> Explanation {
                 },
             ),
             Section::new(HOW_IT_ADDS_UP, numbers),
-            Section::new(RIGHT_NOW, vec![]),
+            Section::new(
+                RIGHT_NOW,
+                vec![format!(
+                    "Live {}, default {}, saved for boot {}.",
+                    current.unwrap_or("-"),
+                    tunable.default,
+                    persisted.map_or("nowhere".to_string(), |persisted| format!(
+                        "{} ({})",
+                        persisted.value,
+                        persisted.origin_label()
+                    ))
+                )],
+            ),
             Section::new(CONFUSING_TERMS, terms),
             Section::new(WHAT_TO_DO, actions),
             Section::new(

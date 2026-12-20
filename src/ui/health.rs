@@ -38,14 +38,6 @@ pub(super) fn symbol(level: PressureLevel) -> &'static str {
     }
 }
 
-fn level_label(level: PressureLevel) -> &'static str {
-    match level {
-        PressureLevel::Ok => "ok",
-        PressureLevel::Watch => "watch",
-        PressureLevel::High => "high",
-    }
-}
-
 /// The text of a verdict, one line.
 pub fn verdict_message(verdict: &Verdict) -> String {
     match verdict.kind {
@@ -99,7 +91,7 @@ pub fn verdict_message(verdict: &Verdict) -> String {
 /// Takes the leading column of a row, so moving the focus shifts nothing.
 pub(super) fn focus_marker(focused: bool) -> Span<'static> {
     if focused {
-        Span::styled("\u{25b8}", design::accent())
+        Span::styled(design::FOCUS_MARKER, design::accent())
     } else {
         Span::raw(" ")
     }
@@ -125,7 +117,10 @@ pub fn render_verdict_block(frame: &mut Frame, area: Rect, state: &AppState) {
     };
     let focused = is_focused(state, &[OverviewPanel::Verdict]);
     let title = if focused {
-        Span::styled(" \u{25b8} Verdict ", design::accent())
+        Span::styled(
+            format!(" {} Verdict ", design::FOCUS_MARKER),
+            design::accent(),
+        )
     } else {
         Span::styled(" Verdict ", design::strong())
     };
@@ -235,7 +230,10 @@ pub fn render_boxes(frame: &mut Frame, area: Rect, state: &AppState) {
 fn titled_box(title: &str, focused: bool) -> Block<'static> {
     let (title, border) = if focused {
         (
-            Span::styled(format!(" \u{25b8} {title} "), design::accent()),
+            Span::styled(
+                format!(" {} {title} ", design::FOCUS_MARKER),
+                design::accent(),
+            ),
             design::border_focus(),
         )
     } else {
@@ -418,7 +416,7 @@ fn to_bar(value: f64) -> u64 {
 pub fn badge(state: &AppState, width: u16) -> Option<Line<'static>> {
     let verdict = state.verdict.as_ref()?;
     let style = design::pressure_level(verdict.level);
-    let word = level_label(verdict.level);
+    let word = verdict.level.label();
     let text = if width >= BADGE_LONG_MIN_WIDTH {
         format!(" ● pressure: {word} ")
     } else {

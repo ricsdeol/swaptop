@@ -113,7 +113,10 @@ fn hint_sets(state: &AppState) -> (&'static [Hint], &'static [Hint]) {
         Overlay::TuningEdit(_) => (&[], tuning::hints(state)),
         Overlay::Help { .. } => (&[], HELP_HINTS),
         Overlay::Explain { .. } => (&[], EXPLAIN_HINTS),
-        _ => (&[], &[]),
+        Overlay::ConfirmDeviceOp(_)
+        | Overlay::ConfirmOffDelete(_)
+        | Overlay::CreateSwap(_)
+        | Overlay::ProcessDetail { .. } => (&[], &[]),
     }
 }
 

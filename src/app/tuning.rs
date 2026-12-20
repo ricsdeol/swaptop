@@ -22,12 +22,15 @@ impl TuningState {
         self.snapshot.as_ref()
     }
 
-    pub fn selected_tunable(&self) -> &'static Tunable {
+    pub fn selected_id(&self) -> TunableId {
         TunableId::ALL
             .get(self.selected)
             .copied()
             .unwrap_or(TunableId::Swappiness)
-            .tunable()
+    }
+
+    pub fn selected_tunable(&self) -> &'static Tunable {
+        self.selected_id().tunable()
     }
 
     /// True while the setting differs from its value when this session started.

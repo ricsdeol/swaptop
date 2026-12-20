@@ -53,6 +53,16 @@ pub struct Verdict {
     pub kind: VerdictKind,
 }
 
+impl PressureLevel {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Watch => "watch",
+            Self::High => "high",
+        }
+    }
+}
+
 impl Verdict {
     /// First match wins, worst first. Swap is assumed to fill at the swap-out rate: pages read
     /// back often stay in the swap cache and keep their slot, so swap-in does not offset it.

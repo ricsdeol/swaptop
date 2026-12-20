@@ -1682,7 +1682,7 @@ mod render_tests {
     #[test]
     fn the_overview_marks_the_focused_panel() {
         let mut state = state_on(Tab::Overview, Scenario::NoOverlay);
-        let marker = "\u{25b8}";
+        let marker = design::FOCUS_MARKER;
 
         let verdict_text = text_lines(&state, 120, 40).join("\n");
         assert!(

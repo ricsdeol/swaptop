@@ -55,7 +55,7 @@ pub(super) fn explain_ram(state: &AppState) -> Explanation {
             "{} ({}% of RAM) is available and the verdict is {}.",
             format_bytes(available),
             percent(available, ram.total),
-            level_word(verdict.level)
+            verdict.level.label()
         )],
         _ => vec![],
     };
@@ -86,14 +86,6 @@ pub(super) fn explain_ram(state: &AppState) -> Explanation {
                 vec!["Total and available: MemTotal and MemAvailable in /proc/meminfo, read through the sysinfo library. Used, the percentage and the share available are computed by swaptop.".to_string()],
             ),
         ],
-    }
-}
-
-fn level_word(level: PressureLevel) -> &'static str {
-    match level {
-        PressureLevel::Ok => "ok",
-        PressureLevel::Watch => "watch",
-        PressureLevel::High => "high",
     }
 }
 
@@ -152,6 +144,7 @@ pub(super) fn explain_swap(state: &AppState) -> Explanation {
                     format_bytes(swap.total)
                 )],
             ),
+            Section::new(RIGHT_NOW, swap_now(state, swap)),
             Section::new(CONFUSING_TERMS, terms),
             Section::new(
                 WHAT_TO_DO,
@@ -166,6 +159,22 @@ pub(super) fn explain_swap(state: &AppState) -> Explanation {
             ),
         ],
     }
+}
+
+fn swap_now(state: &AppState, swap: &crate::platform::SwapInfo) -> Vec<String> {
+    if swap.total == 0 {
+        return vec![];
+    }
+    let mut now = vec![format!(
+        "{} of {} are used and {} are free.",
+        format_bytes(swap.used),
+        format_bytes(swap.total),
+        format_bytes(swap.total.saturating_sub(swap.used))
+    )];
+    if let Some(verdict) = state.verdict {
+        now.push(format!("The verdict is {}.", verdict.level.label()));
+    }
+    now
 }
 
 pub(super) fn explain_verdict(state: &AppState) -> Explanation {
@@ -198,7 +207,7 @@ pub(super) fn explain_verdict(state: &AppState) -> Explanation {
             "Close something heavy, or add RAM or swap.".to_string(),
         ),
         VerdictKind::MemoryShort { .. } => (
-            "Tasks wait on memory a lot. Close something heavy, or add RAM or swap.".to_string(),
+            "Tasks are waiting on memory a lot.".to_string(),
             "Close something heavy, or add RAM or swap.".to_string(),
         ),
         VerdictKind::Exhausting { minutes } => (
@@ -209,14 +218,24 @@ pub(super) fn explain_verdict(state: &AppState) -> Explanation {
     let mut now = Vec::new();
     if let Some(pressure) = &state.health.pressure {
         now.push(format!(
-            "Right now: PSI some {:.1}%, full {:.1}%.",
+            "PSI some is {:.1}% (watch from {PSI_SOME_WATCH_PERCENT}%, high from {PSI_SOME_HIGH_PERCENT}%) and full is {:.1}% (high from {PSI_FULL_HIGH_PERCENT}%).",
             pressure.some.avg10, pressure.full.avg10
         ));
     }
     if let Some(activity) = &state.health.activity {
         now.push(format!(
-            "Swap-in averages {:.0} pg/s over the last 10 seconds.",
+            "Swap-in averages {:.0} pg/s over the last 10 seconds (watch from {SWAP_IN_WATCH_PAGES_PER_SEC} pg/s).",
             activity.average.swap_in
+        ));
+    }
+    if let VerdictKind::IdleSwap {
+        pages_read_back,
+        observed_secs,
+        ..
+    } = verdict.kind
+    {
+        now.push(format!(
+            "{pages_read_back} pages were read back from swap in the last {observed_secs} seconds."
         ));
     }
     Explanation {
@@ -224,6 +243,10 @@ pub(super) fn explain_verdict(state: &AppState) -> Explanation {
         summary: vec!["A one-line summary of how memory is doing, from three signals: memory pressure, pages read back from swap and how fast swap fills.".to_string()],
         assessment: Assessment::new(verdict.level, text),
         sections: vec![
+            Section::new(
+                WHAT_IT_IS,
+                vec!["This is the line at the top of the Overview, and its level is the badge in the tab bar on every tab. The first rule that matches wins, worst first: swap about to fill, then pressure, then swap-in, then calm.".to_string()],
+            ),
             Section::new(
                 HOW_IT_ADDS_UP,
                 vec![
@@ -306,6 +329,12 @@ pub(super) fn explain_pressure(state: &AppState) -> Explanation {
                 ],
             ),
             Section::new(
+                RIGHT_NOW,
+                vec![format!(
+                    "some is {some:.1}% (watch from {PSI_SOME_WATCH_PERCENT}%, high from {PSI_SOME_HIGH_PERCENT}%) and full is {full:.1}% (high from {PSI_FULL_HIGH_PERCENT}%)."
+                )],
+            ),
+            Section::new(
                 CONFUSING_TERMS,
                 vec![
                     "some: at least one task was stalled. It can be one background job while everything else ran fine, so it is the early signal.".to_string(),
@@ -385,6 +414,13 @@ pub(super) fn explain_activity(state: &AppState) -> Explanation {
                         activity.average.swap_in, activity.average.swap_out
                     ),
                 ],
+            ),
+            Section::new(
+                RIGHT_NOW,
+                vec![format!(
+                    "Swap-in averages {:.0} pg/s against the watch level of {SWAP_IN_WATCH_PAGES_PER_SEC} pg/s. Swap-out averages {:.0} pg/s.",
+                    activity.average.swap_in, activity.average.swap_out
+                )],
             ),
             Section::new(
                 CONFUSING_TERMS,

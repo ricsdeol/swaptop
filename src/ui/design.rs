@@ -5,6 +5,9 @@ use ratatui::text::Span;
 use crate::app::explain::NOTICEABLE_RATE_BYTES_PER_SEC;
 use crate::app::verdict::PressureLevel;
 
+/// Marks the focused panel of the Overview.
+pub const FOCUS_MARKER: &str = "\u{25b8}";
+
 /// Vertical gap between the main chrome sections (tab bar ↕ content ↕ status bar).
 /// Must be ≥ 2 so that INNER_GAP = OUTER_GAP / 2 ≥ 1.
 pub const OUTER_GAP: u16 = 2;

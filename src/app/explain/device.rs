@@ -11,7 +11,8 @@ const GIB: u64 = 1024 * 1024 * 1024;
 
 pub(super) fn explain_device(state: &AppState, device: &SwapDevice) -> Explanation {
     let overflow = find_overflow(&state.devices);
-    let assessment = assess(device, overflow.as_ref());
+    let spare = devices_with_room(state, device);
+    let assessment = assess(device, overflow.as_ref(), &spare);
     let (summary, sections) = match (&device.compressed, device.kind) {
         _ if !device.active => (inactive_summary(device), inactive_sections(device)),
         (Some(compressed), _) => (
@@ -51,7 +52,20 @@ pub(super) fn explain_device(state: &AppState, device: &SwapDevice) -> Explanati
     }
 }
 
-fn assess(device: &SwapDevice, overflow: Option<&Overflow<'_>>) -> Assessment {
+/// The other active devices that still take pages.
+fn devices_with_room<'a>(state: &'a AppState, device: &SwapDevice) -> Vec<&'a SwapDevice> {
+    state
+        .devices
+        .iter()
+        .filter(|other| other.active && other.path != device.path && !is_full(other))
+        .collect()
+}
+
+fn assess(
+    device: &SwapDevice,
+    overflow: Option<&Overflow<'_>>,
+    spare: &[&SwapDevice],
+) -> Assessment {
     let compressed = device.kind == SwapKind::Zram;
     if !device.active {
         return Assessment::ok("Nothing to worry about: it is off.");
@@ -85,6 +99,12 @@ fn assess(device: &SwapDevice, overflow: Option<&Overflow<'_>>) -> Assessment {
                 path_list(&overflow.full)
             ),
         );
+    }
+    if is_full(device) && !spare.is_empty() {
+        return Assessment::ok(format!(
+            "It is over {FULL_PERCENT}% full, but {} still has room, so swapping goes on there.",
+            path_list(spare)
+        ));
     }
     if is_full(device) {
         return Assessment::new(
@@ -224,17 +244,18 @@ fn zram_sections(
     );
     let used_percent = percent(device.used, device.total);
     let full = overflow.is_some_and(|overflow| overflow.is_full(device)) || is_full(device);
+    let spare = devices_with_room(state, device);
     let cost_per_gib = cost_of_extra_gib(compressed);
 
     let mut numbers = vec![
         format!(
-            "Used {} of {} in the table is the uncompressed size of the pages zram holds. It is not what zram costs in RAM.",
+            "Used {} of {} in the table counts every swap slot zram has in use, at the uncompressed size of the pages. It is not what zram costs in RAM.",
             format_bytes(device.used),
             format_bytes(device.total)
         ),
         match compressed.ratio() {
             Some(ratio) => format!(
-                "{} is what the processes sent to zram, before compression. {} (In RAM) is the memory those pages really take, allocator overhead included. {ratio:.1}x = {} \u{f7} {}, and the saving of {} = {} \u{2212} {}.",
+                "{} is what the processes sent to zram, before compression, not counting pages that hold one repeated value, which take no memory at all (that is why it can be a little under Used). {} (In RAM) is the memory those pages really take, allocator overhead included. {ratio:.1}x = {} \u{f7} {}, and the saving of {} = {} \u{2212} {}.",
                 format_bytes(compressed.original),
                 format_bytes(compressed.ram_used),
                 format_bytes(compressed.original),
@@ -266,12 +287,11 @@ fn zram_sections(
     }
 
     let now = if full {
-        let destination = overflow
-            .filter(|overflow| overflow.is_full(device))
-            .map_or_else(
-                || "nowhere else".to_string(),
-                |overflow| path_list(&overflow.next),
-            );
+        let destination = match overflow.filter(|overflow| overflow.is_full(device)) {
+            Some(overflow) => path_list(&overflow.next),
+            None if spare.is_empty() => "nowhere else".to_string(),
+            None => path_list(&spare),
+        };
         vec![
             format!(
                 "zram is {used_percent}% full ({} of {}), so new swap goes to {destination}. A page there costs a real disk read and write instead of a decompression in RAM.",
@@ -376,7 +396,7 @@ fn zswap_term(zswap: Option<&ZswapStatus>) -> Option<String> {
     });
     Some(if zswap.enabled {
         format!(
-            "zswap is on{compressor}{pool}. It is a different mechanism from zram: a compressed cache in front of disk swap. It does not change the figures above."
+            "zswap is on{compressor}{pool}. It is a different mechanism from zram: a compressed cache in front of disk swap. With zram active the two are normally not combined, because zswap would compress pages a second time."
         )
     } else {
         format!(

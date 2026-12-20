@@ -167,7 +167,7 @@ fn render_gauges(frame: &mut Frame, area: Rect, state: &AppState) {
 fn mark_focused_gauge(frame: &mut Frame, area: Rect, focused: bool) {
     let area = area.intersection(frame.area());
     if focused && !area.is_empty() {
-        frame.buffer_mut()[(area.left(), area.top())].set_symbol("\u{25b8}");
+        frame.buffer_mut()[(area.left(), area.top())].set_symbol(design::FOCUS_MARKER);
     }
 }
 

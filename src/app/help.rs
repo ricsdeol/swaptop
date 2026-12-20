@@ -90,9 +90,7 @@ impl AppState {
                 }
                 None => None,
             },
-            Tab::Tuning => Some(ExplainTarget::Tunable(
-                TunableId::ALL[self.tuning.selected.min(TunableId::ALL.len() - 1)],
-            )),
+            Tab::Tuning => Some(ExplainTarget::Tunable(self.tuning.selected_id())),
             Tab::Devices => {
                 self.devices
                     .get(self.selected_device)
