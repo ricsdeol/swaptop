@@ -224,6 +224,10 @@ impl AppState {
         self.group_by
     }
 
+    pub fn is_grouped(&self) -> bool {
+        self.group_by != GroupBy::None
+    }
+
     pub fn summary(&self) -> &ProcessSummary {
         &self.summary
     }
@@ -267,7 +271,7 @@ impl AppState {
                 (rate > 0.0).then_some((process, rate))
             })
             .collect();
-        growing.sort_by(|left, right| right.1.total_cmp(&left.1));
+        growing.sort_by(|(_, left_rate), (_, right_rate)| right_rate.total_cmp(left_rate));
         growing.truncate(limit);
         growing
     }

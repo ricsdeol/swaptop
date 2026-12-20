@@ -63,7 +63,7 @@ fn render_filter_bar(frame: &mut Frame, area: Rect, state: &AppState) {
 pub fn hints(state: &AppState) -> &'static [Hint] {
     if matches!(state.overlay, Overlay::Filter) {
         &[("Enter/Esc", "exit filter"), ("Backspace", "delete char")]
-    } else if state.group_by() == GroupBy::None {
+    } else if !state.is_grouped() {
         &[
             ("j/k", "navigate"),
             ("s", "sort"),
@@ -149,7 +149,6 @@ impl Column {
 
 const MIN_NAME_WIDTH: u16 = 14;
 const COLUMN_SPACING: u16 = 1;
-/// The columns a narrow table gives up first.
 const DROP_ORDER: [Column; 5] = [
     Column::User,
     Column::Pid,
@@ -158,7 +157,6 @@ const DROP_ORDER: [Column; 5] = [
     Column::Procs,
 ];
 
-/// The columns for the grouping, minus as many as the width forces out.
 fn columns_for(group_by: GroupBy, width: u16) -> Vec<Column> {
     let mut columns = if group_by == GroupBy::None {
         vec![
@@ -203,7 +201,6 @@ fn name_width(columns: &[Column], width: u16) -> usize {
     usize::from(width.saturating_sub(others))
 }
 
-/// Rows of the footer inside the block: a rule and the summary, or the summary alone.
 fn footer_height(inner_height: u16) -> u16 {
     match inner_height {
         0..=3 => 0,
@@ -232,7 +229,7 @@ fn render_table(frame: &mut Frame, area: Rect, state: &AppState) {
     render_footer(frame, parts[1], state);
 
     let columns = columns_for(state.group_by(), inner.width);
-    let name_width = name_width(&columns, inner.width);
+    let name_cell_width = name_width(&columns, inner.width);
     let selected = state.selected_row.min(visible_count - 1);
     let window = scroll_window(selected, table_row_capacity(parts[0]), visible_count);
 
@@ -244,7 +241,7 @@ fn render_table(frame: &mut Frame, area: Rect, state: &AppState) {
         .map(|(row_index, row)| {
             let cells = columns
                 .iter()
-                .map(|column| cell_for(*column, row, row_index == selected, name_width, state))
+                .map(|column| cell_for(*column, row, row_index == selected, name_cell_width, state))
                 .collect::<Vec<_>>();
             Row::new(cells)
         })
@@ -279,7 +276,7 @@ fn render_table(frame: &mut Frame, area: Rect, state: &AppState) {
 }
 
 fn table_block(state: &AppState) -> Block<'static> {
-    let title = if state.group_by() == GroupBy::None {
+    let title = if !state.is_grouped() {
         " Processes ".to_string()
     } else {
         format!(" Processes · group: {} ", state.group_by().label())
@@ -306,11 +303,11 @@ fn render_footer(frame: &mut Frame, area: Rect, state: &AppState) {
     }
     let summary = state.summary();
     let mut text = format!("{} processes", summary.process_count);
-    if state.group_by() != GroupBy::None {
+    if state.is_grouped() {
         text.push_str(&format!(" in {} groups", summary.group_count));
     }
     text.push_str(&format!(
-        " · swap {}",
+        " · total swap {}",
         design::format_bytes(summary.total_swap)
     ));
     if !summary.swapping_out.is_empty() {
@@ -351,7 +348,7 @@ fn cell_for<'a>(
             process,
             name_width,
             is_selected,
-            state.group_by() != GroupBy::None,
+            state.is_grouped(),
         )),
         (Column::Pid, TableRow::Process(process)) => {
             Cell::from(right_aligned(process.pid.to_string(), design::body()))

@@ -69,7 +69,7 @@ bridge, which is a follow-up.
 
 ## Footer
 
-Inside the block, under a rule, a summary line: `685 processes · swap 21.4 GiB ·
+Inside the block, under a rule, a summary line: `685 processes · total swap 21.4 GiB ·
 swapping out: gnome-shell, chrome`. In a grouping it reads `684 processes in 198 groups
 · ...`. The count and the swap total cover the rows that pass the filter; `swapping out`
 names (up to three) the processes with the fastest growing swap on the whole system.

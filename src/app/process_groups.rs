@@ -29,7 +29,6 @@ pub fn swap_rate(swap_history: &VecDeque<(Instant, u64)>) -> Option<f64> {
     Some(delta / elapsed.as_secs_f64())
 }
 
-/// Orders two rates in `direction`, always leaving a missing rate last.
 pub fn compare_rates(left: Option<f64>, right: Option<f64>, direction: SortDirection) -> Ordering {
     match (left, right) {
         (Some(left), Some(right)) => {
@@ -88,7 +87,6 @@ impl GroupBy {
     }
 }
 
-/// The name a cgroup path is shown under: its last component, the unit or container.
 fn cgroup_label(path: &str) -> &str {
     match path.rsplit('/').find(|component| !component.is_empty()) {
         Some(component) => component,
@@ -114,7 +112,6 @@ pub struct ProcessGroup {
     members: Vec<usize>,
 }
 
-/// A row of the table: an index into the groups or into the processes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VisibleRow {
     Group(usize),
@@ -268,8 +265,8 @@ mod tests {
 
     #[test]
     fn swap_rate_is_missing_for_two_samples_at_the_same_instant() {
-        let at = Instant::now();
-        let samples: VecDeque<_> = [(at, 1), (at, 2)].into();
+        let same_instant = Instant::now();
+        let samples: VecDeque<_> = [(same_instant, 1), (same_instant, 2)].into();
         assert_eq!(swap_rate(&samples), None);
     }
 
@@ -461,12 +458,12 @@ mod tests {
             .iter()
             .position(|group| group.label == "chrome")
             .unwrap();
-        let at = rows
+        let chrome_position = rows
             .iter()
             .position(|row| *row == VisibleRow::Group(chrome))
             .unwrap();
         assert_eq!(
-            &rows[at..at + 3],
+            &rows[chrome_position..chrome_position + 3],
             &[
                 VisibleRow::Group(chrome),
                 VisibleRow::Process(0),

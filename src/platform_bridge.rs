@@ -274,6 +274,7 @@ mod tests {
         fail_swap_off: bool,
         swap_off_calls: Arc<AtomicUsize>,
         swap_on_calls: Arc<Mutex<Vec<SwapOnCall>>>,
+        cgroup_requests: Arc<Mutex<Vec<bool>>>,
         cache_invalidations: Arc<AtomicUsize>,
         create_swap_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
         create_swap_waits_for_cancel: bool,
@@ -308,6 +309,7 @@ mod tests {
                 fail_swap_off: false,
                 swap_off_calls: Arc::new(AtomicUsize::new(0)),
                 swap_on_calls: Arc::default(),
+                cgroup_requests: Arc::default(),
                 cache_invalidations: Arc::new(AtomicUsize::new(0)),
                 create_swap_gate: Mutex::new(None),
                 create_swap_waits_for_cancel: false,
@@ -380,8 +382,9 @@ mod tests {
         }
         fn process_list(
             &mut self,
-            _include_cgroups: bool,
+            include_cgroups: bool,
         ) -> crate::platform::Result<Vec<ProcessRow>> {
+            self.cgroup_requests.lock().unwrap().push(include_cgroups);
             Ok(self.processes.clone())
         }
         fn swap_on(&self, device: &Path, priority: Option<i16>) -> crate::platform::Result<()> {
@@ -493,6 +496,25 @@ mod tests {
         let _started = recv_action(&mut action_rx);
         let action = recv_action(&mut action_rx);
         assert!(matches!(action, Action::UpdateSnapshot(_)));
+    }
+
+    #[test]
+    fn collect_forwards_the_cgroup_request_to_the_backend() {
+        let (action_tx, _action_rx) = tokio::sync::mpsc::unbounded_channel();
+        let backend = MockBackend::healthy();
+        let cgroup_requests = backend.cgroup_requests.clone();
+        let bridge = PlatformBridge::spawn_with_backend(Box::new(backend), action_tx);
+        for include_cgroups in [true, false] {
+            bridge
+                .send(PlatformCommand::Collect {
+                    include_processes: true,
+                    include_cgroups,
+                })
+                .unwrap();
+        }
+        bridge.shutdown();
+
+        assert_eq!(*cgroup_requests.lock().unwrap(), vec![true, false]);
     }
 
     #[test]
