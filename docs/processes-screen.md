@@ -20,7 +20,7 @@ The sort column is marked `▾`.
 ## Footer hints
 
 `j/k navigate  s sort  / filter  Enter details` share one line with the global hints
-(`q quit  Tab next tab  1-3 switch tab`) when the width allows it, and wrap only when
+(`q quit  Tab next tab  1-4 switch tab`) when the width allows it, and wrap only when
 it does not. While the filter is open the tab hints become `Enter/Esc exit filter` and
 `Backspace delete char`.
 

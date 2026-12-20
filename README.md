@@ -39,7 +39,7 @@ sudo ./target/release/swaptop   # unlocks device control and swap file creation
 
 | Key | Action |
 |-----|--------|
-| `1` `2` `3` | Overview, Processes, Devices |
+| `1` `2` `3` `4` | Overview, Processes, Devices, Tuning |
 | `Tab` / `Shift+Tab` | Next / previous tab |
 | `q` | Quit |
 | `Ctrl+C` | Quit, from anywhere except while a swap file is being created |
@@ -50,7 +50,7 @@ process detail. In the filter and in the wizard text fields, `q` and the digits 
 typed as text.
 
 Tab-specific keys are in [Processes](docs/processes-screen.md) and
-[Devices](docs/devices.md).
+[Devices](docs/devices.md) and [Tuning](docs/tuning.md).
 
 ## Documentation
 
@@ -58,6 +58,7 @@ Tab-specific keys are in [Processes](docs/processes-screen.md) and
 |-----|--------------|
 | [docs/processes-screen.md](docs/processes-screen.md) | Process table, sorting, filter, detail view and kill |
 | [docs/devices.md](docs/devices.md) | Device table, swapon/swapoff/reset/delete, create swap wizard |
+| [docs/tuning.md](docs/tuning.md) | Kernel memory settings: current value, persisted source, range-checked edit, save to `sysctl.d` |
 | [docs/architecture.md](docs/architecture.md) | Layers, data flow, per-screen state and platform backends |
 | [CLAUDE.md](CLAUDE.md) | Contributor rules: layer boundaries, naming, required checks |
 

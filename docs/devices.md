@@ -40,7 +40,7 @@ the same border as the list.
 ## Footer hints
 
 The tab hints (`a activate`, `d deactivate`, `r reset`, `n new swap`, `j/k navigate`)
-and the global ones (`q quit`, `Tab next tab`, `1-3 switch tab`) share the status
+and the global ones (`q quit`, `Tab next tab`, `1-4 switch tab`) share the status
 bar. They sit on one line when they fit (120 columns) and wrap to the next line only
 when the width requires it, with no blank line between them.
 
