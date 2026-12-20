@@ -212,6 +212,7 @@ fn render_footer(
     confirm_kill: bool,
 ) {
     let process_row = find_process(state, pid);
+    let swap_rate = process_row.and_then(|_| state.process_swap_rate(pid));
     let (rss, swap) = if let Some(process) = process_row {
         (process.rss, process.swap)
     } else {
@@ -242,8 +243,8 @@ fn render_footer(
                     design::body(),
                 ),
                 Span::styled(
-                    format!("({})", design::format_rate(state.process_swap_rate(pid))),
-                    design::rate(state.process_swap_rate(pid)),
+                    format!("({})", design::format_rate(swap_rate)),
+                    design::rate(swap_rate),
                 ),
             ]),
             Line::from(vec![

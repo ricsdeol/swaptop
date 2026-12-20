@@ -214,19 +214,19 @@ fn render_table(frame: &mut Frame, area: Rect, state: &AppState) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let visible_count = state.filtered_len();
-    if visible_count == 0 {
-        let paragraph = Paragraph::new("  No processes found").style(design::dim());
-        frame.render_widget(paragraph, inner);
-        return;
-    }
-
     let footer_rows = footer_height(inner.height);
     let parts = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(0), Constraint::Length(footer_rows)])
         .split(inner);
     render_footer(frame, parts[1], state);
+
+    let visible_count = state.filtered_len();
+    if visible_count == 0 {
+        let paragraph = Paragraph::new("  No processes found").style(design::dim());
+        frame.render_widget(paragraph, parts[0]);
+        return;
+    }
 
     let columns = columns_for(state.group_by(), inner.width);
     let name_cell_width = name_width(&columns, inner.width);
@@ -412,7 +412,11 @@ fn process_name_line(
     let mut spans = Vec::new();
     let mut used = 0;
     if inside_group {
-        let prefix = format!("    {:>7}  ", process.pid);
+        let prefix = if width >= ROOMY_NAME_WIDTH {
+            format!("    {:>7}  ", process.pid)
+        } else {
+            format!("  {} ", process.pid)
+        };
         used += prefix.chars().count();
         spans.push(Span::styled(prefix, design::dim()));
     }
@@ -430,6 +434,9 @@ fn process_name_line(
 }
 
 const MIN_PATH_WIDTH: usize = 6;
+/// Below this the pid of a group member loses its alignment padding, so a narrow table
+/// keeps room for the command name.
+const ROOMY_NAME_WIDTH: usize = 30;
 
 /// `/home/<user>/x` as `~/x`, so the part that tells binaries apart gets the room.
 fn home_relative(path: &str, user: &str) -> String {
@@ -631,6 +638,33 @@ mod tests {
 
         assert!(lines[2].contains("proc-1000"), "{}", lines[2]);
         assert!(highlighted_line(&state, 80, 20).contains("proc-0986"));
+    }
+
+    #[test]
+    fn an_expanded_member_keeps_its_command_readable_at_40_columns() {
+        let mut state = state_with_many_processes(3);
+        state.handle_action(Action::CycleProcessGrouping);
+        state.handle_action(Action::ExpandSelectedGroup);
+
+        let lines = rendered_lines(&state, 40, 14);
+
+        assert!(
+            lines.iter().any(|line| line.contains("  3 proc-0")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_filter_without_matches_keeps_the_summary() {
+        let mut state = state_with_many_processes(3);
+        for character in "zzz".chars() {
+            state.handle_action(Action::FilterChar(character));
+        }
+
+        let lines = rendered_lines(&state, 80, 14);
+
+        assert!(lines.iter().any(|line| line.contains("No processes found")));
+        assert!(lines.iter().any(|line| line.contains("0 processes")));
     }
 
     #[test]

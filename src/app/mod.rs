@@ -51,10 +51,8 @@ pub struct RunningDeviceOp {
 
 pub const PROCESS_HISTORY_LEN: usize = 900;
 
-/// How many names the table footer gives for the processes swapping out fastest, picked
-/// among the first `SWAPPING_OUT_CANDIDATES` so many processes of one app do not hide the rest.
+/// How many names the table footer gives for the processes swapping out fastest.
 const SWAPPING_OUT_SHOWN: usize = 3;
-const SWAPPING_OUT_CANDIDATES: usize = 10;
 
 /// A row of the Processes table as the UI draws it.
 #[derive(Debug, Clone, Copy)]
@@ -67,6 +65,7 @@ pub enum TableRow<'a> {
 pub struct ProcessHistory {
     pub rss_history: VecDeque<(Instant, u64)>,
     pub swap_history: VecDeque<(Instant, u64)>,
+    pub start_time: u64,
 }
 
 /// RAM and swap totals of the latest snapshot.
@@ -278,7 +277,7 @@ impl AppState {
 
     fn swapping_out_names(&self) -> Vec<String> {
         let mut names: Vec<String> = Vec::new();
-        for (process, _) in self.top_swap_out(SWAPPING_OUT_CANDIDATES) {
+        for (process, _) in self.top_swap_out(usize::MAX) {
             if names.len() == SWAPPING_OUT_SHOWN {
                 break;
             }

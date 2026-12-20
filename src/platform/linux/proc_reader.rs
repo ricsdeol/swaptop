@@ -86,6 +86,7 @@ impl ProcReader {
             cpu_percent: self.cpu_percent(pid, ticks, elapsed_secs),
             threads: u32::try_from(threads).unwrap_or(u32::MAX),
             status: state,
+            start_time: parse_stat_start_time(&stat_content).unwrap_or(0),
             cgroup: include_cgroups
                 .then(|| read_proc_file(pid, "cgroup").and_then(|content| parse_cgroup(&content)))
                 .flatten(),
@@ -218,6 +219,17 @@ fn parse_stat_cpu_ticks(content: &str) -> Option<u64> {
     Some(user_ticks + system_ticks)
 }
 
+/// Clock ticks after boot at which the process started (field 22): with the pid it
+/// tells a process from a later one that reused the pid.
+fn parse_stat_start_time(content: &str) -> Option<u64> {
+    let after_comm = content.rfind(')')? + 1;
+    content[after_comm..]
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()
+}
+
 fn parse_stat_threads(content: &str) -> Option<(char, u64)> {
     let after_comm = content.rfind(')')? + 1;
     let fields: Vec<&str> = content[after_comm..].split_whitespace().collect();
@@ -286,8 +298,11 @@ mod tests {
         let with = reader.collect(true);
 
         let find = |rows: &[ProcessRow]| rows.iter().find(|row| row.pid == own_pid).cloned();
+        let own_cgroup = std::fs::read_to_string("/proc/self/cgroup")
+            .ok()
+            .and_then(|content| parse_cgroup(&content));
         assert!(find(&without).unwrap().cgroup.is_none());
-        assert!(find(&with).unwrap().cgroup.is_some());
+        assert_eq!(find(&with).unwrap().cgroup, own_cgroup);
         assert!(find(&with).unwrap().oom_score.is_some());
     }
 
@@ -459,6 +474,14 @@ VmSwap:\t       0 kB
         let (state, threads) = parse_stat_threads(content).unwrap();
         assert_eq!(state, 'S');
         assert_eq!(threads, 4);
+    }
+
+    #[test]
+    fn parse_stat_start_time_reads_field_twenty_two() {
+        let content = "1234 (fire fox) S 1000 1234 1234 0 -1 4194304 \
+                       1000 0 100 0 54321 12345 0 0 20 0 4 0 987654 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0";
+        assert_eq!(parse_stat_start_time(content), Some(987654));
+        assert_eq!(parse_stat_start_time("garbage"), None);
     }
 
     #[test]

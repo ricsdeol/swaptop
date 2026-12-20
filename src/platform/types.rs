@@ -83,6 +83,9 @@ pub struct ProcessRow {
     /// Cgroup path from `/proc/<pid>/cgroup`; read only while the cgroup grouping is active.
     pub cgroup: Option<String>,
     pub oom_score: Option<u32>,
+    /// Clock ticks after boot at which the process started; `0` when unknown. Together with
+    /// the pid it identifies the process, since pids get reused.
+    pub start_time: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

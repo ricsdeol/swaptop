@@ -45,11 +45,13 @@ CPU% of its members and counts them in `Procs`.
 | user | The owner of the process |
 | cgroup | The path in `/proc/<pid>/cgroup` (the unified `0::` line, or the `name=systemd` one on v1/hybrid hosts), shown by its last component: the systemd unit or the container |
 
-`Enter` or `→` expands the group under the cursor, `←` collapses it. With no grouping,
+`Enter` toggles the group under the cursor, `→` expands it and `←` collapses it. With no grouping,
 or on a member row, `Enter` opens the process detail. Expanded groups stay expanded
 across refreshes (they are remembered by key) and are forgotten when the grouping
-changes. Groups are sorted by the sort column applied to their sums, and the members
-keep the order of the process sort.
+changes. Groups are sorted by the sort column: PID uses the lowest PID of the group, Name
+and User use the group label, and RSS, Swap, Swap Δ and CPU% use the sums. Members
+keep the order of the process sort. A pid that comes back as a different process (its
+start time changed) starts a fresh swap history instead of inheriting the old rate.
 
 The filter keeps the groups that have at least one matching member, and a group shows
 the sums of the matching members only.
