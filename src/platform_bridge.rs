@@ -54,9 +54,17 @@ impl PlatformBridge {
             let mut create_swap_jobs = CreateSwapJobs::default();
             while let Ok(command) = command_rx.recv() {
                 match command {
-                    PlatformCommand::Collect { include_processes } => {
+                    PlatformCommand::Collect {
+                        include_processes,
+                        include_cgroups,
+                    } => {
                         let _ = action_tx.send(Action::CollectStarted);
-                        Self::handle_collect(&mut *backend, &action_tx, include_processes);
+                        Self::handle_collect(
+                            &mut *backend,
+                            &action_tx,
+                            include_processes,
+                            include_cgroups,
+                        );
                         let _ = action_tx.send(Action::CollectFinished);
                     }
                     PlatformCommand::DeviceOp(request) => {
@@ -117,13 +125,14 @@ impl PlatformBridge {
         backend: &mut dyn PlatformProvider,
         action_tx: &UnboundedSender<Action>,
         include_processes: bool,
+        include_cgroups: bool,
     ) {
         let result: crate::platform::Result<MemSnapshot> = (|| {
             let ram = backend.system_ram()?;
             let swap = backend.system_swap()?;
             let devices = backend.swap_devices()?;
             let processes = if include_processes {
-                backend.process_list()?
+                backend.process_list(include_cgroups)?
             } else {
                 vec![]
             };
@@ -267,6 +276,7 @@ mod tests {
         fail_swap_off: bool,
         swap_off_calls: Arc<AtomicUsize>,
         swap_on_calls: Arc<Mutex<Vec<SwapOnCall>>>,
+        cgroup_requests: Arc<Mutex<Vec<bool>>>,
         cache_invalidations: Arc<AtomicUsize>,
         create_swap_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
         create_swap_waits_for_cancel: bool,
@@ -295,12 +305,14 @@ mod tests {
                     cpu_percent: 0.5,
                     threads: 1,
                     status: 'S',
+                    ..ProcessRow::default()
                 }],
                 zswap: None,
                 fail: false,
                 fail_swap_off: false,
                 swap_off_calls: Arc::new(AtomicUsize::new(0)),
                 swap_on_calls: Arc::default(),
+                cgroup_requests: Arc::default(),
                 cache_invalidations: Arc::new(AtomicUsize::new(0)),
                 create_swap_gate: Mutex::new(None),
                 create_swap_waits_for_cancel: false,
@@ -374,7 +386,11 @@ mod tests {
         fn zswap_status(&mut self) -> Option<crate::platform::ZswapStatus> {
             self.zswap.clone()
         }
-        fn process_list(&mut self) -> crate::platform::Result<Vec<ProcessRow>> {
+        fn process_list(
+            &mut self,
+            include_cgroups: bool,
+        ) -> crate::platform::Result<Vec<ProcessRow>> {
+            self.cgroup_requests.lock().unwrap().push(include_cgroups);
             Ok(self.processes.clone())
         }
         fn swap_on(&self, device: &Path, priority: Option<i16>) -> crate::platform::Result<()> {
@@ -477,6 +493,7 @@ mod tests {
         bridge
             .send(PlatformCommand::Collect {
                 include_processes: false,
+                include_cgroups: false,
             })
             .unwrap();
         bridge.send(PlatformCommand::Shutdown).unwrap();
@@ -505,6 +522,7 @@ mod tests {
         bridge
             .send(PlatformCommand::Collect {
                 include_processes: false,
+                include_cgroups: false,
             })
             .unwrap();
         bridge.send(PlatformCommand::Shutdown).unwrap();
@@ -519,6 +537,25 @@ mod tests {
     }
 
     #[test]
+    fn collect_forwards_the_cgroup_request_to_the_backend() {
+        let (action_tx, _action_rx) = tokio::sync::mpsc::unbounded_channel();
+        let backend = MockBackend::healthy();
+        let cgroup_requests = backend.cgroup_requests.clone();
+        let bridge = PlatformBridge::spawn_with_backend(Box::new(backend), action_tx);
+        for include_cgroups in [true, false] {
+            bridge
+                .send(PlatformCommand::Collect {
+                    include_processes: true,
+                    include_cgroups,
+                })
+                .unwrap();
+        }
+        bridge.shutdown();
+
+        assert_eq!(*cgroup_requests.lock().unwrap(), vec![true, false]);
+    }
+
+    #[test]
     fn collect_includes_processes_when_requested() {
         let (action_tx, mut action_rx) = tokio::sync::mpsc::unbounded_channel();
         let bridge =
@@ -526,6 +563,7 @@ mod tests {
         bridge
             .send(PlatformCommand::Collect {
                 include_processes: true,
+                include_cgroups: false,
             })
             .unwrap();
         bridge.send(PlatformCommand::Shutdown).unwrap();
@@ -548,6 +586,7 @@ mod tests {
         bridge
             .send(PlatformCommand::Collect {
                 include_processes: false,
+                include_cgroups: false,
             })
             .unwrap();
         bridge.send(PlatformCommand::Shutdown).unwrap();
@@ -570,6 +609,7 @@ mod tests {
         bridge
             .send(PlatformCommand::Collect {
                 include_processes: false,
+                include_cgroups: false,
             })
             .unwrap();
         bridge.send(PlatformCommand::Shutdown).unwrap();
@@ -744,6 +784,7 @@ mod tests {
         bridge
             .send(PlatformCommand::Collect {
                 include_processes: false,
+                include_cgroups: false,
             })
             .unwrap();
         assert!(matches!(
@@ -755,6 +796,7 @@ mod tests {
         let error = loop {
             match bridge.send(PlatformCommand::Collect {
                 include_processes: false,
+                include_cgroups: false,
             }) {
                 Err(error) => break error,
                 Ok(()) => {
@@ -776,6 +818,7 @@ mod tests {
         bridge
             .send(PlatformCommand::Collect {
                 include_processes: false,
+                include_cgroups: false,
             })
             .unwrap();
         assert!(matches!(
@@ -828,6 +871,7 @@ mod tests {
         bridge
             .send(PlatformCommand::Collect {
                 include_processes: false,
+                include_cgroups: false,
             })
             .unwrap();
         bridge.send(PlatformCommand::Shutdown).unwrap();
@@ -858,6 +902,7 @@ mod tests {
         bridge
             .send(PlatformCommand::Collect {
                 include_processes: false,
+                include_cgroups: false,
             })
             .unwrap();
         bridge.send(PlatformCommand::Shutdown).unwrap();
@@ -1075,6 +1120,7 @@ mod tests {
         bridge
             .send(PlatformCommand::Collect {
                 include_processes: false,
+                include_cgroups: false,
             })
             .unwrap();
         loop {

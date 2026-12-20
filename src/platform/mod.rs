@@ -36,7 +36,8 @@ pub trait PlatformProvider: Send + Sync {
     fn zswap_status(&mut self) -> Option<ZswapStatus> {
         None
     }
-    fn process_list(&mut self) -> Result<Vec<ProcessRow>> {
+    /// `include_cgroups` asks for the cgroup path of each process, which costs a read per process.
+    fn process_list(&mut self, _include_cgroups: bool) -> Result<Vec<ProcessRow>> {
         Ok(vec![])
     }
     fn swap_on(&self, device: &Path, priority: Option<i16>) -> Result<()>;

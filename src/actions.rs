@@ -68,6 +68,7 @@ pub enum SortColumn {
     User,
     Rss,
     Swap,
+    SwapRate,
     Cpu,
 }
 
@@ -122,7 +123,11 @@ pub enum Action {
     RequestConfirmOffDelete,
     ToggleConfirmDeleteFile,
     CancelConfirmOffDelete,
+    /// Opens the detail of the selected process; on a group row it folds or unfolds the group.
     OpenSelectedProcessDetail,
+    CycleProcessGrouping,
+    ExpandSelectedGroup,
+    CollapseSelectedGroup,
     CloseProcessDetail,
     ConfirmKillProcess,
     CancelKillProcess,

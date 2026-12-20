@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::time::Instant;
 
-use crate::app::{AppState, MemoryUsage, PROCESS_HISTORY_LEN};
+use crate::app::{AppState, MemoryUsage, PROCESS_HISTORY_LEN, ProcessHistory};
 use crate::platform::{MemSnapshot, ProcessRow};
 
 impl AppState {
@@ -46,6 +46,12 @@ impl AppState {
 
         for process in processes {
             let history = self.process_history.entry(process.pid).or_default();
+            if history.start_time != process.start_time {
+                *history = ProcessHistory {
+                    start_time: process.start_time,
+                    ..ProcessHistory::default()
+                };
+            }
             history.rss_history.push_back((sampled_at, process.rss));
             history.swap_history.push_back((sampled_at, process.swap));
             if history.rss_history.len() > PROCESS_HISTORY_LEN {
@@ -238,6 +244,31 @@ mod tests {
         snapshot.devices = vec![make_device("/dev/sda2")];
         state.handle_action(Action::UpdateSnapshot(snapshot));
         assert_eq!(state.selected_device, 0);
+    }
+
+    #[test]
+    fn a_reused_pid_starts_a_new_history() {
+        let mut state = AppState::new(make_caps(), false);
+        let mut original = make_process(7, "old", 5000);
+        original.start_time = 100;
+        let mut reuse = make_process(7, "new", 10);
+        reuse.start_time = 900;
+        let mut first = make_snapshot();
+        first.processes = vec![original.clone()];
+        let mut second = make_snapshot();
+        second.timestamp = first.timestamp + std::time::Duration::from_secs(1);
+        second.processes = vec![original];
+        let mut third = make_snapshot();
+        third.timestamp = first.timestamp + std::time::Duration::from_secs(2);
+        third.processes = vec![reuse];
+
+        state.handle_action(Action::UpdateSnapshot(first));
+        state.handle_action(Action::UpdateSnapshot(second));
+        assert_eq!(state.process_history[&7].swap_history.len(), 2);
+        state.handle_action(Action::UpdateSnapshot(third));
+
+        assert_eq!(state.process_history[&7].swap_history.len(), 1);
+        assert_eq!(state.process_swap_rate(7), None);
     }
 
     #[test]

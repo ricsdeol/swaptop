@@ -106,8 +106,8 @@ impl PlatformProvider for LinuxBackend {
         )
     }
 
-    fn process_list(&mut self) -> Result<Vec<ProcessRow>> {
-        Ok(self.proc_reader.collect())
+    fn process_list(&mut self, include_cgroups: bool) -> Result<Vec<ProcessRow>> {
+        Ok(self.proc_reader.collect(include_cgroups))
     }
 
     fn swap_on(&self, device: &Path, priority: Option<i16>) -> Result<()> {
