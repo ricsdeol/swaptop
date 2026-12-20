@@ -36,87 +36,68 @@ impl ProcReader {
 
     pub fn collect(&mut self) -> Vec<ProcessRow> {
         let now = Instant::now();
-        let delta_secs = now.duration_since(self.prev_time).as_secs_f64();
+        let elapsed_secs = now.duration_since(self.prev_time).as_secs_f64();
 
-        let mut rows = Vec::new();
-        let mut new_ticks: HashMap<u32, u64> = HashMap::new();
-
-        let entries = match std::fs::read_dir("/proc") {
-            Ok(entries) => entries,
-            Err(_) => return rows,
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return Vec::new();
         };
 
-        for entry in entries.flatten() {
-            let file_name = entry.file_name();
-            let name_str = file_name.to_string_lossy();
-            let pid: u32 = match name_str.parse() {
-                Ok(pid) => pid,
-                Err(_) => continue,
-            };
-
-            let status_path = format!("/proc/{pid}/status");
-            let status_content = match std::fs::read_to_string(&status_path) {
-                Ok(content) => content,
-                Err(_) => continue,
-            };
-
-            let status_info = match parse_status(&status_content) {
-                Some(status_info) => status_info,
-                None => continue,
-            };
-
-            if is_kernel_thread(pid, status_info.parent_pid) {
-                continue;
+        let mut rows = Vec::new();
+        let mut sampled_ticks: HashMap<u32, u64> = HashMap::new();
+        for pid in entries.flatten().filter_map(|entry| pid_of(&entry)) {
+            if let Some((row, ticks)) = self.read_process(pid, elapsed_secs) {
+                sampled_ticks.insert(pid, ticks);
+                rows.push(row);
             }
-
-            let stat_path = format!("/proc/{pid}/stat");
-            let stat_content = match std::fs::read_to_string(&stat_path) {
-                Ok(content) => content,
-                Err(_) => continue,
-            };
-
-            let ticks = parse_stat_cpu_ticks(&stat_content).unwrap_or(0);
-            let (state, threads) = parse_stat_threads(&stat_content).unwrap_or(('?', 1));
-            new_ticks.insert(pid, ticks);
-
-            let cpu_pct = if delta_secs > 0.0 {
-                if let Some(&previous_ticks) = self.prev_ticks.get(&pid) {
-                    let delta_ticks = ticks.saturating_sub(previous_ticks) as f64;
-                    #[expect(
-                        clippy::cast_possible_truncation,
-                        reason = "a CPU percentage needs no more than f32 precision"
-                    )]
-                    let percent = (delta_ticks / self.clock_ticks / delta_secs * 100.0) as f32;
-                    percent
-                } else {
-                    0.0
-                }
-            } else {
-                0.0
-            };
-
-            let user = self.resolve_user(status_info.uid);
-            let exe_path = std::fs::read_link(format!("/proc/{pid}/exe"))
-                .ok()
-                .map(|exe| exe.to_string_lossy().to_string());
-
-            rows.push(ProcessRow {
-                pid,
-                name: status_info.name,
-                exe_path,
-                user,
-                rss: status_info.rss,
-                swap: status_info.swap,
-                cpu_pct,
-                threads: u32::try_from(threads).unwrap_or(u32::MAX),
-                status: state,
-            });
         }
 
-        self.prev_ticks = new_ticks;
+        self.prev_ticks = sampled_ticks;
         self.prev_time = now;
 
         rows
+    }
+
+    /// The row of one process and its cumulative CPU ticks, or `None` when it vanished
+    /// mid-read, is a kernel thread or has an unreadable `/proc` entry.
+    fn read_process(&mut self, pid: u32, elapsed_secs: f64) -> Option<(ProcessRow, u64)> {
+        let status = parse_status(&read_proc_file(pid, "status")?)?;
+        if is_kernel_thread(pid, status.parent_pid) {
+            return None;
+        }
+
+        let stat_content = read_proc_file(pid, "stat")?;
+        let ticks = parse_stat_cpu_ticks(&stat_content).unwrap_or(0);
+        let (state, threads) = parse_stat_threads(&stat_content).unwrap_or(('?', 1));
+
+        let row = ProcessRow {
+            pid,
+            name: status.name,
+            exe_path: read_exe_path(pid),
+            user: self.resolve_user(status.uid),
+            rss: status.rss,
+            swap: status.swap,
+            cpu_percent: self.cpu_percent(pid, ticks, elapsed_secs),
+            threads: u32::try_from(threads).unwrap_or(u32::MAX),
+            status: state,
+        };
+        Some((row, ticks))
+    }
+
+    /// CPU use since the previous collection; a process first seen now has no baseline.
+    fn cpu_percent(&self, pid: u32, ticks: u64, elapsed_secs: f64) -> f32 {
+        let Some(&previous_ticks) = self.prev_ticks.get(&pid) else {
+            return 0.0;
+        };
+        if elapsed_secs <= 0.0 {
+            return 0.0;
+        }
+        let delta_ticks = ticks.saturating_sub(previous_ticks) as f64;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a CPU percentage needs no more than f32 precision"
+        )]
+        let percent = (delta_ticks / self.clock_ticks / elapsed_secs * 100.0) as f32;
+        percent
     }
 
     fn resolve_user(&mut self, uid: u32) -> String {
@@ -137,6 +118,20 @@ impl Default for ProcReader {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn pid_of(entry: &std::fs::DirEntry) -> Option<u32> {
+    entry.file_name().to_string_lossy().parse().ok()
+}
+
+fn read_proc_file(pid: u32, file: &str) -> Option<String> {
+    std::fs::read_to_string(format!("/proc/{pid}/{file}")).ok()
+}
+
+fn read_exe_path(pid: u32) -> Option<String> {
+    std::fs::read_link(format!("/proc/{pid}/exe"))
+        .ok()
+        .map(|exe| exe.to_string_lossy().to_string())
 }
 
 const KTHREADD_PID: u32 = 2;
@@ -206,7 +201,51 @@ mod tests {
     use super::*;
     use rstest::rstest;
 
-    // ── parse_status tests ────────────────────────────────────────────────────
+    fn reader_with_baseline(pid: u32, ticks: u64) -> ProcReader {
+        let mut reader = ProcReader::new();
+        reader.clock_ticks = 100.0;
+        reader.prev_ticks.insert(pid, ticks);
+        reader
+    }
+
+    #[test]
+    fn cpu_percent_is_the_tick_delta_over_the_elapsed_time() {
+        let reader = reader_with_baseline(7, 100);
+
+        assert_eq!(reader.cpu_percent(7, 200, 2.0), 50.0);
+    }
+
+    #[test]
+    fn cpu_percent_is_zero_for_a_process_without_a_baseline() {
+        let reader = reader_with_baseline(7, 100);
+
+        assert_eq!(reader.cpu_percent(8, 200, 2.0), 0.0);
+    }
+
+    #[test]
+    fn cpu_percent_is_zero_when_no_time_elapsed() {
+        let reader = reader_with_baseline(7, 100);
+
+        assert_eq!(reader.cpu_percent(7, 200, 0.0), 0.0);
+    }
+
+    #[test]
+    fn cpu_percent_ignores_a_tick_counter_that_went_backwards() {
+        let reader = reader_with_baseline(7, 500);
+
+        assert_eq!(reader.cpu_percent(7, 100, 1.0), 0.0);
+    }
+
+    #[test]
+    fn collect_lists_the_running_test_process_and_remembers_its_ticks() {
+        let mut reader = ProcReader::new();
+
+        let rows = reader.collect();
+
+        let own_pid = std::process::id();
+        assert!(rows.iter().any(|row| row.pid == own_pid));
+        assert!(reader.prev_ticks.contains_key(&own_pid));
+    }
 
     #[test]
     fn parse_status_extracts_all_fields() {
@@ -224,11 +263,11 @@ VmRSS:\t  524288 kB
 VmSwap:\t  131072 kB
 Threads:\t4
 ";
-        let status_info = parse_status(content).unwrap();
-        assert_eq!(status_info.name, "firefox");
-        assert_eq!(status_info.uid, 1000);
-        assert_eq!(status_info.rss, 524288 * 1024);
-        assert_eq!(status_info.swap, 131072 * 1024);
+        let parsed_status = parse_status(content).unwrap();
+        assert_eq!(parsed_status.name, "firefox");
+        assert_eq!(parsed_status.uid, 1000);
+        assert_eq!(parsed_status.rss, 524288 * 1024);
+        assert_eq!(parsed_status.swap, 131072 * 1024);
     }
 
     #[test]
@@ -270,12 +309,12 @@ VmSwap:\t  131072 kB
 
     #[test]
     fn parse_status_handles_kernel_thread_without_vm_fields() {
-        let status_info = parse_status(KWORKER_STATUS).unwrap();
-        assert_eq!(status_info.name, "kworker/0:0");
-        assert_eq!(status_info.parent_pid, 2);
-        assert_eq!(status_info.uid, 0);
-        assert_eq!(status_info.rss, 0);
-        assert_eq!(status_info.swap, 0);
+        let parsed_status = parse_status(KWORKER_STATUS).unwrap();
+        assert_eq!(parsed_status.name, "kworker/0:0");
+        assert_eq!(parsed_status.parent_pid, 2);
+        assert_eq!(parsed_status.uid, 0);
+        assert_eq!(parsed_status.rss, 0);
+        assert_eq!(parsed_status.swap, 0);
     }
 
     #[test]
@@ -293,11 +332,9 @@ VmSize:\t 102400 kB
 VmRSS:\t   51200 kB
 VmSwap:\t       0 kB
 ";
-        let status_info = parse_status(content).unwrap();
-        assert_eq!(status_info.swap, 0);
+        let parsed_status = parse_status(content).unwrap();
+        assert_eq!(parsed_status.swap, 0);
     }
-
-    // ── parse_stat_cpu_ticks tests ────────────────────────────────────────────
 
     #[test]
     fn parse_stat_extracts_utime_plus_stime() {
@@ -351,8 +388,6 @@ VmSwap:\t       0 kB
         assert!(!is_kernel_thread(1234, firefox.parent_pid));
     }
 
-    // ── parse_stat_threads tests ────────────────────────────────────────────
-
     #[test]
     fn parse_stat_threads_extracts_state_and_num_threads() {
         let content = "1234 (firefox) S 1000 1234 1234 0 -1 4194304 \
@@ -380,11 +415,11 @@ VmSwap:\t       0 kB
                 let content = format!(
                     "Name:\t{name}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nVmRSS:\t 0 kB\nVmSize:\t 0 kB\nVmSwap:\t 0 kB\n"
                 );
-                let status_info = parse_status(&content);
-                prop_assert!(status_info.is_some(), "parse_status returned None for valid input");
-                let status_info = status_info.unwrap();
-                prop_assert_eq!(&status_info.name, &name);
-                prop_assert_eq!(status_info.uid, uid);
+                let parsed_status = parse_status(&content);
+                prop_assert!(parsed_status.is_some(), "parse_status returned None for valid input");
+                let parsed_status = parsed_status.unwrap();
+                prop_assert_eq!(&parsed_status.name, &name);
+                prop_assert_eq!(parsed_status.uid, uid);
             }
 
             #[test]

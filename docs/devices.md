@@ -65,7 +65,7 @@ status bar.
 
 ## Create swap wizard
 
-`n` opens a form with Path, Size, Unit (MB/GB), Priority (`-1` for the kernel
+`n` opens a form with Path, Size, Unit (MiB/GiB), Priority (`-1` for the kernel
 default, up to `32767`) and "activate after creation".
 
 | Key | Action |

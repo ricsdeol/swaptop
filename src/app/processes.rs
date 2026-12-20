@@ -1,11 +1,7 @@
-use std::time::Instant;
-
-use crate::actions::{SortColumn, SortDir};
+use crate::actions::{SortColumn, SortDirection};
 use crate::app::{AppState, Overlay};
 
 impl AppState {
-    // ── Callback para snapshot.rs ─────────────────────────────────────────────
-
     pub(crate) fn on_processes_updated(&mut self) {
         self.sort_processes();
         let len = self.filtered_len();
@@ -15,8 +11,6 @@ impl AppState {
             0
         };
     }
-
-    // ── Handlers ─────────────────────────────────────────────────────────────
 
     pub(crate) fn handle_navigate_up(&mut self) {
         self.selected_row = self.selected_row.saturating_sub(1);
@@ -30,15 +24,15 @@ impl AppState {
     }
 
     pub(crate) fn handle_sort_by(&mut self, column: SortColumn) {
-        if column == self.sort_col {
-            self.sort_dir = if self.sort_dir == SortDir::Asc {
-                SortDir::Desc
+        if column == self.sort_column {
+            self.sort_direction = if self.sort_direction == SortDirection::Asc {
+                SortDirection::Desc
             } else {
-                SortDir::Asc
+                SortDirection::Asc
             };
         } else {
-            self.sort_col = column;
-            self.sort_dir = SortDir::Desc;
+            self.sort_column = column;
+            self.sort_direction = SortDirection::Desc;
         }
         self.sort_processes();
     }
@@ -94,15 +88,10 @@ impl AppState {
         }
     }
 
-    pub(crate) fn handle_kill_process_result(
-        &mut self,
-        pid: u32,
-        success: bool,
-        msg: Option<String>,
-    ) {
-        if !success {
-            let text = msg.unwrap_or_else(|| format!("Failed to kill PID {pid}"));
-            self.error_msg = Some((text, Instant::now()));
+    pub(crate) fn handle_kill_process_result(&mut self, pid: u32, result: Result<(), String>) {
+        let killed = result.is_ok();
+        if let Err(message) = result {
+            self.set_error(message);
         }
         let Overlay::ProcessDetail {
             pid: open_pid,
@@ -115,13 +104,11 @@ impl AppState {
             return;
         }
         *confirm_kill = false;
-        if success {
+        if killed {
             self.overlay = Overlay::None;
         }
     }
 }
-
-// ── Tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
@@ -225,15 +212,15 @@ mod tests {
     }
 
     #[test]
-    fn sort_col_defaults_to_swap() {
+    fn sort_column_defaults_to_swap() {
         let state = AppState::new(make_caps(), false);
-        assert_eq!(state.sort_col, SortColumn::Swap);
+        assert_eq!(state.sort_column, SortColumn::Swap);
     }
 
     #[test]
-    fn sort_dir_defaults_to_desc() {
+    fn sort_direction_defaults_to_desc() {
         let state = AppState::new(make_caps(), false);
-        assert_eq!(state.sort_dir, SortDir::Desc);
+        assert_eq!(state.sort_direction, SortDirection::Desc);
     }
 
     #[test]
@@ -241,16 +228,16 @@ mod tests {
         let mut state = AppState::new(make_caps(), false);
         // starts Swap/Desc
         state.handle_action(Action::SortBy(SortColumn::Swap));
-        assert_eq!(state.sort_col, SortColumn::Swap);
-        assert_eq!(state.sort_dir, SortDir::Asc);
+        assert_eq!(state.sort_column, SortColumn::Swap);
+        assert_eq!(state.sort_direction, SortDirection::Asc);
     }
 
     #[test]
     fn sort_by_different_column_resets_to_desc() {
         let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::SortBy(SortColumn::Cpu));
-        assert_eq!(state.sort_col, SortColumn::Cpu);
-        assert_eq!(state.sort_dir, SortDir::Desc);
+        assert_eq!(state.sort_column, SortColumn::Cpu);
+        assert_eq!(state.sort_direction, SortDirection::Desc);
     }
 
     #[test]
@@ -426,8 +413,7 @@ mod tests {
         let mut state = state_with_detail(7, true);
         state.handle_action(Action::KillProcessResult {
             pid: 42,
-            success: true,
-            msg: None,
+            result: Ok(()),
         });
         assert_eq!(detail(&state), Some((7, true)));
     }
@@ -437,11 +423,10 @@ mod tests {
         let mut state = state_with_detail(42, true);
         state.handle_action(Action::KillProcessResult {
             pid: 42,
-            success: true,
-            msg: None,
+            result: Ok(()),
         });
         assert!(matches!(state.overlay, Overlay::None));
-        assert!(state.error_msg.is_none());
+        assert!(state.error_message.is_none());
     }
 
     #[test]
@@ -449,11 +434,10 @@ mod tests {
         let mut state = state_with_detail(42, true);
         state.handle_action(Action::KillProcessResult {
             pid: 42,
-            success: false,
-            msg: Some("Permission denied".into()),
+            result: Err("Permission denied".into()),
         });
         assert_eq!(detail(&state), Some((42, false)));
-        assert!(state.error_msg.is_some());
+        assert!(state.error_message.is_some());
     }
 
     #[test]
@@ -461,10 +445,11 @@ mod tests {
         let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::KillProcessResult {
             pid: 42,
-            success: false,
-            msg: Some("Permission denied".into()),
+            result: Err("Permission denied".into()),
         });
         assert!(matches!(state.overlay, Overlay::None));
-        assert!(matches!(&state.error_msg, Some((message, _)) if message == "Permission denied"));
+        assert!(
+            matches!(&state.error_message, Some((message, _)) if message == "Permission denied")
+        );
     }
 }

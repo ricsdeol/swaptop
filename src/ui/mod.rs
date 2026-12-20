@@ -12,7 +12,6 @@ use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout},
     prelude::Rect,
-    style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Tabs},
 };
@@ -65,31 +64,16 @@ fn build_layout(area: Rect) -> Rc<[Rect]> {
 fn render_tabbar(frame: &mut Frame, area: Rect, state: &AppState) {
     let titles = vec![
         Line::from(vec![
-            Span::styled(
-                "1",
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(":Overview", Style::default().fg(Color::White)),
+            Span::styled("1", design::tab_index()),
+            Span::styled(":Overview", design::body()),
         ]),
         Line::from(vec![
-            Span::styled(
-                "2",
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(":Processes", Style::default().fg(Color::White)),
+            Span::styled("2", design::tab_index()),
+            Span::styled(":Processes", design::body()),
         ]),
         Line::from(vec![
-            Span::styled(
-                "3",
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(":Devices", Style::default().fg(Color::White)),
+            Span::styled("3", design::tab_index()),
+            Span::styled(":Devices", design::body()),
         ]),
     ];
 
@@ -104,15 +88,11 @@ fn render_tabbar(frame: &mut Frame, area: Rect, state: &AppState) {
             Block::default()
                 .title(Span::styled(" swaptop ", design::accent()))
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::Cyan)),
+                .border_style(design::border_focus()),
         )
         .select(selected)
         .style(design::dim())
-        .highlight_style(
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-        )
+        .highlight_style(design::tab_selected())
         .divider(Span::styled(" │ ", design::dim()));
 
     frame.render_widget(tabs, area);
@@ -122,11 +102,14 @@ fn render_tabbar(frame: &mut Frame, area: Rect, state: &AppState) {
 mod render_tests {
     use super::*;
     use crate::actions::Action;
-    use crate::actions::{DeviceOpKind, PendingDeviceOp};
+    use crate::actions::{DeviceOpKind, DeviceOpRequest};
     use crate::app::ConfirmOffDelete;
     use crate::app::test_helpers::{make_caps, make_device, make_process, make_snapshot};
-    use crate::create_swap::{CreateSwapField, CreateSwapModal, CreateSwapMode, CreateSwapStep};
+    use crate::create_swap::{
+        CreateSwapField, CreateSwapModal, CreateSwapMode, CreateSwapStep, PathCompletions,
+    };
     use crate::platform::{CreateSwapPlan, CreateSwapRequest, StepId, StepStatus, SwapPriority};
+    use ratatui::style::{Color, Modifier};
     use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, layout::Position};
     use rstest::rstest;
 
@@ -165,7 +148,7 @@ mod render_tests {
         match scenario {
             Scenario::NoOverlay => Overlay::None,
             Scenario::Filter => Overlay::Filter,
-            Scenario::ConfirmDeviceOp => Overlay::ConfirmDeviceOp(PendingDeviceOp {
+            Scenario::ConfirmDeviceOp => Overlay::ConfirmDeviceOp(DeviceOpRequest {
                 path: "/dev/sda2".into(),
                 kind: DeviceOpKind::Off,
                 priority: Some(-1),
@@ -180,8 +163,10 @@ mod render_tests {
             }),
             Scenario::CreateSwapFormWithCompletions => {
                 Overlay::CreateSwap(Box::new(CreateSwapModal {
-                    completions: vec!["/swapfile".to_string(), "/swap.img".to_string()],
-                    completion_sel: Some(0),
+                    completions: PathCompletions {
+                        items: vec!["/swapfile".to_string(), "/swap.img".to_string()],
+                        selected: Some(0),
+                    },
                     ..CreateSwapModal::default()
                 }))
             }

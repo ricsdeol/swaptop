@@ -1,8 +1,6 @@
-use human_bytes::human_bytes;
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
-    style::{Color, Modifier, Style},
     symbols,
     text::{Line, Span},
     widgets::{Axis, Block, Borders, Chart, Dataset, Gauge, GraphType, Paragraph},
@@ -30,8 +28,6 @@ fn build_overview_layout(area: Rect) -> std::rc::Rc<[Rect]> {
         .split(area)
 }
 
-// ── Gauges ────────────────────────────────────────────────────────────────────
-
 fn render_gauges(frame: &mut Frame, area: Rect, state: &AppState) {
     let rows = Layout::default()
         .direction(Direction::Vertical)
@@ -46,8 +42,8 @@ fn render_gauges(frame: &mut Frame, area: Rect, state: &AppState) {
 
     let ram_label = format!(
         " RAM   {}  /  {}   ({:.0}%)",
-        human_bytes(snapshot.ram.used as f64),
-        human_bytes(snapshot.ram.total as f64),
+        design::format_bytes(snapshot.ram.used),
+        design::format_bytes(snapshot.ram.total),
         snapshot.ram.percent,
     );
     render_usage_gauge(frame, rows[0], snapshot.ram.percent, &ram_label);
@@ -57,15 +53,13 @@ fn render_gauges(frame: &mut Frame, area: Rect, state: &AppState) {
     } else {
         format!(
             " Swap  {}  /  {}   ({:.0}%)",
-            human_bytes(snapshot.swap.used as f64),
-            human_bytes(snapshot.swap.total as f64),
+            design::format_bytes(snapshot.swap.used),
+            design::format_bytes(snapshot.swap.total),
             snapshot.swap.percent,
         )
     };
     render_usage_gauge(frame, rows[1], snapshot.swap.percent, &swap_label);
 }
-
-const GAUGE_TRACK: Color = Color::DarkGray;
 
 /// The label is drawn by hand because ratatui forces one text colour across the whole
 /// label, which is unreadable on either the light fill or the dark track.
@@ -78,7 +72,7 @@ fn render_usage_gauge(frame: &mut Frame, area: Rect, percent: f32, label: &str) 
     let fill_color = design::usage_color(percent);
     frame.render_widget(
         Gauge::default()
-            .gauge_style(Style::default().fg(fill_color).bg(GAUGE_TRACK))
+            .gauge_style(design::gauge_fill(fill_color))
             .ratio(ratio)
             .label(""),
         area,
@@ -92,17 +86,9 @@ fn render_usage_gauge(frame: &mut Frame, area: Rect, percent: f32, label: &str) 
     let row = area.top() + area.height / 2;
     let buffer = frame.buffer_mut();
     for (column, character) in (label_start..label_start + label_width).zip(label.chars()) {
-        let (text, background) = if column < fill_end {
-            (Color::Black, fill_color)
-        } else {
-            (Color::White, GAUGE_TRACK)
-        };
-        buffer[(column, row)].set_char(character).set_style(
-            Style::default()
-                .fg(text)
-                .bg(background)
-                .add_modifier(Modifier::BOLD),
-        );
+        buffer[(column, row)]
+            .set_char(character)
+            .set_style(design::gauge_label(fill_color, column < fill_end));
     }
 }
 
@@ -117,8 +103,6 @@ fn filled_columns(width: u16, ratio: f64) -> u16 {
     let filled = filled as u16;
     filled.min(width)
 }
-
-// ── Combined history chart ────────────────────────────────────────────────────
 
 fn render_chart(frame: &mut Frame, area: Rect, state: &AppState) {
     let now_secs = state.start_time.elapsed().as_secs_f64();
@@ -139,20 +123,20 @@ fn render_chart(frame: &mut Frame, area: Rect, state: &AppState) {
             .name("RAM")
             .marker(symbols::Marker::Braille)
             .graph_type(GraphType::Line)
-            .style(Style::default().fg(Color::Cyan))
+            .style(design::ram_series())
             .data(state.ram_history.points()),
         Dataset::default()
             .name("Swap")
             .marker(symbols::Marker::Braille)
             .graph_type(GraphType::Line)
-            .style(Style::default().fg(Color::Yellow))
+            .style(design::swap_series())
             .data(state.swap_history.points()),
     ];
     datasets.extend(overlaps.iter().map(|run| {
         Dataset::default()
             .marker(symbols::Marker::Braille)
             .graph_type(GraphType::Line)
-            .style(Style::default().fg(OVERLAP_COLOR))
+            .style(design::overlap_series())
             .data(run)
     }));
 
@@ -169,12 +153,12 @@ fn render_chart(frame: &mut Frame, area: Rect, state: &AppState) {
                     Span::raw(" "),
                     Span::styled("Memory History", design::strong()),
                     Span::raw("  "),
-                    Span::styled("━━", Style::default().fg(Color::Cyan)),
-                    Span::styled(" RAM  ", Style::default().fg(Color::Cyan)),
-                    Span::styled("━━", Style::default().fg(Color::Yellow)),
-                    Span::styled(" Swap  ", Style::default().fg(Color::Yellow)),
-                    Span::styled("━━", Style::default().fg(OVERLAP_COLOR)),
-                    Span::styled(" RAM = Swap ", Style::default().fg(OVERLAP_COLOR)),
+                    Span::styled("━━", design::ram_series()),
+                    Span::styled(" RAM  ", design::ram_series()),
+                    Span::styled("━━", design::swap_series()),
+                    Span::styled(" Swap  ", design::swap_series()),
+                    Span::styled("━━", design::overlap_series()),
+                    Span::styled(" RAM = Swap ", design::overlap_series()),
                 ]))
                 .borders(Borders::ALL)
                 .border_style(design::dim()),
@@ -204,7 +188,6 @@ fn render_chart(frame: &mut Frame, area: Rect, state: &AppState) {
 
 /// Rows taken by the chart's borders and its x axis line and labels.
 const CHART_CHROME_ROWS: u16 = 4;
-const OVERLAP_COLOR: Color = Color::White;
 
 /// A terminal cell holds one colour, so wherever both lines fall in the same cell row the
 /// line drawn last hides the other. Those stretches are returned so they can be drawn in
@@ -238,8 +221,6 @@ fn overlap_runs(
     runs
 }
 
-// ── Device summary line ───────────────────────────────────────────────────────
-
 fn render_device_summary(frame: &mut Frame, area: Rect, state: &AppState) {
     let count = state.devices.len();
     let total_bytes: u64 = state.devices.iter().map(|device| device.total).sum();
@@ -252,11 +233,11 @@ fn render_device_summary(frame: &mut Frame, area: Rect, state: &AppState) {
         Span::styled("Devices active: ", design::dim()),
         Span::styled(count.to_string(), design::strong()),
         Span::styled("   Total swap: ", design::dim()),
-        Span::styled(human_bytes(total_bytes as f64), design::strong()),
+        Span::styled(design::format_bytes(total_bytes), design::strong()),
         Span::styled("   Uptime: ", design::dim()),
         Span::styled(
             format!("{hours:02}:{minutes:02}:{seconds:02}"),
-            Style::default().fg(Color::Cyan),
+            design::highlight(),
         ),
     ]);
 

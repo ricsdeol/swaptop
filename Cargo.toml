@@ -3,6 +3,7 @@ name = "swaptop"
 version = "0.1.0-alpha4"
 edition = "2024"
 rust-version = "1.95"
+license = "MIT"
 
 [dependencies]
 ratatui     = "0.30.2"

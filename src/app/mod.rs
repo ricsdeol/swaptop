@@ -2,7 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::time::Instant;
 
-use crate::actions::{Action, DeviceOp, PendingDeviceOp, SortColumn, SortDir};
+use crate::actions::{Action, DeviceOp, DeviceOpRequest, SortColumn, SortDirection};
 use crate::commands::PlatformCommand;
 use crate::create_swap::CreateSwapModal;
 use crate::platform::{Capabilities, ProcessRow, SwapDevice, SwapInfo};
@@ -30,7 +30,7 @@ pub enum Overlay {
     #[default]
     None,
     Filter,
-    ConfirmDeviceOp(PendingDeviceOp),
+    ConfirmDeviceOp(DeviceOpRequest),
     ConfirmOffDelete(ConfirmOffDelete),
     CreateSwap(Box<CreateSwapModal>),
     ProcessDetail {
@@ -42,7 +42,7 @@ pub enum Overlay {
 /// The device operation the bridge is running, or the last one it finished.
 #[derive(Debug, Clone)]
 pub struct RunningDeviceOp {
-    pub op: DeviceOp,
+    pub operation: DeviceOp,
     pub started: Instant,
 }
 
@@ -69,17 +69,17 @@ pub struct AppState {
     pub current: Option<MemoryUsage>,
     pub devices: Vec<SwapDevice>,
     pub capabilities: Capabilities,
-    pub error_msg: Option<(String, Instant)>,
+    pub error_message: Option<(String, Instant)>,
     pub start_time: Instant,
     pub should_quit: bool,
-    pub selected_dev: usize,
+    pub selected_device: usize,
     pub device_op: Option<RunningDeviceOp>,
     processes: Vec<ProcessRow>,
     /// Indices into `processes` that pass the filter, rebuilt whenever the processes, the
     /// filter or the sort order change, so each frame reads it without filtering again.
     visible_rows: Vec<usize>,
-    pub sort_col: SortColumn,
-    pub sort_dir: SortDir,
+    pub sort_column: SortColumn,
+    pub sort_direction: SortDirection,
     pub selected_row: usize,
     /// Kept after the filter mode closes, so the table stays filtered.
     filter_text: String,
@@ -101,15 +101,15 @@ impl AppState {
             current: None,
             devices: Vec::new(),
             capabilities,
-            error_msg: None,
+            error_message: None,
             start_time: Instant::now(),
             should_quit: false,
-            selected_dev: 0,
+            selected_device: 0,
             device_op: None,
             processes: Vec::new(),
             visible_rows: Vec::new(),
-            sort_col: SortColumn::Swap,
-            sort_dir: SortDir::Desc,
+            sort_column: SortColumn::Swap,
+            sort_direction: SortDirection::Desc,
             selected_row: 0,
             filter_text: String::new(),
             overlay: Overlay::None,
@@ -130,6 +130,10 @@ impl AppState {
     /// before drawing so the UI stays read-only.
     pub fn take_redraw(&mut self) -> bool {
         std::mem::take(&mut self.needs_redraw)
+    }
+
+    pub(crate) fn set_error(&mut self, message: String) {
+        self.error_message = Some((message, Instant::now()));
     }
 
     pub(crate) fn open_overlay(&mut self, overlay: Overlay) {
@@ -214,8 +218,8 @@ impl AppState {
     }
 
     pub(crate) fn sort_processes(&mut self) {
-        let sort_column = self.sort_col;
-        let sort_dir = self.sort_dir;
+        let sort_column = self.sort_column;
+        let sort_direction = self.sort_direction;
         self.processes.sort_by(|left, right| {
             let ordering = match sort_column {
                 SortColumn::Pid => left.pid.cmp(&right.pid),
@@ -224,11 +228,11 @@ impl AppState {
                 SortColumn::Rss => left.rss.cmp(&right.rss),
                 SortColumn::Swap => left.swap.cmp(&right.swap),
                 SortColumn::Cpu => left
-                    .cpu_pct
-                    .partial_cmp(&right.cpu_pct)
+                    .cpu_percent
+                    .partial_cmp(&right.cpu_percent)
                     .unwrap_or(std::cmp::Ordering::Equal),
             };
-            if sort_dir == SortDir::Desc {
+            if sort_direction == SortDirection::Desc {
                 ordering.reverse()
             } else {
                 ordering
@@ -243,11 +247,9 @@ impl AppState {
         self.needs_redraw = true;
         match action {
             Action::Tick => return self.handle_tick(),
-            Action::ExecuteDeviceOp {
-                path,
-                kind,
-                priority,
-            } => return Some(self.handle_execute_device_op(path, kind, priority)),
+            Action::ExecuteDeviceOp(request) => {
+                return Some(self.handle_execute_device_op(request));
+            }
             Action::CreateSwapSubmit => return self.handle_create_swap_submit(),
             Action::KillProcess { pid } => return Some(PlatformCommand::KillProcess { pid }),
             Action::RequestPathCompletions(partial) => {
@@ -270,9 +272,7 @@ impl AppState {
             }
             Action::SelectTab(tab) => self.active_tab = tab,
             Action::UpdateSnapshot(snapshot) => self.apply_snapshot(snapshot),
-            Action::SetError(msg) => {
-                self.error_msg = Some((msg, Instant::now()));
-            }
+            Action::SetError(message) => self.set_error(message),
             Action::CollectStarted => {
                 self.collect_in_progress = true;
             }
@@ -314,8 +314,8 @@ impl AppState {
             Action::CloseProcessDetail => self.handle_close_process_detail(),
             Action::ConfirmKillProcess => self.handle_confirm_kill_process(),
             Action::CancelKillProcess => self.handle_cancel_kill_process(),
-            Action::KillProcessResult { pid, success, msg } => {
-                self.handle_kill_process_result(pid, success, msg);
+            Action::KillProcessResult { pid, result } => {
+                self.handle_kill_process_result(pid, result);
             }
         }
         None
@@ -369,7 +369,7 @@ pub(crate) mod test_helpers {
             user: "user".to_string(),
             rss: 0,
             swap,
-            cpu_pct: 0.0,
+            cpu_percent: 0.0,
             threads: 1,
             status: 'S',
         }
@@ -553,11 +553,11 @@ mod tests {
     #[case::next_tab(Action::NextTab)]
     #[case::filter_char(Action::FilterChar('x'))]
     #[case::error(Action::SetError("boom".to_string()))]
-    #[case::device_op(Action::ExecuteDeviceOp {
+    #[case::device_op(Action::ExecuteDeviceOp(DeviceOpRequest {
         path: "/swapfile".into(),
         kind: crate::actions::DeviceOpKind::On,
         priority: None,
-    })]
+    }))]
     #[case::kill(Action::KillProcess { pid: 4242 })]
     #[case::create_swap_submit(Action::CreateSwapSubmit)]
     fn every_action_asks_for_a_frame(#[case] action: Action) {
@@ -605,7 +605,7 @@ mod tests {
     #[case::next_tab(Action::NextTab)]
     #[case::collect_finished(Action::CollectFinished)]
     #[case::open_create_swap(Action::OpenCreateSwap)]
-    #[case::kill_result(Action::KillProcessResult { pid: 1, success: true, msg: None })]
+    #[case::kill_result(Action::KillProcessResult { pid: 1, result: Ok(()) })]
     fn state_only_actions_request_no_platform_work(#[case] action: Action) {
         let mut state = AppState::new(make_caps(), false);
         assert_eq!(state.handle_action(action), None);

@@ -32,9 +32,9 @@ pub(crate) fn has_swap_magic(file: &mut File) -> io::Result<bool> {
 fn matches_pattern(name: &str, pattern: &str) -> bool {
     match pattern.find('*') {
         None => name == pattern,
-        Some(wildcard_pos) => {
-            let prefix = &pattern[..wildcard_pos];
-            let suffix = &pattern[wildcard_pos + 1..];
+        Some(wildcard_position) => {
+            let prefix = &pattern[..wildcard_position];
+            let suffix = &pattern[wildcard_position + 1..];
             name.len() >= prefix.len() + suffix.len()
                 && name.starts_with(prefix)
                 && name.ends_with(suffix)
@@ -53,14 +53,11 @@ pub(crate) fn probe_swap_file(path: &Path) -> Option<SwapDevice> {
     if !has_swap_magic(&mut file).ok()? {
         return None;
     }
-    Some(SwapDevice {
-        path: path.to_path_buf(),
-        total: metadata.len(),
-        used: 0,
-        priority: 0,
-        kind: SwapKind::File,
-        active: false,
-    })
+    Some(SwapDevice::inactive(
+        path.to_path_buf(),
+        metadata.len(),
+        SwapKind::File,
+    ))
 }
 
 pub(crate) fn discover_inactive_swap_files(

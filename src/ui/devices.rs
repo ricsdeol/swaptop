@@ -1,12 +1,11 @@
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
-    style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState},
 };
 
-use crate::actions::{DeviceOpKind, OpStatus, PendingDeviceOp};
+use crate::actions::{DeviceOpRequest, OpStatus};
 use crate::app::{AppState, ConfirmOffDelete};
 use crate::ui::design;
 
@@ -59,14 +58,14 @@ fn render_table(frame: &mut Frame, area: Rect, state: &AppState) {
             let row = Row::new(vec![
                 Cell::from(device.path.to_string_lossy().to_string()),
                 Cell::from(device.kind.to_string()),
-                Cell::from(human_bytes::human_bytes(device.total as f64)),
-                Cell::from(human_bytes::human_bytes(device.used as f64)),
+                Cell::from(design::format_bytes(device.total)),
+                Cell::from(design::format_bytes(device.used)),
                 Cell::from(format!("{percent:.0}%")),
                 Cell::from(format!("{}", device.priority)),
                 status_cell,
             ]);
 
-            if index == state.selected_dev {
+            if index == state.selected_device {
                 row.style(design::selected_row())
             } else {
                 row
@@ -81,9 +80,9 @@ fn render_table(frame: &mut Frame, area: Rect, state: &AppState) {
                 .border_style(design::dim())
                 .title(Span::styled(" Swap Devices ", design::strong())),
         )
-        .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED));
+        .row_highlight_style(design::table_highlight());
 
-    let mut table_state = TableState::default().with_selected(Some(state.selected_dev));
+    let mut table_state = TableState::default().with_selected(Some(state.selected_device));
     frame.render_stateful_widget(table, area, &mut table_state);
 }
 
@@ -91,19 +90,19 @@ fn status_cell<'a>(device: &crate::platform::SwapDevice, state: &AppState) -> Ce
     if let Some(running) = state
         .device_op
         .as_ref()
-        .filter(|running| running.op.path == device.path)
+        .filter(|running| running.operation.path == device.path)
     {
-        return match &running.op.status {
+        return match &running.operation.status {
             OpStatus::Running => {
                 let elapsed = running.started.elapsed().as_secs();
-                Cell::from(format!("⏳ {elapsed}s")).style(Style::default().fg(Color::Yellow))
+                Cell::from(format!("⏳ {elapsed}s")).style(design::warning())
             }
-            OpStatus::Done => Cell::from("✓ OK").style(Style::default().fg(Color::Green)),
-            OpStatus::Error(_) => Cell::from("✗ ERROR").style(Style::default().fg(Color::Red)),
+            OpStatus::Done => Cell::from("✓ OK").style(design::success()),
+            OpStatus::Error(_) => Cell::from("✗ ERROR").style(design::danger()),
         };
     }
     if device.active {
-        Cell::from("ACTIVE").style(Style::default().fg(Color::Green))
+        Cell::from("ACTIVE").style(design::success())
     } else {
         Cell::from("INACTIVE").style(design::dim())
     }
@@ -138,7 +137,7 @@ fn render_footer(frame: &mut Frame, area: Rect, state: &AppState) {
     let warning_line = if !state.capabilities.can_swap_on {
         Line::from(Span::styled(
             "  Managed by dynamic_pager — control unavailable",
-            Style::default().fg(Color::Yellow),
+            design::warning(),
         ))
     } else {
         Line::from("")
@@ -147,27 +146,30 @@ fn render_footer(frame: &mut Frame, area: Rect, state: &AppState) {
     frame.render_widget(Paragraph::new(vec![hint_line, warning_line]), area);
 }
 
-pub fn render_confirm(frame: &mut Frame, area: Rect, pending: &PendingDeviceOp) {
-    let modal_width = (area.width * 60 / 100).max(40);
-    let modal_height = 7u16;
-    let modal_x = area.x + (area.width.saturating_sub(modal_width)) / 2;
-    let modal_y = area.y + (area.height.saturating_sub(modal_height)) / 2;
-    let modal_rect = Rect::new(modal_x, modal_y, modal_width, modal_height);
+const CONFIRM_WIDTH_PERCENT: u16 = 60;
+const CONFIRM_MIN_WIDTH: u16 = 40;
+const CONFIRM_HEIGHT: u16 = 7;
+const OFF_DELETE_MIN_WIDTH: u16 = 48;
+const OFF_DELETE_HEIGHT: u16 = 9;
 
-    let op_label = match pending.kind {
-        DeviceOpKind::On => "Activate",
-        DeviceOpKind::Off => "Deactivate",
-        DeviceOpKind::OffAndDelete => "Deactivate & Delete",
-        DeviceOpKind::DeleteOnly => "Delete File",
-        DeviceOpKind::Reset => "Reset",
-    };
+pub fn render_confirm(frame: &mut Frame, area: Rect, pending: &DeviceOpRequest) {
+    let modal_rect = design::centered_rect(
+        area,
+        design::ModalSize::WidthShare {
+            percent: CONFIRM_WIDTH_PERCENT,
+            min_width: CONFIRM_MIN_WIDTH,
+            height: CONFIRM_HEIGHT,
+        },
+    );
+
+    let device_op_label = pending.kind.confirmation_label();
 
     let device_path = pending.path.to_string_lossy();
 
     let text = vec![
         Line::from(""),
         Line::from(Span::styled(
-            format!("  {op_label} {device_path}?"),
+            format!("  {device_op_label} {device_path}?"),
             design::strong(),
         )),
         Line::from(""),
@@ -185,37 +187,35 @@ pub fn render_confirm(frame: &mut Frame, area: Rect, pending: &PendingDeviceOp) 
     frame.render_widget(
         Paragraph::new(text).block(
             Block::default()
-                .title(Span::styled(
-                    " Confirm ",
-                    Style::default()
-                        .fg(Color::Yellow)
-                        .add_modifier(Modifier::BOLD),
-                ))
+                .title(Span::styled(" Confirm ", design::warning_strong()))
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::Yellow)),
+                .border_style(design::warning()),
         ),
         modal_rect,
     );
 }
 
 pub fn render_off_delete_confirm(frame: &mut Frame, area: Rect, modal: &ConfirmOffDelete) {
-    let modal_width = (area.width * 60 / 100).max(48);
-    let modal_height = 9_u16;
-    let modal_x = area.x + (area.width.saturating_sub(modal_width)) / 2;
-    let modal_y = area.y + (area.height.saturating_sub(modal_height)) / 2;
-    let modal_rect = Rect::new(modal_x, modal_y, modal_width, modal_height);
+    let modal_rect = design::centered_rect(
+        area,
+        design::ModalSize::WidthShare {
+            percent: CONFIRM_WIDTH_PERCENT,
+            min_width: OFF_DELETE_MIN_WIDTH,
+            height: OFF_DELETE_HEIGHT,
+        },
+    );
 
-    let border_color = if modal.delete_file {
-        Color::Red
+    let (title_style, border_style) = if modal.delete_file {
+        (design::danger_strong(), design::danger())
     } else {
-        Color::Yellow
+        (design::warning_strong(), design::warning())
     };
 
     let checkbox = if modal.delete_file { "[x]" } else { "[ ]" };
     let checkbox_style = if modal.delete_file {
-        Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
+        design::danger_strong()
     } else {
-        Style::default().fg(Color::White)
+        design::body()
     };
 
     let text = vec![
@@ -252,20 +252,13 @@ pub fn render_off_delete_confirm(frame: &mut Frame, area: Rect, modal: &ConfirmO
     frame.render_widget(
         Paragraph::new(text).block(
             Block::default()
-                .title(Span::styled(
-                    " Deactivate Swap File ",
-                    Style::default()
-                        .fg(border_color)
-                        .add_modifier(Modifier::BOLD),
-                ))
+                .title(Span::styled(" Deactivate Swap File ", title_style))
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(border_color)),
+                .border_style(border_style),
         ),
         modal_rect,
     );
 }
-
-// ── Tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {

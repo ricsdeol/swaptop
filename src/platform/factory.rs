@@ -7,13 +7,22 @@ pub fn detect() -> Result<Box<dyn PlatformProvider>> {
     return Ok(Box::new(super::linux::LinuxBackend::new()?));
 
     #[cfg(target_os = "macos")]
-    return Ok(Box::new(super::macos::MacosBackend::new()));
+    return Ok(Box::new(super::unsupported::UnsupportedBackend::new(
+        "macOS backend not yet implemented",
+        false,
+    )));
 
     #[cfg(target_os = "windows")]
-    return Ok(Box::new(super::windows::WindowsBackend::new()));
+    return Ok(Box::new(super::unsupported::UnsupportedBackend::new(
+        "Windows backend not yet implemented",
+        false,
+    )));
 
     #[cfg(any(target_os = "freebsd", target_os = "openbsd"))]
-    return Ok(Box::new(super::bsd::BsdBackend::new()));
+    return Ok(Box::new(super::unsupported::UnsupportedBackend::new(
+        "BSD backend not yet implemented",
+        true,
+    )));
 
     #[cfg(not(any(
         target_os = "linux",

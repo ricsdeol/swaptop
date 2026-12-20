@@ -178,8 +178,6 @@ fn discover_inactive_devices(active_paths: &HashSet<PathBuf>) -> Vec<SwapDevice>
     devices
 }
 
-// ── Parsing ───────────────────────────────────────────────────────────────────
-
 /// Parse the contents of `/proc/swaps` into a list of `SwapDevice`s.
 ///
 /// Exposed as `pub(crate)` so it can be unit-tested without touching the
@@ -270,14 +268,11 @@ fn probe_swap_device(path: &Path) -> Option<SwapDevice> {
     }
     // `metadata().len()` returns 0 for block devices on Linux, so ask the open fd.
     let size = block_device_size(&file)?;
-    Some(SwapDevice {
-        path: path.to_path_buf(),
-        total: size,
-        used: 0,
-        priority: 0,
-        kind: SwapKind::Partition,
-        active: false,
-    })
+    Some(SwapDevice::inactive(
+        path.to_path_buf(),
+        size,
+        SwapKind::Partition,
+    ))
 }
 
 /// Size in bytes of the open device. For a block device the kernel reports its capacity
@@ -306,8 +301,6 @@ fn is_block_device(path: &Path) -> bool {
         })
         .unwrap_or(false)
 }
-
-// ── Tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {

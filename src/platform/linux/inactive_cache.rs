@@ -66,14 +66,7 @@ mod tests {
     const REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 
     fn inactive_device(path: &str) -> SwapDevice {
-        SwapDevice {
-            path: PathBuf::from(path),
-            total: 4096,
-            used: 0,
-            priority: 0,
-            kind: SwapKind::Partition,
-            active: false,
-        }
+        SwapDevice::inactive(PathBuf::from(path), 4096, SwapKind::Partition)
     }
 
     fn paths(devices: &[SwapDevice]) -> Vec<PathBuf> {

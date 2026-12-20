@@ -5,7 +5,7 @@
 ```mermaid
 flowchart TD
     TERM["Terminal<br/>teclas · resize · sinais"]
-    MAIN["main.rs · loop tokio::select!<br/>shutdown.rs · tui.rs"]
+    MAIN["main.rs · loop tokio::select!<br/>cli.rs · shutdown.rs · tui.rs"]
     INPUT["input.rs<br/>resolve_key → Action"]
     APP["app/ · reducer puro<br/>mod · snapshot · devices<br/>processes · create_swap"]
     UI["ui/ · render somente leitura<br/>overview · processes · process_detail<br/>devices · create_swap · statusbar"]
@@ -135,7 +135,7 @@ flowchart LR
         AS["AppState"]
         PROCS["processes: Vec&lt;ProcessRow&gt;<br/>visible_rows: índices filtrados"]
         FILT["filter_text · Overlay::Filter"]
-        SORT["sort_col · sort_dir"]
+        SORT["sort_column · sort_direction"]
         SEL["selected_row"]
         DETAIL["Overlay::ProcessDetail { pid, confirm_kill }"]
         PHIST["process_history: HashMap&lt;u32, ProcessHistory&gt;"]
@@ -145,7 +145,7 @@ flowchart LR
         PF["PlatformProvider"]
         LX["LinuxBackend"]
         PR["proc_reader.rs<br/>/proc/&lt;pid&gt;/status · VmSwap"]
-        ROW["ProcessRow<br/>pid · name · user<br/>rss · swap · cpu_pct · threads"]
+        ROW["ProcessRow<br/>pid · name · user<br/>rss · swap · cpu_percent · threads"]
     end
 
     PROC --> TBL
@@ -196,8 +196,8 @@ flowchart LR
     subgraph State
         AS["AppState"]
         DEVS["devices: Vec&lt;SwapDevice&gt;"]
-        SEL["selected_dev: usize"]
-        CONF["Overlay::ConfirmDeviceOp(PendingDeviceOp)"]
+        SEL["selected_device: usize"]
+        CONF["Overlay::ConfirmDeviceOp(DeviceOpRequest)"]
         CONFOD["Overlay::ConfirmOffDelete"]
         DEVOP["device_op: Option&lt;RunningDeviceOp&gt;"]
         CSMODAL["Overlay::CreateSwap(Box&lt;CreateSwapModal&gt;)"]
@@ -330,19 +330,13 @@ graph TD
     LINCOL["create_swap.rs<br/>target check · disk space · create 0600<br/>allocate · mkswap on the open fd · swapon<br/>checks the cancel token between steps"]
     LINDISC["swap_discovery.rs<br/>pattern-matched inactive swap files"]
 
-    MACOS["MacosBackend<br/>stub · Unsupported"]
-    BSD["BsdBackend<br/>stub · Unsupported"]
-    WIN["WindowsBackend<br/>stub · Unsupported"]
+    STUB["unsupported.rs<br/>UnsupportedBackend · Unsupported"]
 
     FACT -->|"cfg linux"| LINUX
-    FACT -->|"cfg macos"| MACOS
-    FACT -->|"cfg freebsd / openbsd"| BSD
-    FACT -->|"cfg windows"| WIN
+    FACT -->|"cfg macos / windows / freebsd / openbsd"| STUB
 
     LINUX -.->|"implements"| TRAIT
-    MACOS -.->|"implements"| TRAIT
-    BSD -.->|"implements"| TRAIT
-    WIN -.->|"implements"| TRAIT
+    STUB -.->|"implements"| TRAIT
 
     LINUX --> LINMOD
     LINUX --> LINCOL

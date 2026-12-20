@@ -20,6 +20,81 @@ pub fn dim() -> Style {
     Style::default().fg(Color::DarkGray)
 }
 
+/// Regular text that is neither a label nor a highlight.
+pub fn body() -> Style {
+    Style::default().fg(Color::White)
+}
+
+pub fn success() -> Style {
+    Style::default().fg(Color::Green)
+}
+
+pub fn warning() -> Style {
+    Style::default().fg(Color::Yellow)
+}
+
+pub fn warning_strong() -> Style {
+    warning().add_modifier(Modifier::BOLD)
+}
+
+pub fn danger() -> Style {
+    Style::default().fg(Color::Red)
+}
+
+pub fn danger_strong() -> Style {
+    danger().add_modifier(Modifier::BOLD)
+}
+
+/// Borders of the main chrome and of the modals that show information.
+pub fn border_focus() -> Style {
+    Style::default().fg(Color::Cyan)
+}
+
+/// Neutral emphasis that carries no good or bad meaning.
+pub fn highlight() -> Style {
+    Style::default().fg(Color::Cyan)
+}
+
+pub fn ram_series() -> Style {
+    Style::default().fg(Color::Cyan)
+}
+
+pub fn swap_series() -> Style {
+    Style::default().fg(Color::Yellow)
+}
+
+pub fn process_swap_series() -> Style {
+    Style::default().fg(Color::Magenta)
+}
+
+/// Stretches where the RAM and swap lines share a cell.
+pub fn overlap_series() -> Style {
+    Style::default().fg(Color::White)
+}
+
+/// The number in front of a tab name.
+pub fn tab_index() -> Style {
+    warning_strong()
+}
+
+pub fn tab_selected() -> Style {
+    accent().add_modifier(Modifier::UNDERLINED)
+}
+
+/// Foreground-only style for a colour computed at render time.
+pub fn colored(color: Color) -> Style {
+    Style::default().fg(color)
+}
+
+/// Executable path next to a process name.
+pub fn exe_path(row_selected: bool) -> Style {
+    if row_selected {
+        colored(Color::Gray)
+    } else {
+        dim()
+    }
+}
+
 /// Values and headings that must stand out.
 pub fn strong() -> Style {
     Style::default()
@@ -48,6 +123,11 @@ pub fn selected_row() -> Style {
         .add_modifier(Modifier::BOLD)
 }
 
+/// The selection marker laid over the table highlight.
+pub fn table_highlight() -> Style {
+    Style::default().add_modifier(Modifier::REVERSED)
+}
+
 /// The key in a "key description" hint.
 pub fn key_hint() -> Style {
     Style::default()
@@ -74,6 +154,34 @@ pub fn usage_color(percent: f32) -> Color {
     }
 }
 
+const GAUGE_TRACK: Color = Color::DarkGray;
+
+pub fn gauge_fill(fill: Color) -> Style {
+    Style::default().fg(fill).bg(GAUGE_TRACK)
+}
+
+/// Label cell of a usage gauge, readable on the fill when `on_fill` and on the track otherwise.
+pub fn gauge_label(fill: Color, on_fill: bool) -> Style {
+    let (text, background) = if on_fill {
+        (Color::Black, fill)
+    } else {
+        (Color::White, GAUGE_TRACK)
+    };
+    Style::default()
+        .fg(text)
+        .bg(background)
+        .add_modifier(Modifier::BOLD)
+}
+
+/// Human readable size of a byte count.
+pub fn format_bytes(bytes: u64) -> String {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "the formatted size has three significant digits, far fewer than f64 holds"
+    )]
+    human_bytes::human_bytes(bytes as f64)
+}
+
 /// How big a centred modal is.
 #[derive(Debug, Clone, Copy)]
 pub enum ModalSize {
@@ -81,6 +189,13 @@ pub enum ModalSize {
     Percent { width: u16, height: u16 },
     /// Fixed cells, shrunk to the area when it is smaller.
     Fixed { width: u16, height: u16 },
+    /// Share of the area's width with a floor, fixed height. Not clamped to the area, so the
+    /// modal keeps its size on a terminal smaller than the floor.
+    WidthShare {
+        percent: u16,
+        min_width: u16,
+        height: u16,
+    },
 }
 
 pub fn centered_rect(area: Rect, size: ModalSize) -> Rect {
@@ -110,6 +225,18 @@ pub fn centered_rect(area: Rect, size: ModalSize) -> Rect {
             let top = area.y + (area.height.saturating_sub(clamped_height)) / 2;
             Rect::new(left, top, clamped_width, clamped_height)
         }
+        ModalSize::WidthShare {
+            percent,
+            min_width,
+            height,
+        } => {
+            let share =
+                u16::try_from(u32::from(area.width) * u32::from(percent) / 100).unwrap_or(u16::MAX);
+            let width = share.max(min_width);
+            let left = area.x + area.width.saturating_sub(width) / 2;
+            let top = area.y + area.height.saturating_sub(height) / 2;
+            Rect::new(left, top, width, height)
+        }
     }
 }
 
@@ -137,6 +264,30 @@ mod tests {
         width: 64,
         height: 18,
     };
+
+    const CONFIRM: ModalSize = ModalSize::WidthShare {
+        percent: 60,
+        min_width: 40,
+        height: 7,
+    };
+
+    #[rstest]
+    #[case::share_above_the_floor(CONFIRM, Rect::new(10, 5, 100, 30), Rect::new(30, 16, 60, 7))]
+    #[case::floor_on_a_narrow_area(CONFIRM, Rect::new(0, 5, 40, 0), Rect::new(0, 5, 40, 7))]
+    #[case::wider_than_the_area(CONFIRM, Rect::new(0, 0, 30, 3), Rect::new(0, 0, 40, 7))]
+    #[case::very_wide_area(CONFIRM, Rect::new(0, 0, 2000, 20), Rect::new(400, 6, 1200, 7))]
+    fn width_share_modal_keeps_its_floor_and_never_clamps(
+        #[case] size: ModalSize,
+        #[case] area: Rect,
+        #[case] expected: Rect,
+    ) {
+        assert_eq!(centered_rect(area, size), expected);
+    }
+
+    #[test]
+    fn format_bytes_uses_binary_units() {
+        assert_eq!(format_bytes(1024 * 1024), "1 MiB");
+    }
 
     #[rstest]
     #[case::percent_offset_area(DETAIL, Rect::new(10, 5, 120, 40), Rect::new(28, 11, 84, 28))]

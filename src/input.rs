@@ -1,6 +1,6 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::actions::{Action, DeviceOpKind, PendingDeviceOp, SortColumn};
+use crate::actions::{Action, DeviceOpKind, DeviceOpRequest, SortColumn};
 use crate::app::{AppState, ConfirmOffDelete, Overlay, Tab};
 use crate::create_swap::{CreateSwapField, CreateSwapMode, CreationOutcome};
 use crate::platform::SwapKind;
@@ -12,10 +12,26 @@ pub enum CreateSwapModeKind {
     ConfirmActivateOnly,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwapActivity {
+    Active,
+    Inactive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectedDevice {
+    pub activity: SwapActivity,
+    pub is_file: bool,
+}
+
+impl SelectedDevice {
+    fn is_active(self) -> bool {
+        self.activity == SwapActivity::Active
+    }
+}
+
 pub struct DeviceContext {
-    pub has_devices: bool,
-    pub selected_active: Option<bool>,
-    pub selected_is_file: Option<bool>,
+    pub selected: Option<SelectedDevice>,
 }
 
 pub struct CreateSwapContext {
@@ -29,7 +45,7 @@ pub struct CreateSwapContext {
 pub enum OverlayContext {
     None,
     Filter,
-    ConfirmDeviceOp(PendingDeviceOp),
+    ConfirmDeviceOp(DeviceOpRequest),
     ConfirmOffDelete(ConfirmOffDelete),
     CreateSwap(CreateSwapContext),
     ProcessDetail { pid: u32, confirm_kill: bool },
@@ -37,7 +53,7 @@ pub enum OverlayContext {
 
 pub struct KeyContext {
     pub active_tab: Tab,
-    pub sort_col: SortColumn,
+    pub sort_column: SortColumn,
     pub is_root: bool,
     pub device: DeviceContext,
     pub overlay: OverlayContext,
@@ -45,11 +61,18 @@ pub struct KeyContext {
 
 impl KeyContext {
     pub fn from_state(state: &AppState) -> Self {
-        let selected_device = state.devices.get(state.selected_dev);
         let device = DeviceContext {
-            has_devices: !state.devices.is_empty(),
-            selected_active: selected_device.map(|device| device.active),
-            selected_is_file: selected_device.map(|device| device.kind == SwapKind::File),
+            selected: state
+                .devices
+                .get(state.selected_device)
+                .map(|device| SelectedDevice {
+                    activity: if device.active {
+                        SwapActivity::Active
+                    } else {
+                        SwapActivity::Inactive
+                    },
+                    is_file: device.kind == SwapKind::File,
+                }),
         };
 
         let overlay = match &state.overlay {
@@ -85,7 +108,7 @@ impl KeyContext {
 
         Self {
             active_tab: state.active_tab,
-            sort_col: state.sort_col,
+            sort_column: state.sort_column,
             is_root: state.is_root,
             device,
             overlay,
@@ -138,7 +161,7 @@ fn resolve_screen_key(key: KeyEvent, key_context: &KeyContext) -> Option<Action>
         Tab::Processes => match key.code {
             KeyCode::Char('j') | KeyCode::Down => Some(Action::NavigateDown),
             KeyCode::Char('k') | KeyCode::Up => Some(Action::NavigateUp),
-            KeyCode::Char('s') => Some(Action::SortBy(next_sort_column(key_context.sort_col))),
+            KeyCode::Char('s') => Some(Action::SortBy(next_sort_column(key_context.sort_column))),
             KeyCode::Char('/') => Some(Action::EnterFilterMode),
             KeyCode::Enter => Some(Action::OpenSelectedProcessDetail),
             _ => None,
@@ -176,24 +199,20 @@ fn confirm_off_delete_key(code: KeyCode, confirm: &ConfirmOffDelete) -> Option<A
                 (true, false) => DeviceOpKind::DeleteOnly,
                 (true, true) => DeviceOpKind::OffAndDelete,
             };
-            Some(Action::ExecuteDeviceOp {
+            Some(Action::ExecuteDeviceOp(DeviceOpRequest {
                 path: confirm.path.clone(),
                 kind,
                 priority: None,
-            })
+            }))
         }
         KeyCode::Esc => Some(Action::CancelConfirmOffDelete),
         _ => None,
     }
 }
 
-fn confirm_device_op_key(code: KeyCode, pending: &PendingDeviceOp) -> Option<Action> {
+fn confirm_device_op_key(code: KeyCode, pending: &DeviceOpRequest) -> Option<Action> {
     match code {
-        KeyCode::Char('c') | KeyCode::Enter => Some(Action::ExecuteDeviceOp {
-            path: pending.path.clone(),
-            kind: pending.kind,
-            priority: pending.priority,
-        }),
+        KeyCode::Char('c') | KeyCode::Enter => Some(Action::ExecuteDeviceOp(pending.clone())),
         KeyCode::Esc => Some(Action::CancelConfirm),
         _ => None,
     }
@@ -206,10 +225,10 @@ fn handle_devices_key(code: KeyCode, device: &DeviceContext, is_root: bool) -> O
     match code {
         KeyCode::Char('j') | KeyCode::Down => Some(Action::DeviceDown),
         KeyCode::Char('k') | KeyCode::Up => Some(Action::DeviceUp),
-        KeyCode::Char('r') if device.has_devices => {
+        KeyCode::Char('r') if device.selected.is_some() => {
             if !is_root {
                 requires_root()
-            } else if device.selected_active == Some(true) {
+            } else if device.selected.is_some_and(SelectedDevice::is_active) {
                 Some(Action::RequestConfirm(DeviceOpKind::Reset))
             } else {
                 Some(Action::SetError(
@@ -217,19 +236,19 @@ fn handle_devices_key(code: KeyCode, device: &DeviceContext, is_root: bool) -> O
                 ))
             }
         }
-        KeyCode::Char('a') if device.has_devices => {
+        KeyCode::Char('a') if device.selected.is_some() => {
             if !is_root {
                 requires_root()
-            } else if device.selected_active == Some(true) {
+            } else if device.selected.is_some_and(SelectedDevice::is_active) {
                 Some(Action::SetError("Swap is already active".to_string()))
             } else {
                 Some(Action::RequestConfirm(DeviceOpKind::On))
             }
         }
-        KeyCode::Char('d') if device.has_devices => {
+        KeyCode::Char('d') if device.selected.is_some() => {
             if !is_root {
                 requires_root()
-            } else if device.selected_is_file == Some(true) {
+            } else if device.selected.is_some_and(|selected| selected.is_file) {
                 Some(Action::RequestConfirmOffDelete)
             } else {
                 Some(Action::RequestConfirm(DeviceOpKind::Off))
@@ -285,24 +304,10 @@ fn handle_create_swap_key(key: KeyEvent, create_swap: &CreateSwapContext) -> Opt
 fn handle_form_key(key: KeyEvent, focused: CreateSwapField) -> Option<Action> {
     match key.code {
         KeyCode::Esc => Some(Action::CloseCreateSwap),
-        KeyCode::Up | KeyCode::Char('k')
-            if matches!(
-                focused,
-                CreateSwapField::SizeUnit
-                    | CreateSwapField::ActivateAfter
-                    | CreateSwapField::Submit
-            ) =>
-        {
+        KeyCode::Up | KeyCode::Char('k') if !focused.is_text_input() => {
             Some(Action::CreateSwapFocusField(focused.prev()))
         }
-        KeyCode::Down | KeyCode::Char('j')
-            if matches!(
-                focused,
-                CreateSwapField::SizeUnit
-                    | CreateSwapField::ActivateAfter
-                    | CreateSwapField::Submit
-            ) =>
-        {
+        KeyCode::Down | KeyCode::Char('j') if !focused.is_text_input() => {
             Some(Action::CreateSwapFocusField(focused.next()))
         }
         KeyCode::Up => Some(Action::CreateSwapFocusField(focused.prev())),
@@ -314,18 +319,10 @@ fn handle_form_key(key: KeyEvent, focused: CreateSwapField) -> Option<Action> {
             Some(Action::CreateSwapToggleActivate)
         }
         KeyCode::Enter if focused == CreateSwapField::Submit => Some(Action::CreateSwapSubmit),
-        _ => {
-            if matches!(
-                focused,
-                CreateSwapField::Path | CreateSwapField::Size | CreateSwapField::Priority
-            ) {
-                Some(Action::CreateSwapInputEvent(crossterm::event::Event::Key(
-                    key,
-                )))
-            } else {
-                None
-            }
-        }
+        _ if focused.is_text_input() => Some(Action::CreateSwapInputEvent(
+            crossterm::event::Event::Key(key),
+        )),
+        _ => None,
     }
 }
 
@@ -355,17 +352,13 @@ mod tests {
     }
 
     fn no_device() -> DeviceContext {
-        DeviceContext {
-            has_devices: false,
-            selected_active: None,
-            selected_is_file: None,
-        }
+        DeviceContext { selected: None }
     }
 
     fn context(tab: Tab, overlay: OverlayContext) -> KeyContext {
         KeyContext {
             active_tab: tab,
-            sort_col: SortColumn::Swap,
+            sort_column: SortColumn::Swap,
             is_root: false,
             device: no_device(),
             overlay,
@@ -381,8 +374,6 @@ mod tests {
         resolve_key(key_event, &context(tab, overlay))
     }
 
-    // ── Sort column ──────────────────────────────────────────────────────
-
     #[test]
     fn sort_column_cycles_through_all_columns() {
         assert_eq!(next_sort_column(SortColumn::Swap), SortColumn::Cpu);
@@ -392,8 +383,6 @@ mod tests {
         assert_eq!(next_sort_column(SortColumn::User), SortColumn::Rss);
         assert_eq!(next_sort_column(SortColumn::Rss), SortColumn::Swap);
     }
-
-    // ── Filter mode ──────────────────────────────────────────────────────
 
     #[test]
     fn filter_mode_captures_printable_chars() {
@@ -418,8 +407,6 @@ mod tests {
         let action = resolve_key_in_tab(key(KeyCode::Backspace), Tab::Processes, true);
         assert!(matches!(action, Some(Action::FilterBackspace)));
     }
-
-    // ── Global keys ──────────────────────────────────────────────────────
 
     #[test]
     fn global_quit_keys_work_from_any_tab() {
@@ -461,8 +448,6 @@ mod tests {
         assert!(action.is_none());
     }
 
-    // ── Tab-specific keys ────────────────────────────────────────────────
-
     #[test]
     fn process_tab_keys_only_fire_on_process_tab() {
         let on_processes = resolve_key_in_tab(key(KeyCode::Char('j')), Tab::Processes, false);
@@ -476,8 +461,6 @@ mod tests {
         let action = resolve_key_in_tab(key(KeyCode::Char('/')), Tab::Processes, false);
         assert!(matches!(action, Some(Action::EnterFilterMode)));
     }
-
-    // ── Confirmation bound to the requested device ──────────────────────
 
     fn snapshot_with_devices(device_paths: &[&str]) -> crate::platform::MemSnapshot {
         crate::platform::MemSnapshot {
@@ -497,7 +480,7 @@ mod tests {
             "/dev/sda2",
             "/swapfile",
         ])));
-        state.selected_dev = 0;
+        state.selected_device = 0;
         state.handle_action(Action::RequestConfirm(DeviceOpKind::Off));
 
         state.handle_action(Action::UpdateSnapshot(snapshot_with_devices(&[
@@ -509,7 +492,7 @@ mod tests {
         assert!(
             matches!(
                 action,
-                Some(Action::ExecuteDeviceOp { ref path, ref kind, .. })
+                Some(Action::ExecuteDeviceOp(DeviceOpRequest { ref path, ref kind, .. }))
                     if path == std::path::Path::new("/dev/sda2") && *kind == DeviceOpKind::Off
             ),
             "expected ExecuteDeviceOp on /dev/sda2, got {action:?}"
@@ -530,10 +513,10 @@ mod tests {
         assert!(
             matches!(
                 action,
-                Some(Action::ExecuteDeviceOp {
+                Some(Action::ExecuteDeviceOp(DeviceOpRequest {
                     priority: Some(100),
                     ..
-                })
+                }))
             ),
             "expected ExecuteDeviceOp with priority 100, got {action:?}"
         );
@@ -554,7 +537,7 @@ mod tests {
         assert!(
             matches!(
                 action,
-                Some(Action::ExecuteDeviceOp { ref path, .. })
+                Some(Action::ExecuteDeviceOp(DeviceOpRequest { ref path, .. }))
                     if path == std::path::Path::new("/dev/sda2")
             ),
             "expected ExecuteDeviceOp on /dev/sda2, got {action:?}"
@@ -578,6 +561,65 @@ mod tests {
             matches!(action, Some(Action::RequestConfirm(DeviceOpKind::On))),
             "got {action:?}"
         );
+    }
+
+    fn root_on_selected_device(active: bool, kind: SwapKind, key_char: char) -> Option<Action> {
+        let mut state = devices_tab_with_one_device(true);
+        state.devices[0].active = active;
+        state.devices[0].kind = kind;
+        resolve_key(
+            key(KeyCode::Char(key_char)),
+            &KeyContext::from_state(&state),
+        )
+    }
+
+    #[test]
+    fn reset_is_offered_only_for_an_active_device() {
+        let active = root_on_selected_device(true, SwapKind::Partition, 'r');
+        let inactive = root_on_selected_device(false, SwapKind::Partition, 'r');
+
+        assert!(matches!(
+            active,
+            Some(Action::RequestConfirm(DeviceOpKind::Reset))
+        ));
+        assert!(
+            matches!(&inactive, Some(Action::SetError(message)) if message == "Swap is not active — activate it first")
+        );
+    }
+
+    #[test]
+    fn activating_an_active_device_is_refused() {
+        let action = root_on_selected_device(true, SwapKind::Partition, 'a');
+
+        assert!(
+            matches!(&action, Some(Action::SetError(message)) if message == "Swap is already active")
+        );
+    }
+
+    #[test]
+    fn deactivating_a_swap_file_asks_whether_to_delete_it() {
+        let file = root_on_selected_device(true, SwapKind::File, 'd');
+        let partition = root_on_selected_device(true, SwapKind::Partition, 'd');
+
+        assert!(matches!(file, Some(Action::RequestConfirmOffDelete)));
+        assert!(matches!(
+            partition,
+            Some(Action::RequestConfirm(DeviceOpKind::Off))
+        ));
+    }
+
+    #[test]
+    fn device_keys_do_nothing_without_devices() {
+        let mut state = AppState::new(crate::app::test_helpers::make_caps(), true);
+        state.active_tab = Tab::Devices;
+
+        for key_char in ['r', 'a', 'd'] {
+            let action = resolve_key(
+                key(KeyCode::Char(key_char)),
+                &KeyContext::from_state(&state),
+            );
+            assert!(action.is_none(), "{key_char}: {action:?}");
+        }
     }
 
     #[test]
@@ -616,9 +658,7 @@ mod tests {
         assert!(matches!(action, Some(Action::Quit)), "got {action:?}");
     }
 
-    // ── ConfirmOffDelete kind selection ──────────────────────────────────
-
-    fn make_off_delete_ctx(active: bool, delete_file: bool) -> KeyContext {
+    fn make_off_delete_key_context(active: bool, delete_file: bool) -> KeyContext {
         context(
             Tab::Devices,
             OverlayContext::ConfirmOffDelete(ConfirmOffDelete {
@@ -631,37 +671,37 @@ mod tests {
 
     #[test]
     fn off_delete_inactive_delete_true_dispatches_delete_only() {
-        let key_context = make_off_delete_ctx(false, true);
+        let key_context = make_off_delete_key_context(false, true);
         let action = resolve_key(key(KeyCode::Char('c')), &key_context);
         assert!(
-            matches!(action, Some(Action::ExecuteDeviceOp { ref kind, .. }) if *kind == DeviceOpKind::DeleteOnly),
+            matches!(action, Some(Action::ExecuteDeviceOp(DeviceOpRequest { ref kind, .. })) if *kind == DeviceOpKind::DeleteOnly),
             "expected DeleteOnly, got {action:?}"
         );
     }
 
     #[test]
     fn off_delete_active_delete_true_dispatches_off_and_delete() {
-        let key_context = make_off_delete_ctx(true, true);
+        let key_context = make_off_delete_key_context(true, true);
         let action = resolve_key(key(KeyCode::Char('c')), &key_context);
         assert!(
-            matches!(action, Some(Action::ExecuteDeviceOp { ref kind, .. }) if *kind == DeviceOpKind::OffAndDelete),
+            matches!(action, Some(Action::ExecuteDeviceOp(DeviceOpRequest { ref kind, .. })) if *kind == DeviceOpKind::OffAndDelete),
             "expected OffAndDelete, got {action:?}"
         );
     }
 
     #[test]
     fn off_delete_active_delete_false_dispatches_off() {
-        let key_context = make_off_delete_ctx(true, false);
+        let key_context = make_off_delete_key_context(true, false);
         let action = resolve_key(key(KeyCode::Char('c')), &key_context);
         assert!(
-            matches!(action, Some(Action::ExecuteDeviceOp { ref kind, .. }) if *kind == DeviceOpKind::Off),
+            matches!(action, Some(Action::ExecuteDeviceOp(DeviceOpRequest { ref kind, .. })) if *kind == DeviceOpKind::Off),
             "expected Off, got {action:?}"
         );
     }
 
     #[test]
     fn off_delete_inactive_delete_false_cancels() {
-        let key_context = make_off_delete_ctx(false, false);
+        let key_context = make_off_delete_key_context(false, false);
         let action = resolve_key(key(KeyCode::Char('c')), &key_context);
         assert!(
             matches!(action, Some(Action::CancelConfirmOffDelete)),
@@ -669,7 +709,7 @@ mod tests {
         );
     }
 
-    fn make_detail_ctx(pid: u32, confirm_kill: bool) -> KeyContext {
+    fn make_detail_key_context(pid: u32, confirm_kill: bool) -> KeyContext {
         context(
             Tab::Processes,
             OverlayContext::ProcessDetail { pid, confirm_kill },
@@ -685,21 +725,21 @@ mod tests {
 
     #[test]
     fn esc_closes_detail_when_no_confirm() {
-        let key_context = make_detail_ctx(42, false);
+        let key_context = make_detail_key_context(42, false);
         let action = resolve_key(key(KeyCode::Esc), &key_context);
         assert!(matches!(action, Some(Action::CloseProcessDetail)));
     }
 
     #[test]
     fn esc_cancels_confirm_when_active() {
-        let key_context = make_detail_ctx(42, true);
+        let key_context = make_detail_key_context(42, true);
         let action = resolve_key(key(KeyCode::Esc), &key_context);
         assert!(matches!(action, Some(Action::CancelKillProcess)));
     }
 
     #[test]
     fn ctrl_c_quits_from_detail_modal() {
-        let key_context = make_detail_ctx(42, false);
+        let key_context = make_detail_key_context(42, false);
         assert!(matches!(
             resolve_key(ctrl('c'), &key_context),
             Some(Action::Quit)
@@ -819,35 +859,35 @@ mod tests {
 
     #[test]
     fn q_closes_detail() {
-        let key_context = make_detail_ctx(42, false);
+        let key_context = make_detail_key_context(42, false);
         let action = resolve_key(key(KeyCode::Char('q')), &key_context);
         assert!(matches!(action, Some(Action::CloseProcessDetail)));
     }
 
     #[test]
     fn k_triggers_confirm_kill() {
-        let key_context = make_detail_ctx(42, false);
+        let key_context = make_detail_key_context(42, false);
         let action = resolve_key(key(KeyCode::Char('k')), &key_context);
         assert!(matches!(action, Some(Action::ConfirmKillProcess)));
     }
 
     #[test]
     fn y_confirms_kill_when_confirming() {
-        let key_context = make_detail_ctx(42, true);
+        let key_context = make_detail_key_context(42, true);
         let action = resolve_key(key(KeyCode::Char('y')), &key_context);
         assert!(matches!(action, Some(Action::KillProcess { pid: 42 })));
     }
 
     #[test]
     fn n_cancels_kill_confirm() {
-        let key_context = make_detail_ctx(42, true);
+        let key_context = make_detail_key_context(42, true);
         let action = resolve_key(key(KeyCode::Char('n')), &key_context);
         assert!(matches!(action, Some(Action::CancelKillProcess)));
     }
 
     #[test]
     fn other_keys_ignored_in_detail_mode() {
-        let key_context = make_detail_ctx(42, false);
+        let key_context = make_detail_key_context(42, false);
         let action = resolve_key(key(KeyCode::Char('x')), &key_context);
         assert!(action.is_none());
     }

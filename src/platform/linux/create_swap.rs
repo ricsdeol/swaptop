@@ -25,17 +25,37 @@ const MKSWAP_CANDIDATES: &[&str] = &[
     "/bin/mkswap",
 ];
 
-// ── Pure helper functions ─────────────────────────────────────────────────────
+/// The filesystem under the swap file; its type alone decides how the file is allocated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Filesystem {
+    Named(String),
+    Unknown,
+}
 
-/// Parse `/proc/mounts` content and return the filesystem type covering `target`.
+impl Filesystem {
+    /// Decides between preallocating and writing zeros.
+    pub fn allocator(&self) -> Allocator {
+        // btrfs needs zero fill and a user-set `chattr +C`: docs/adr/0001-btrfs-swap-files-are-zero-filled.md
+        match self {
+            Self::Named(name)
+                if matches!(name.as_str(), "ext2" | "ext3" | "ext4" | "xfs" | "f2fs") =>
+            {
+                Allocator::Fallocate
+            }
+            _ => Allocator::ZeroFill,
+        }
+    }
+}
+
+/// Parse `/proc/mounts` content and return the filesystem covering `target`.
 ///
 /// Picks the longest mount-point prefix that is a parent of `target`.
-pub fn detect_fs_type(mounts_content: &str, target: &std::path::Path) -> Option<String> {
+pub fn detect_filesystem(mounts_content: &str, target: &std::path::Path) -> Filesystem {
     let target_str = target.to_string_lossy();
     let mut best: Option<(usize, String)> = None;
     for line in mounts_content.lines() {
         let mut parts = line.split_whitespace();
-        let (Some(_dev), Some(mount_point), Some(fs_type)) =
+        let (Some(_device), Some(mount_point), Some(fs_type)) =
             (parts.next(), parts.next(), parts.next())
         else {
             continue;
@@ -55,19 +75,9 @@ pub fn detect_fs_type(mounts_content: &str, target: &std::path::Path) -> Option<
             }
         }
     }
-    best.map(|(_, fs_type)| fs_type)
-}
-
-/// Given the filesystem type, decide between preallocating and writing zeros.
-pub fn allocator_for_fs(fs_type: &str) -> Allocator {
-    // btrfs writes zeros because preallocated extents are rejected for swap
-    // (swapon fails with EINVAL). The user must additionally disable COW on the
-    // target file (`chattr +C`) before running swaptop; we do not do that
-    // automatically because it only takes effect on empty files.
-    match fs_type {
-        "ext2" | "ext3" | "ext4" | "xfs" | "f2fs" => Allocator::Fallocate,
-        _ => Allocator::ZeroFill,
-    }
+    best.map_or(Filesystem::Unknown, |(_, fs_type)| {
+        Filesystem::Named(fs_type)
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,8 +95,6 @@ impl Allocator {
     }
 }
 
-// ── External tools ────────────────────────────────────────────────────────────
-
 /// The two operations that touch the running system, so tests never run them for real.
 trait SwapCommands {
     fn mkswap(&self, path: &Path) -> Result<()>;
@@ -99,7 +107,7 @@ impl SwapCommands for SystemCommands {
     fn mkswap(&self, path: &Path) -> Result<()> {
         let program = resolve_mkswap(MKSWAP_CANDIDATES).ok_or(PlatformError::MkswapNotFound)?;
         // env_clear: the binary runs as root and must not be influenced by the caller's environment.
-        run_cmd(StdCommand::new(program).env_clear().arg("--").arg(path))
+        run_command(StdCommand::new(program).env_clear().arg("--").arg(path))
             .map_err(PlatformError::Mkswap)
     }
 
@@ -115,8 +123,6 @@ fn resolve_mkswap(candidates: &[&str]) -> Option<PathBuf> {
         .map(PathBuf::from)
         .find(|candidate| candidate.is_file())
 }
-
-// ── Background step runner ────────────────────────────────────────────────────
 
 /// Run all create-swap steps. Reports progress through `report`.
 pub fn run_create_swap_steps(
@@ -151,6 +157,29 @@ fn report_failure(report: &mut dyn FnMut(CreateSwapProgress), step: StepId, erro
     report_step(report, step, StepStatus::Error(error.to_string()));
 }
 
+/// Runs `work` between the step's running report and its done or error report. `None` means
+/// the run must stop: the step failed, or shutdown asked to cancel before it started.
+fn run_step<T>(
+    report: &mut dyn FnMut(CreateSwapProgress),
+    cancel: &CancellationToken,
+    step: StepId,
+    work: impl FnOnce() -> Result<T>,
+) -> Option<T> {
+    if !begin_step(report, cancel, step) {
+        return None;
+    }
+    match work() {
+        Ok(value) => {
+            report_step(report, step, StepStatus::Done);
+            Some(value)
+        }
+        Err(error) => {
+            report_failure(report, step, error);
+            None
+        }
+    }
+}
+
 fn run_steps(
     commands: &impl SwapCommands,
     request: CreateSwapRequest,
@@ -173,100 +202,109 @@ fn run_steps(
     };
 
     // The target goes first: an existing swap file needs no free space to be activated.
-    if !begin_step(report, cancel, StepId::TargetFile) {
+    if !check_target(&path, cancel, report) {
         return;
     }
-    match check_target_file(&path) {
-        Ok(TargetFileCheck::DoesNotExist) => {}
-        Ok(TargetFileCheck::AlreadySwap { size }) => {
-            report_step(report, StepId::TargetFile, StepStatus::Done);
-            report(CreateSwapProgress::ConfirmActivateOnly {
-                path: path.clone(),
-                size_bytes: size,
-            });
-            return;
-        }
-        Err(error) => {
-            report_failure(report, StepId::TargetFile, error);
-            return;
-        }
-    }
-    report_step(report, StepId::TargetFile, StepStatus::Done);
-
-    if !begin_step(report, cancel, StepId::DiskSpace) {
+    let Some(allocator) = check_space_and_pick_allocator(&path, size_bytes, cancel, report) else {
         return;
-    }
-    let parent = path.parent().unwrap_or(Path::new("/"));
-    if let Err(error) = check_disk_space(parent, size_bytes) {
-        report_failure(report, StepId::DiskSpace, error);
-        return;
-    }
-    report_step(report, StepId::DiskSpace, StepStatus::Done);
-
-    if !begin_step(report, cancel, StepId::Filesystem) {
-        return;
-    }
-    let fs_type = match fs::read_to_string("/proc/mounts") {
-        Ok(content) => detect_fs_type(&content, &path).unwrap_or_else(|| "unknown".to_string()),
-        Err(_) => "unknown".to_string(),
     };
-    let allocator = allocator_for_fs(&fs_type);
-    report_step(report, StepId::Filesystem, StepStatus::Done);
-
-    // Exclusive, 0600 and no symlink at creation; allocation goes through the same fd.
-    if !begin_step(report, cancel, StepId::Allocate) {
+    if build_swap_file(commands, &path, size_bytes, allocator, cancel, report).is_none() {
         return;
     }
-    let swap_file = match create_private_file(&path) {
-        Ok(file) => file,
-        Err(error) => {
-            report_failure(report, StepId::Allocate, PlatformError::CreateFile(error));
-            return;
-        }
-    };
-    let mut created_file = CreatedFileGuard::new(path.clone());
-    if let Err(source) = allocate_file(&swap_file, size_bytes, allocator, cancel) {
-        let error = if cancel.is_cancelled() {
-            PlatformError::Cancelled
-        } else {
-            PlatformError::Allocate {
-                allocator: allocator.label(),
-                source,
-            }
-        };
-        report_failure(report, StepId::Allocate, error);
-        return;
-    }
-    report_step(report, StepId::Allocate, StepStatus::Done);
-
-    // Enforced on the fd, regardless of the process umask.
-    if !begin_step(report, cancel, StepId::Permissions) {
-        return;
-    }
-    if let Err(error) = swap_file.set_permissions(fs::Permissions::from_mode(SWAPFILE_MODE)) {
-        report_failure(report, StepId::Permissions, PlatformError::Chmod(error));
-        return;
-    }
-    report_step(report, StepId::Permissions, StepStatus::Done);
-
-    // mkswap reaches the inode through our open fd, so a name swapped for a symlink after
-    // creation cannot redirect it.
-    if !begin_step(report, cancel, StepId::Mkswap) {
-        return;
-    }
-    if let Err(error) = commands.mkswap(&open_fd_path(&swap_file)) {
-        report_failure(report, StepId::Mkswap, error);
-        return;
-    }
-    report_step(report, StepId::Mkswap, StepStatus::Done);
-    drop(swap_file);
-    created_file.disarm();
 
     if activate_after {
         activate(commands, &path, priority, cancel, report);
     } else {
         report_step(report, StepId::Swapon, StepStatus::Done);
     }
+}
+
+/// Whether the creation goes on: it does not when the target is unusable or already a swap
+/// file, which is offered for activation instead.
+fn check_target(
+    path: &Path,
+    cancel: &CancellationToken,
+    report: &mut dyn FnMut(CreateSwapProgress),
+) -> bool {
+    let Some(check) = run_step(report, cancel, StepId::TargetFile, || {
+        check_target_file(path)
+    }) else {
+        return false;
+    };
+    match check {
+        TargetFileCheck::DoesNotExist => true,
+        TargetFileCheck::AlreadySwap { size } => {
+            report(CreateSwapProgress::ConfirmActivateOnly {
+                path: path.to_path_buf(),
+                size_bytes: size,
+            });
+            false
+        }
+    }
+}
+
+/// The allocator suited to the filesystem under `path`, once the disk has room for the file.
+fn check_space_and_pick_allocator(
+    path: &Path,
+    size_bytes: u64,
+    cancel: &CancellationToken,
+    report: &mut dyn FnMut(CreateSwapProgress),
+) -> Option<Allocator> {
+    let parent = path.parent().unwrap_or(Path::new("/"));
+    run_step(report, cancel, StepId::DiskSpace, || {
+        check_disk_space(parent, size_bytes)
+    })?;
+    run_step(report, cancel, StepId::Filesystem, || {
+        let filesystem = match fs::read_to_string("/proc/mounts") {
+            Ok(content) => detect_filesystem(&content, path),
+            Err(_) => Filesystem::Unknown,
+        };
+        Ok(filesystem.allocator())
+    })
+}
+
+/// Creates, allocates, protects and formats the file. A failure or a cancel after the file
+/// exists removes it again, through the guard.
+fn build_swap_file(
+    commands: &impl SwapCommands,
+    path: &Path,
+    size_bytes: u64,
+    allocator: Allocator,
+    cancel: &CancellationToken,
+    report: &mut dyn FnMut(CreateSwapProgress),
+) -> Option<()> {
+    // Exclusive, 0600 and no symlink at creation; allocation goes through the same fd.
+    let (swap_file, mut created_file) = run_step(report, cancel, StepId::Allocate, || {
+        let swap_file = create_private_file(path).map_err(PlatformError::CreateFile)?;
+        let created_file = CreatedFileGuard::new(path.to_path_buf());
+        allocate_file(&swap_file, size_bytes, allocator, cancel).map_err(|source| {
+            if cancel.is_cancelled() {
+                PlatformError::Cancelled
+            } else {
+                PlatformError::Allocate {
+                    allocator: allocator.label(),
+                    source,
+                }
+            }
+        })?;
+        Ok((swap_file, created_file))
+    })?;
+
+    // Enforced on the fd, regardless of the process umask.
+    run_step(report, cancel, StepId::Permissions, || {
+        swap_file
+            .set_permissions(fs::Permissions::from_mode(SWAPFILE_MODE))
+            .map_err(PlatformError::Chmod)
+    })?;
+
+    // mkswap reaches the inode through our open fd, so a name swapped for a symlink after
+    // creation cannot redirect it.
+    run_step(report, cancel, StepId::Mkswap, || {
+        commands.mkswap(&open_fd_path(&swap_file))
+    })?;
+    drop(swap_file);
+    created_file.disarm();
+    Some(())
 }
 
 fn activate(
@@ -427,7 +465,7 @@ fn required_space(needed: u64) -> u64 {
     needed.saturating_add(needed / 10)
 }
 
-fn run_cmd(command: &mut StdCommand) -> std::result::Result<(), CommandError> {
+fn run_command(command: &mut StdCommand) -> std::result::Result<(), CommandError> {
     let output = command.output()?;
     if output.status.success() {
         Ok(())
@@ -439,8 +477,6 @@ fn run_cmd(command: &mut StdCommand) -> std::result::Result<(), CommandError> {
     }
 }
 
-// ── Tests ─────────────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -449,42 +485,55 @@ mod tests {
     use rstest::rstest;
     use std::cell::RefCell;
 
+    fn named(name: &str) -> Filesystem {
+        Filesystem::Named(name.to_string())
+    }
+
     #[test]
-    fn detect_fs_type_matches_root_mount() {
+    fn detect_filesystem_is_unknown_without_a_covering_mount() {
+        assert_eq!(
+            detect_filesystem("", Path::new("/swapfile")),
+            Filesystem::Unknown
+        );
+    }
+
+    #[test]
+    fn detect_filesystem_matches_root_mount() {
         let mounts = "\
 /dev/sda1 / ext4 rw 0 0
 proc /proc proc rw 0 0
 tmpfs /tmp tmpfs rw 0 0
 ";
-        let fs_type = detect_fs_type(mounts, std::path::Path::new("/swapfile"));
-        assert_eq!(fs_type.as_deref(), Some("ext4"));
+        let filesystem = detect_filesystem(mounts, std::path::Path::new("/swapfile"));
+        assert_eq!(filesystem, named("ext4"));
     }
 
     #[test]
-    fn detect_fs_type_prefers_longest_match() {
+    fn detect_filesystem_prefers_longest_match() {
         let mounts = "\
 /dev/sda1 / ext4 rw 0 0
 tmpfs /home/user/ramdisk tmpfs rw 0 0
 ";
-        let fs_type = detect_fs_type(mounts, std::path::Path::new("/home/user/ramdisk/swapfile"));
-        assert_eq!(fs_type.as_deref(), Some("tmpfs"));
+        let filesystem =
+            detect_filesystem(mounts, std::path::Path::new("/home/user/ramdisk/swapfile"));
+        assert_eq!(filesystem, named("tmpfs"));
     }
 
     #[test]
-    fn detect_fs_type_ignores_unrelated_mount_point() {
+    fn detect_filesystem_ignores_unrelated_mount_point() {
         let mounts = "/dev/sda1 / ext4 rw 0 0\ntmpfs /tmp tmpfs rw 0 0\n";
-        let fs_type = detect_fs_type(mounts, std::path::Path::new("/var/swapfile"));
-        assert_eq!(fs_type.as_deref(), Some("ext4"));
+        let filesystem = detect_filesystem(mounts, std::path::Path::new("/var/swapfile"));
+        assert_eq!(filesystem, named("ext4"));
     }
 
     #[test]
-    fn detect_fs_type_does_not_match_a_sibling_sharing_the_mount_prefix() {
+    fn detect_filesystem_does_not_match_a_sibling_sharing_the_mount_prefix() {
         let mounts = "/dev/sda1 / ext4 rw 0 0\ntmpfs /tmp tmpfs rw 0 0\n";
-        let fs_type = detect_fs_type(mounts, Path::new("/tmpfoo/swapfile"));
-        assert_eq!(fs_type.as_deref(), Some("ext4"));
+        let filesystem = detect_filesystem(mounts, Path::new("/tmpfoo/swapfile"));
+        assert_eq!(filesystem, named("ext4"));
     }
 
-    mod detect_fs_type_properties {
+    mod detect_filesystem_properties {
         use super::*;
         use proptest::prelude::*;
 
@@ -509,7 +558,7 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
                     .iter()
                     .map(|(mount_point, fs_type)| format!("dev {mount_point} {fs_type} rw 0 0\n"))
                     .collect();
-                if let Some(fs_type) = detect_fs_type(&content, Path::new(&target)) {
+                if let Filesystem::Named(fs_type) = detect_filesystem(&content, Path::new(&target)) {
                     prop_assert!(mounts.iter().any(|(_, listed)| *listed == fs_type));
                 }
             }
@@ -521,12 +570,12 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
             ) {
                 let content = format!("tmpfs {mount_point} tmpfs rw 0 0\n");
                 let sibling = format!("{mount_point}{suffix}/swapfile");
-                prop_assert_eq!(detect_fs_type(&content, Path::new(&sibling)), None);
+                prop_assert_eq!(detect_filesystem(&content, Path::new(&sibling)), Filesystem::Unknown);
             }
 
             #[test]
             fn never_panics_on_arbitrary_mounts(content in ".*", target in ".*") {
-                let _ = detect_fs_type(&content, Path::new(&target));
+                let _ = detect_filesystem(&content, Path::new(&target));
             }
         }
     }
@@ -536,14 +585,17 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
     #[case::xfs("xfs", Allocator::Fallocate)]
     #[case::tmpfs("tmpfs", Allocator::ZeroFill)]
     #[case::ramfs("ramfs", Allocator::ZeroFill)]
-    #[case::unknown("whatever", Allocator::ZeroFill)]
+    #[case::unlisted("whatever", Allocator::ZeroFill)]
     // fallocate on btrfs creates prealloc extents that swapon rejects.
     #[case::btrfs("btrfs", Allocator::ZeroFill)]
-    fn allocator_for_fs_chooses_by_filesystem(#[case] fs_type: &str, #[case] expected: Allocator) {
-        assert_eq!(allocator_for_fs(fs_type), expected);
+    fn allocator_follows_the_filesystem_name(#[case] fs_type: &str, #[case] expected: Allocator) {
+        assert_eq!(named(fs_type).allocator(), expected);
     }
 
-    // ── Helpers ───────────────────────────────────────────────────────────────
+    #[test]
+    fn unknown_filesystem_is_zero_filled() {
+        assert_eq!(Filesystem::Unknown.allocator(), Allocator::ZeroFill);
+    }
 
     const MIB: u64 = 1024 * 1024;
 
@@ -673,8 +725,6 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
         activate_after: true,
     };
 
-    // ── disk space ────────────────────────────────────────────────────────────
-
     #[rstest]
     #[case::one_mib(MIB, 1_153_433)]
     #[case::max_saturates(u64::MAX, u64::MAX)]
@@ -702,8 +752,6 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
             Err(PlatformError::FreeSpace(_))
         ));
     }
-
-    // ── check_target_file ─────────────────────────────────────────────────────
 
     #[test]
     fn check_target_file_reports_missing_file() {
@@ -780,8 +828,6 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
         ));
     }
 
-    // ── create_private_file ───────────────────────────────────────────────────
-
     #[test]
     fn create_private_file_creates_file_with_mode_0600() {
         let directory = TempDir::new();
@@ -814,8 +860,6 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
         assert!(create_private_file(&link).is_err());
         assert_eq!(fs::read(&victim).unwrap(), b"precious");
     }
-
-    // ── allocation ────────────────────────────────────────────────────────────
 
     #[rstest]
     #[case::fallocate(Allocator::Fallocate)]
@@ -871,8 +915,6 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
         assert_eq!(is_preallocation_unsupported(errno), expected);
     }
 
-    // ── CreatedFileGuard ──────────────────────────────────────────────────────
-
     #[test]
     fn guard_removes_file_when_dropped_armed() {
         let directory = TempDir::new();
@@ -893,8 +935,6 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
         assert!(path.exists());
     }
 
-    // ── resolve_mkswap ────────────────────────────────────────────────────────
-
     #[test]
     fn resolve_mkswap_returns_first_existing_candidate() {
         let directory = TempDir::new();
@@ -913,8 +953,6 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
         let missing = directory.join("absent");
         assert_eq!(resolve_mkswap(&[missing.to_str().unwrap()]), None);
     }
-
-    // ── run_steps ─────────────────────────────────────────────────────────────
 
     #[test]
     fn disk_space_errors_when_parent_dir_missing() {
@@ -1208,6 +1246,35 @@ tmpfs /home/user/ramdisk tmpfs rw 0 0
         );
         assert!(!path.exists());
         assert!(commands.swapon_calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn allocation_failure_removes_the_file_before_reporting_the_error() {
+        let directory = TempDir::new();
+        let path = directory.join("swapfile");
+        let commands = FakeCommands::succeeding();
+        let mut file_existed_when_error_was_reported = None;
+
+        let outcome = build_swap_file(
+            &commands,
+            &path,
+            u64::MAX,
+            Allocator::Fallocate,
+            &CancellationToken::new(),
+            &mut |progress| {
+                if let CreateSwapProgress::StepUpdate {
+                    step: StepId::Allocate,
+                    status: StepStatus::Error(_),
+                } = progress
+                {
+                    file_existed_when_error_was_reported = Some(path.exists());
+                }
+            },
+        );
+
+        assert_eq!(outcome, None);
+        assert_eq!(file_existed_when_error_was_reported, Some(false));
+        assert!(commands.mkswap_calls.borrow().is_empty());
     }
 
     #[test]

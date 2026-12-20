@@ -34,6 +34,24 @@ pub struct SwapDevice {
     pub active: bool,
 }
 
+impl SwapDevice {
+    /// A device found by probing its header: not in `/proc/swaps`, so unused and unprioritised.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(dead_code, reason = "only the Linux backend probes inactive devices")
+    )]
+    pub fn inactive(path: PathBuf, total: u64, kind: SwapKind) -> Self {
+        Self {
+            path,
+            total,
+            used: 0,
+            priority: 0,
+            kind,
+            active: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SwapKind {
     Partition,
@@ -59,7 +77,7 @@ pub struct ProcessRow {
     pub user: String,
     pub rss: u64,
     pub swap: u64,
-    pub cpu_pct: f32,
+    pub cpu_percent: f32,
     pub threads: u32,
     pub status: char,
 }
@@ -189,42 +207,40 @@ pub enum CreateSwapProgress {
     JobEnded,
 }
 
-// ── Tests ─────────────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn swap_info_percent_is_zero_when_total_is_zero() {
-        let swap_info = SwapInfo::new(0, 0);
-        assert_eq!(swap_info.percent, 0.0);
+    fn swap_usage_percent_is_zero_when_total_is_zero() {
+        let swap_usage = SwapInfo::new(0, 0);
+        assert_eq!(swap_usage.percent, 0.0);
     }
 
     #[test]
-    fn swap_info_percent_at_fifty_percent() {
-        let swap_info = SwapInfo::new(2_000_000, 1_000_000);
+    fn swap_usage_percent_at_fifty_percent() {
+        let swap_usage = SwapInfo::new(2_000_000, 1_000_000);
         assert!(
-            (swap_info.percent - 50.0).abs() < 0.01,
+            (swap_usage.percent - 50.0).abs() < 0.01,
             "got {}",
-            swap_info.percent
+            swap_usage.percent
         );
     }
 
     #[test]
-    fn swap_info_handles_used_exceeding_total() {
+    fn swap_usage_handles_used_exceeding_total() {
         // When used exceeds total, percent can exceed 100
-        let swap_info = SwapInfo::new(100, 200);
-        assert_eq!(swap_info.percent, 200.0);
+        let swap_usage = SwapInfo::new(100, 200);
+        assert_eq!(swap_usage.percent, 200.0);
     }
 
     #[test]
-    fn swap_info_full_usage_gives_hundred_percent() {
-        let swap_info = SwapInfo::new(4 * 1024 * 1024 * 1024, 4 * 1024 * 1024 * 1024);
+    fn swap_usage_full_usage_gives_hundred_percent() {
+        let swap_usage = SwapInfo::new(4 * 1024 * 1024 * 1024, 4 * 1024 * 1024 * 1024);
         assert!(
-            (swap_info.percent - 100.0).abs() < 0.01,
+            (swap_usage.percent - 100.0).abs() < 0.01,
             "got {}",
-            swap_info.percent
+            swap_usage.percent
         );
     }
 

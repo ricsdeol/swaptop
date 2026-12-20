@@ -13,9 +13,34 @@ pub enum DeviceOpKind {
     Reset,
 }
 
-/// Operation awaiting confirmation, bound to the device it was requested for.
+impl DeviceOpKind {
+    /// The command the operation runs, as shown in the status bar while it is in flight.
+    pub fn command_label(self) -> &'static str {
+        match self {
+            Self::On => "swapon",
+            Self::Off => "swapoff",
+            Self::OffAndDelete => "swapoff+rm",
+            Self::DeleteOnly => "rm",
+            Self::Reset => "reset",
+        }
+    }
+
+    /// The verb of the confirmation question.
+    pub fn confirmation_label(self) -> &'static str {
+        match self {
+            Self::On => "Activate",
+            Self::Off => "Deactivate",
+            Self::OffAndDelete => "Deactivate & Delete",
+            Self::DeleteOnly => "Delete File",
+            Self::Reset => "Reset",
+        }
+    }
+}
+
+/// An operation on one device: held by the confirmation modal until the user agrees, then
+/// carried by the action and the platform command that run it.
 #[derive(Debug, Clone, PartialEq)]
-pub struct PendingDeviceOp {
+pub struct DeviceOpRequest {
     pub path: PathBuf,
     pub kind: DeviceOpKind,
     /// Priority to restore when the operation re-activates the device; `None` keeps the kernel default.
@@ -47,12 +72,10 @@ pub enum SortColumn {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SortDir {
+pub enum SortDirection {
     Asc,
     Desc,
 }
-
-// ── Actions ───────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
 pub enum Action {
@@ -71,11 +94,7 @@ pub enum Action {
     DeviceDown,
     RequestConfirm(DeviceOpKind),
     CancelConfirm,
-    ExecuteDeviceOp {
-        path: PathBuf,
-        kind: DeviceOpKind,
-        priority: Option<i16>,
-    },
+    ExecuteDeviceOp(DeviceOpRequest),
     DeviceOpUpdate(DeviceOp),
     NavigateUp,
     NavigateDown,
@@ -112,7 +131,27 @@ pub enum Action {
     },
     KillProcessResult {
         pid: u32,
-        success: bool,
-        msg: Option<String>,
+        result: Result<(), String>,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case::on(DeviceOpKind::On, "swapon", "Activate")]
+    #[case::off(DeviceOpKind::Off, "swapoff", "Deactivate")]
+    #[case::off_and_delete(DeviceOpKind::OffAndDelete, "swapoff+rm", "Deactivate & Delete")]
+    #[case::delete_only(DeviceOpKind::DeleteOnly, "rm", "Delete File")]
+    #[case::reset(DeviceOpKind::Reset, "reset", "Reset")]
+    fn device_op_kind_labels(
+        #[case] kind: DeviceOpKind,
+        #[case] command: &str,
+        #[case] confirmation: &str,
+    ) {
+        assert_eq!(kind.command_label(), command);
+        assert_eq!(kind.confirmation_label(), confirmation);
+    }
 }

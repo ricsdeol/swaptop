@@ -1,26 +1,14 @@
-use std::path::PathBuf;
-
-use crate::actions::DeviceOpKind;
+use crate::actions::DeviceOpRequest;
 use crate::platform::CreateSwapRequest;
 
 /// Work the reducer asks the platform bridge to do. Pure data: deciding to send one is
 /// the reducer's job, running it is the bridge's.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlatformCommand {
-    Collect {
-        include_processes: bool,
-    },
-    DeviceOp {
-        path: PathBuf,
-        kind: DeviceOpKind,
-        priority: Option<i16>,
-    },
+    Collect { include_processes: bool },
+    DeviceOp(DeviceOpRequest),
     CreateSwap(CreateSwapRequest),
-    KillProcess {
-        pid: u32,
-    },
-    ListPathCompletions {
-        partial: String,
-    },
+    KillProcess { pid: u32 },
+    ListPathCompletions { partial: String },
     Shutdown,
 }

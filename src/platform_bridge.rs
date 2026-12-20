@@ -1,12 +1,10 @@
-use std::path::PathBuf;
-
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
 
-use crate::actions::{Action, DeviceOp, DeviceOpKind, OpStatus};
+use crate::actions::{Action, DeviceOp, DeviceOpKind, DeviceOpRequest, OpStatus};
 use crate::commands::PlatformCommand;
 use crate::platform::path_completions::list_path_completions;
 use crate::platform::{CreateSwapJob, MemSnapshot, PlatformError, PlatformProvider};
@@ -29,7 +27,7 @@ const CREATE_SWAP_SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 const BRIDGE_EXIT_MARGIN: Duration = Duration::from_secs(1);
 
 pub struct PlatformBridge {
-    cmd_tx: std::sync::mpsc::Sender<PlatformCommand>,
+    command_tx: std::sync::mpsc::Sender<PlatformCommand>,
     thread: std::thread::JoinHandle<()>,
     /// Never sent on: it disconnects when the bridge thread ends.
     finished_rx: std::sync::mpsc::Receiver<()>,
@@ -49,43 +47,27 @@ impl PlatformBridge {
         action_tx: UnboundedSender<Action>,
         create_swap_grace: Duration,
     ) -> Self {
-        let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
+        let (command_tx, command_rx) = std::sync::mpsc::channel();
         let (finished_tx, finished_rx) = std::sync::mpsc::channel::<()>();
         let thread = std::thread::spawn(move || {
             let _finished_tx = finished_tx;
             let mut create_swap_jobs = CreateSwapJobs::default();
-            while let Ok(command) = cmd_rx.recv() {
+            while let Ok(command) = command_rx.recv() {
                 match command {
                     PlatformCommand::Collect { include_processes } => {
                         let _ = action_tx.send(Action::CollectStarted);
                         Self::handle_collect(&mut *backend, &action_tx, include_processes);
                         let _ = action_tx.send(Action::CollectFinished);
                     }
-                    PlatformCommand::DeviceOp {
-                        path,
-                        kind,
-                        priority,
-                    } => {
-                        Self::handle_device_op(&mut *backend, &action_tx, path, kind, priority);
+                    PlatformCommand::DeviceOp(request) => {
+                        Self::handle_device_op(&mut *backend, &action_tx, request);
                     }
                     PlatformCommand::CreateSwap(request) => {
                         create_swap_jobs.start(backend.prepare_create_swap(request), &action_tx);
                     }
                     PlatformCommand::KillProcess { pid } => {
-                        let result = backend.kill_process(pid);
-                        let action = match result {
-                            Ok(()) => Action::KillProcessResult {
-                                pid,
-                                success: true,
-                                msg: None,
-                            },
-                            Err(error) => Action::KillProcessResult {
-                                pid,
-                                success: false,
-                                msg: Some(error.to_string()),
-                            },
-                        };
-                        let _ = action_tx.send(action);
+                        let result = backend.kill_process(pid).map_err(|error| error.to_string());
+                        let _ = action_tx.send(Action::KillProcessResult { pid, result });
                     }
                     PlatformCommand::ListPathCompletions { partial } => {
                         // Runs on the bridge thread: a slow network mount delays the next
@@ -101,7 +83,7 @@ impl PlatformBridge {
             create_swap_jobs.cancel_and_wait(create_swap_grace);
         });
         Self {
-            cmd_tx,
+            command_tx,
             thread,
             finished_rx,
             exit_wait: create_swap_grace + BRIDGE_EXIT_MARGIN,
@@ -119,13 +101,13 @@ impl PlatformBridge {
     }
 
     pub fn send(&self, command: PlatformCommand) -> Result<(), BridgeClosed> {
-        self.cmd_tx.send(command).map_err(|_| BridgeClosed)
+        self.command_tx.send(command).map_err(|_| BridgeClosed)
     }
 
     /// Stops the bridge and waits for it, so a create-swap job gets to clean up before exit.
     /// The wait is bounded: a device op stuck in `swapoff` must not keep swaptop from exiting.
     pub fn shutdown(self) {
-        let _ = self.cmd_tx.send(PlatformCommand::Shutdown);
+        let _ = self.command_tx.send(PlatformCommand::Shutdown);
         if let Err(RecvTimeoutError::Disconnected) = self.finished_rx.recv_timeout(self.exit_wait) {
             let _ = self.thread.join();
         }
@@ -166,10 +148,13 @@ impl PlatformBridge {
     fn handle_device_op(
         backend: &mut dyn PlatformProvider,
         action_tx: &UnboundedSender<Action>,
-        path: PathBuf,
-        kind: DeviceOpKind,
-        priority: Option<i16>,
+        request: DeviceOpRequest,
     ) {
+        let DeviceOpRequest {
+            path,
+            kind,
+            priority,
+        } = request;
         let result: Result<(), DeviceOpError> = match kind {
             DeviceOpKind::On => backend.swap_on(&path, priority).map_err(Into::into),
             DeviceOpKind::Off => backend.swap_off(&path).map_err(Into::into),
@@ -267,7 +252,7 @@ mod tests {
     use crate::test_support::TempDir;
     use rstest::rstest;
     use std::io;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
@@ -305,7 +290,7 @@ mod tests {
                     user: "root".into(),
                     rss: 1024,
                     swap: 512,
-                    cpu_pct: 0.5,
+                    cpu_percent: 0.5,
                     threads: 1,
                     status: 'S',
                 }],
@@ -404,6 +389,9 @@ mod tests {
             Ok(())
         }
         fn kill_process(&self, _pid: u32) -> crate::platform::Result<()> {
+            if self.fail {
+                return Err(PlatformError::Kill(io::Error::other("mock kill error")));
+            }
             Ok(())
         }
         fn check_swap_file_deletable(&self, path: &Path) -> crate::platform::Result<()> {
@@ -561,11 +549,11 @@ mod tests {
         let bridge =
             PlatformBridge::spawn_with_backend(Box::new(MockBackend::healthy()), action_tx);
         bridge
-            .send(PlatformCommand::DeviceOp {
+            .send(PlatformCommand::DeviceOp(DeviceOpRequest {
                 path: "/dev/sda2".into(),
                 kind: DeviceOpKind::On,
                 priority: None,
-            })
+            }))
             .unwrap();
         bridge.send(PlatformCommand::Shutdown).unwrap();
         drop(bridge);
@@ -577,8 +565,6 @@ mod tests {
             panic!("expected DeviceOpUpdate, got {action:?}");
         }
     }
-
-    // ── Device operations ─────────────────────────────────────────────────────
 
     fn run_device_op(backend: MockBackend, path: &Path, kind: DeviceOpKind) -> DeviceOp {
         run_device_op_with_priority(backend, path, kind, None)
@@ -593,11 +579,11 @@ mod tests {
         let (action_tx, mut action_rx) = tokio::sync::mpsc::unbounded_channel();
         let bridge = PlatformBridge::spawn_with_backend(Box::new(backend), action_tx);
         bridge
-            .send(PlatformCommand::DeviceOp {
+            .send(PlatformCommand::DeviceOp(DeviceOpRequest {
                 path: path.to_path_buf(),
                 kind,
                 priority,
-            })
+            }))
             .unwrap();
         bridge.send(PlatformCommand::Shutdown).unwrap();
         drop(bridge);
@@ -917,13 +903,38 @@ mod tests {
         drop(bridge);
 
         let action = recv_action(&mut action_rx);
-        if let Action::KillProcessResult { pid, success, msg } = action {
-            assert_eq!(pid, 1234);
-            assert!(success);
-            assert!(msg.is_none());
-        } else {
-            panic!("expected KillProcessResult, got {action:?}");
-        }
+        assert!(
+            matches!(
+                action,
+                Action::KillProcessResult {
+                    pid: 1234,
+                    result: Ok(())
+                }
+            ),
+            "expected a successful KillProcessResult, got {action:?}"
+        );
+    }
+
+    #[test]
+    fn failed_kill_sends_the_error_text() {
+        let (action_tx, mut action_rx) = tokio::sync::mpsc::unbounded_channel();
+        let bridge =
+            PlatformBridge::spawn_with_backend(Box::new(MockBackend::failing()), action_tx);
+        bridge
+            .send(PlatformCommand::KillProcess { pid: 1234 })
+            .unwrap();
+        bridge.send(PlatformCommand::Shutdown).unwrap();
+        drop(bridge);
+
+        let action = recv_action(&mut action_rx);
+        assert!(
+            matches!(
+                &action,
+                Action::KillProcessResult { pid: 1234, result: Err(message) }
+                    if message == "kill failed: mock kill error"
+            ),
+            "expected a failed KillProcessResult, got {action:?}"
+        );
     }
 
     async fn next_action(receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Action>) -> Action {
@@ -1148,11 +1159,11 @@ mod tests {
             std::time::Duration::ZERO,
         );
         bridge
-            .send(PlatformCommand::DeviceOp {
+            .send(PlatformCommand::DeviceOp(DeviceOpRequest {
                 path: "/dev/sda2".into(),
                 kind: DeviceOpKind::Off,
                 priority: None,
-            })
+            }))
             .unwrap();
 
         let (shut_down_tx, shut_down_rx) = std::sync::mpsc::channel();
