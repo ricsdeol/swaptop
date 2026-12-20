@@ -280,7 +280,7 @@ pub(super) fn explain_verdict(state: &AppState) -> Explanation {
     if let Some((process, rate)) = state.biggest_swap_out() {
         now.push(biggest_swap_out_now(process, rate));
         advice.push_str(&format!(
-            " {} is the one filling swap fastest: press 2, find it in the Processes tab and press i on it to see its swap history.",
+            " {} is the one filling swap fastest: press 2, find it in the Processes tab and press i on it to see how fast its swap grows.",
             process.name
         ));
     }

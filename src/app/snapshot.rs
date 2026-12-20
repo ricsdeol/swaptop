@@ -1,7 +1,8 @@
 use std::collections::HashSet;
 use std::time::Instant;
 
-use crate::app::{AppState, MemoryUsage, PROCESS_HISTORY_LEN, ProcessHistory, Verdict};
+use crate::app::verdict::PressureLevel;
+use crate::app::{AppState, MemoryUsage, PROCESS_HISTORY_LEN, ProcessHistory, Tab, Verdict};
 use crate::platform::{MemSnapshot, ProcessRow};
 
 impl AppState {
@@ -22,6 +23,12 @@ impl AppState {
         self.swap_history
             .push(elapsed_secs, swap.used, swap.total, self.max_history);
         self.health.push(timestamp, &kernel, self.max_history);
+        let verdict = Verdict::assess(&self.health, &swap);
+        let processes = if self.is_late_stressed_collection(verdict) {
+            Vec::new()
+        } else {
+            processes
+        };
         self.push_process_history(timestamp, &processes);
 
         self.devices = devices;
@@ -36,11 +43,20 @@ impl AppState {
             swap,
             available: kernel.available,
         };
-        self.verdict = Some(Verdict::assess(&self.health, &usage.swap));
+        self.verdict = Some(verdict);
         self.current = Some(usage);
         self.last_collect_completed = Instant::now();
 
         self.clear_stale_errors();
+    }
+
+    /// A collection asked for only because memory was stressed can land after the verdict
+    /// went back to ok. Nothing shows those processes any more, so they are dropped instead
+    /// of lingering until the next tick.
+    fn is_late_stressed_collection(&self, verdict: Verdict) -> bool {
+        self.collecting_processes_for_verdict
+            && verdict.level == PressureLevel::Ok
+            && self.active_tab != Tab::Processes
     }
 
     fn push_process_history(&mut self, sampled_at: Instant, processes: &[ProcessRow]) {

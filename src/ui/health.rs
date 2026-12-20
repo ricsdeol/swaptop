@@ -96,7 +96,7 @@ pub fn verdict_message(verdict: &Verdict) -> String {
 pub fn swap_out_message(name: &str, rate: f64, width: u16) -> String {
     let named = format!(
         "Biggest swap-out: {name} ({}).",
-        crate::format::format_signed_rate(rate)
+        design::format_rate(Some(rate))
     );
     let with_hints = format!("{named} Press 2 for processes, i to explain.");
     if with_hints.chars().count() <= usize::from(width) {

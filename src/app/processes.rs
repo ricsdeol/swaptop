@@ -854,6 +854,38 @@ mod tests {
     }
 
     #[test]
+    fn a_stressed_collection_landing_after_the_verdict_went_ok_is_dropped() {
+        let (mut state, base) = stressed_state_with_two_samples();
+        state.handle_action(Action::Tick);
+
+        state.handle_action(snapshot_after(
+            2,
+            vec![make_process(2, "fast", 18_000)],
+            base,
+        ));
+
+        assert_eq!(state.verdict.unwrap().level, PressureLevel::Ok);
+        assert!(state.processes().is_empty());
+        assert_eq!(state.process_history[&2].swap_history.len(), 2);
+    }
+
+    #[test]
+    fn a_collection_for_the_processes_tab_is_kept_whatever_the_verdict() {
+        let (mut state, base) = stressed_state_with_two_samples();
+        state.active_tab = Tab::Processes;
+        state.handle_action(Action::Tick);
+
+        state.handle_action(snapshot_after(
+            2,
+            vec![make_process(2, "fast", 18_000)],
+            base,
+        ));
+
+        assert_eq!(state.processes().len(), 1);
+        assert_eq!(state.process_history[&2].swap_history.len(), 3);
+    }
+
+    #[test]
     fn back_to_ok_the_collection_stops_and_old_samples_make_no_rate_when_memory_tightens_again() {
         let (mut state, base) = stressed_state_with_two_samples();
         assert_eq!(

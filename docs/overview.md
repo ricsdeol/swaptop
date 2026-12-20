@@ -63,7 +63,8 @@ Choices that go beyond the first draft of the rules:
 ### Biggest swap-out
 
 While the verdict is `watch` or `high`, a second row names the process whose swap grows
-fastest, so the verdict says who is causing the pressure and not only that it exists:
+fastest, so the verdict also says whose swap is growing and not only that memory is under
+pressure (the biggest growth is a lead, not proof of what causes the pressure):
 
 ```
 │ ▲ Memory is short. Apps are waiting on swap.                                  │
@@ -72,16 +73,18 @@ fastest, so the verdict says who is causing the pressure and not only that it ex
 
 - **Where the rate comes from:** `VmSwap` in `/proc/<pid>/status`, the growth between the
   last two collections of that process (about a second apart), the same figure as the
-  `Swap Δ` column of the Processes tab. Press `2` and sort by `Swap Δ` to see the same
-  process on top; `i` on it explains its swap history.
+  `Swap Δ` column of the Processes tab. Press `2`, clear the filter, use no grouping and sort
+  by `Swap Δ` to see the same process on top; `i` on it explains its swap.
 - **When it shows:** only with a process whose swap is growing. A process with a flat or
   shrinking swap, or one seen once, is never named, and without any the row is absent.
   It appears a couple of seconds after the verdict leaves `ok`, because the rate needs
   two collections.
 - **Cost:** the processes are read only on the Processes tab, as before, and, on the other
   tabs, only while the verdict is `watch` or `high`. In `ok` nothing extra is read. When
-  the verdict goes back to `ok` the collection stops, and the old samples are not turned
-  into a rate if the pressure comes back later (samples more than 5 s apart are ignored).
+  the verdict goes back to `ok` the collection stops (a collection still in flight at that
+  moment is discarded when it lands). The samples taken before are kept, but only count for
+  a rate when they are less than 5 s before the next one, so a stale sample never becomes a
+  false rate if the pressure comes back later.
 - **Small terminals:** the row is the first thing to go. It needs a row beyond the minimum
   of the compact layout (16 rows for the tab) and takes one from the chart in the full one,
   so it is never shown in the minimal layout, and where the hints do not

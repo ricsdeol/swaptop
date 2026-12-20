@@ -838,7 +838,7 @@ mod render_tests {
     }
 
     #[rstest]
-    #[case::no_pressure_and_no_rate_yet(None)]
+    #[case::no_pressure_and_flat_swap(None)]
     #[case::pressure(Some(PSI_SOME_HIGH))]
     fn no_line_without_a_growing_swap(#[case] pressure: Option<(f64, f64)>) {
         let state = state_with_health_and_processes(Tab::Overview, pressure, |_| {

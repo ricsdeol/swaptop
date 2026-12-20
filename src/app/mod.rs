@@ -127,6 +127,8 @@ pub struct AppState {
     /// Bytes per second of swap growth of each process with two recent samples, recomputed
     /// with every snapshot.
     swap_rates: HashMap<u32, f64>,
+    /// Whether the collection in flight reads processes only for the verdict to name one.
+    collecting_processes_for_verdict: bool,
     group_by: GroupBy,
     /// Keys of the groups the user opened; kept across refreshes, dropped when the grouping
     /// changes because keys of different modes can collide.
@@ -173,6 +175,7 @@ impl AppState {
             boot_origins: None,
             processes: Vec::new(),
             swap_rates: HashMap::new(),
+            collecting_processes_for_verdict: false,
             group_by: GroupBy::None,
             expanded_groups: HashSet::new(),
             groups: Vec::new(),
@@ -254,8 +257,9 @@ impl AppState {
     fn start_collect(&mut self) -> PlatformCommand {
         self.collect_in_progress = true;
         let on_processes_tab = self.active_tab == Tab::Processes;
+        self.collecting_processes_for_verdict = !on_processes_tab && self.memory_is_stressed();
         PlatformCommand::Collect {
-            include_processes: on_processes_tab || self.memory_is_stressed(),
+            include_processes: on_processes_tab || self.collecting_processes_for_verdict,
             include_cgroups: on_processes_tab && self.group_by == GroupBy::Cgroup,
         }
     }
@@ -332,7 +336,7 @@ impl AppState {
     }
 
     /// The process whose swap grows fastest, with its rate in bytes per second, for the verdict
-    /// to name; `None` while memory is calm, since the processes are not collected then.
+    /// to name; `None` while memory is calm, even on the Processes tab, which collects them.
     pub fn biggest_swap_out(&self) -> Option<(&ProcessRow, f64)> {
         if !self.memory_is_stressed() {
             return None;

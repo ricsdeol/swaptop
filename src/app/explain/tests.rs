@@ -673,7 +673,7 @@ fn the_verdict_panel_names_the_biggest_swap_out_and_where_to_look() {
     );
     assert!(
         section(&explanation, WHAT_TO_DO)[0].ends_with(
-            "insync is the one filling swap fastest: press 2, find it in the Processes tab and press i on it to see its swap history."
+            "insync is the one filling swap fastest: press 2, find it in the Processes tab and press i on it to see how fast its swap grows."
         ),
         "{:?}",
         section(&explanation, WHAT_TO_DO)
