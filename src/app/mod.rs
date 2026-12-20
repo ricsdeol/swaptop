@@ -5,8 +5,9 @@ use std::time::Instant;
 use crate::actions::{Action, DeviceOp, DeviceOpRequest, SortColumn, SortDirection};
 use crate::commands::PlatformCommand;
 use crate::create_swap::CreateSwapModal;
-use crate::platform::{Capabilities, ProcessRow, SwapDevice, SwapInfo};
+use crate::platform::{Capabilities, ProcessRow, SwapDevice, SwapInfo, ZswapStatus};
 
+pub use overflow::{Overflow, find_overflow};
 pub use process_groups::{GroupBy, ProcessGroup, ProcessSummary};
 pub use tuning::TuningState;
 pub use usage_history::UsageHistory;
@@ -86,6 +87,7 @@ pub struct AppState {
     pub max_history: usize,
     pub current: Option<MemoryUsage>,
     pub devices: Vec<SwapDevice>,
+    pub zswap: Option<ZswapStatus>,
     pub capabilities: Capabilities,
     pub error_message: Option<(String, Instant)>,
     pub start_time: Instant,
@@ -128,6 +130,7 @@ impl AppState {
             max_history: 3600,
             current: None,
             devices: Vec::new(),
+            zswap: None,
             capabilities,
             error_message: None,
             start_time: Instant::now(),
@@ -459,6 +462,7 @@ impl AppState {
 
 mod create_swap;
 mod devices;
+mod overflow;
 mod process_groups;
 mod processes;
 mod snapshot;
@@ -484,6 +488,7 @@ pub(crate) mod test_helpers {
             swap: SwapInfo::new(4 * 1024 * 1024 * 1024, 1024 * 1024 * 1024),
             devices: vec![],
             processes: vec![],
+            zswap: None,
         }
     }
 
@@ -495,6 +500,7 @@ pub(crate) mod test_helpers {
             priority: -1,
             kind: SwapKind::Partition,
             active: true,
+            compressed: None,
         }
     }
 
