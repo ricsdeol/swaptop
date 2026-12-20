@@ -41,7 +41,7 @@ cannot be read. They appear only when some device is compressed and the block is
 least 101 columns wide (the path keeps its 20 columns), so on 80 columns the path keeps its room and the same figures
 are in the details below.
 
-The Boot column needs the block to be at least 85 columns wide (110 with the zram
+The Boot column needs the block to be at least 85 columns wide (111 with the zram
 columns), so on 80 columns it gives way and the same fact is in the details below.
 
 The column header is the first row inside the `Swap Devices` block, so it keeps
@@ -69,6 +69,16 @@ that it is inactive). On the device that takes the overflow it also says
 `Takes the overflow from /dev/zram0.`
 
 ![Partition selected](screenshots/issue-15/devices-partition-120x40.png)
+
+On a real machine, read without root: zram0 comes from zram-generator and the NVMe
+partition from the `/dev/disk/by-uuid/...` line of `/etc/fstab` (checked against
+`swapon --show` and `/etc/fstab` at the same moment):
+
+![Boot column and the fstab line of the selected device](screenshots/issue-17/devices-partition-120x40.png)
+
+At 80 columns the Boot column gives way and the details keep the fact:
+
+![Devices at 80x24](screenshots/issue-17/devices-80x24.png)
 
 A swap that is active but listed nowhere, which will not be there after a reboot,
 gets a warning as the first lines of the block:
