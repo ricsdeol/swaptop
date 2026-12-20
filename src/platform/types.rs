@@ -24,7 +24,7 @@ impl SwapInfo {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SwapDevice {
     pub path: PathBuf,
     pub total: u64,
@@ -32,6 +32,8 @@ pub struct SwapDevice {
     pub priority: i16,
     pub kind: SwapKind,
     pub active: bool,
+    /// Set for zram devices whose `mm_stat` could be read.
+    pub compressed: Option<CompressedSwap>,
 }
 
 impl SwapDevice {
@@ -48,8 +50,48 @@ impl SwapDevice {
             priority: 0,
             kind,
             active: false,
+            compressed: None,
         }
     }
+}
+
+/// What a compressed swap device holds and what that costs in RAM, from sysfs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompressedSwap {
+    /// Uncompressed size of the pages it stores.
+    pub original: u64,
+    /// RAM the device occupies, allocator overhead included.
+    pub ram_used: u64,
+    pub disksize: Option<u64>,
+    pub algorithm: Option<String>,
+    /// Pages that did not compress, as bytes.
+    pub incompressible: Option<u64>,
+}
+
+impl CompressedSwap {
+    pub fn ratio(&self) -> Option<f64> {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "the ratio is shown with one decimal"
+        )]
+        (self.ram_used > 0).then(|| self.original as f64 / self.ram_used as f64)
+    }
+
+    pub fn saved(&self) -> u64 {
+        self.original.saturating_sub(self.ram_used)
+    }
+}
+
+/// The zswap module's settings and what its pool holds. Missing values stay `None`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZswapStatus {
+    pub enabled: bool,
+    pub compressor: Option<String>,
+    pub max_pool_percent: Option<u8>,
+    /// RAM the pool occupies.
+    pub pool: Option<u64>,
+    /// Uncompressed size of the pages the pool holds.
+    pub stored: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,9 +104,9 @@ pub enum SwapKind {
 impl std::fmt::Display for SwapKind {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SwapKind::Partition => write!(formatter, "Partition"),
-            SwapKind::File => write!(formatter, "File"),
-            SwapKind::Zram => write!(formatter, "Zram"),
+            SwapKind::Partition => write!(formatter, "partition"),
+            SwapKind::File => write!(formatter, "file"),
+            SwapKind::Zram => write!(formatter, "zram"),
         }
     }
 }
@@ -96,6 +138,7 @@ pub struct MemSnapshot {
     pub swap: SwapInfo,
     pub devices: Vec<SwapDevice>,
     pub processes: Vec<ProcessRow>,
+    pub zswap: Option<ZswapStatus>,
 }
 
 /// Status of each create-swap step. Cannot be `Copy` due to `Error(String)` payload.

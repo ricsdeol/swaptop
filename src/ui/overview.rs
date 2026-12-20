@@ -6,7 +6,8 @@ use ratatui::{
     widgets::{Axis, Block, Borders, Chart, Dataset, Gauge, GraphType, Paragraph},
 };
 
-use crate::app::AppState;
+use crate::app::{AppState, find_overflow};
+use crate::platform::{SwapDevice, SwapKind};
 use crate::ui::design;
 
 const CHART_WINDOW_SECS: u32 = 120;
@@ -54,13 +55,21 @@ fn render_gauges(frame: &mut Frame, area: Rect, state: &AppState) {
         " Swap  no swap configured".to_string()
     } else {
         format!(
-            " Swap  {}  /  {}   ({:.0}%)",
+            " Swap  {}  /  {}   ({:.0}%){}",
             design::format_bytes(snapshot.swap.used),
             design::format_bytes(snapshot.swap.total),
             snapshot.swap.percent,
+            zram_full_hint(&state.devices),
         )
     };
     render_usage_gauge(frame, rows[1], snapshot.swap.percent, &swap_label);
+}
+
+fn zram_full_hint(devices: &[SwapDevice]) -> &'static str {
+    match find_overflow(devices) {
+        Some(overflow) if overflow.full.kind == SwapKind::Zram => "  zram full",
+        _ => "",
+    }
 }
 
 /// The label is drawn by hand because ratatui forces one text colour across the whole

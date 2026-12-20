@@ -1,24 +1,32 @@
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
+    symbols,
     text::{Line, Span},
-    widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState},
+    widgets::{Block, Borders, Cell, Clear, Padding, Paragraph, Row, Table, TableState},
 };
 
 use crate::actions::{DeviceOpRequest, OpStatus};
-use crate::app::{AppState, ConfirmOffDelete};
+use crate::app::{AppState, ConfirmOffDelete, Overflow, find_overflow};
+use crate::platform::{CompressedSwap, SwapDevice, SwapKind, ZswapStatus};
 use crate::ui::design;
 use crate::ui::statusbar::Hint;
 
 pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
-    let layout = build_layout(area, !state.capabilities.can_swap_on);
+    let layout = build_layout(area, !state.capabilities.can_swap_on, state.devices.len());
     render_table(frame, layout[0], state);
+    if let Some(device) = state.devices.get(state.selected_device) {
+        let lines = detail_lines(device, state);
+        if let Some(details_area) = details_area(layout[1], lines.len()) {
+            render_details(frame, details_area, device, lines);
+        }
+    }
     if !state.capabilities.can_swap_on {
         let warning = Paragraph::new(Span::styled(
             "  Managed by dynamic_pager — control unavailable",
             design::warning(),
         ));
-        frame.render_widget(warning, layout[1]);
+        frame.render_widget(warning, layout[2]);
     }
 }
 
@@ -32,24 +40,84 @@ pub fn hints() -> &'static [Hint] {
     ]
 }
 
-fn build_layout(area: Rect, show_warning: bool) -> std::rc::Rc<[Rect]> {
+/// Header row, two borders.
+const TABLE_CHROME_HEIGHT: u16 = 3;
+/// Below this the details cannot show even a warning and one line, so they stay hidden.
+const DETAILS_MIN_HEIGHT: u16 = 3;
+/// Width of the table block from which the compression columns fit beside a usable path.
+const COMPRESSION_COLUMNS_MIN_WIDTH: u16 = 93;
+
+fn build_layout(area: Rect, show_warning: bool, device_count: usize) -> std::rc::Rc<[Rect]> {
+    let table_height = u16::try_from(device_count)
+        .unwrap_or(u16::MAX)
+        .saturating_add(TABLE_CHROME_HEIGHT);
     Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Min(0),                          // [0] device list
-            Constraint::Length(u16::from(show_warning)), // [1] platform warning
+            Constraint::Max(table_height), // [0] device list, as tall as its rows
+            Constraint::Min(0),            // [1] room for the details
+            Constraint::Length(u16::from(show_warning)), // [2] platform warning
         ])
         .split(area)
 }
 
-fn header_row() -> Row<'static> {
+/// The details start on the table's bottom border row, which they replace with their own top
+/// edge, and are as tall as their lines.
+fn details_area(room: Rect, line_count: usize) -> Option<Rect> {
+    if room.height < DETAILS_MIN_HEIGHT {
+        return None;
+    }
+    let wanted = u16::try_from(line_count)
+        .unwrap_or(u16::MAX)
+        .saturating_add(2);
+    Some(Rect {
+        y: room.y.saturating_sub(1),
+        height: wanted.min(room.height + 1),
+        ..room
+    })
+}
+
+fn header_row(with_compression: bool) -> Row<'static> {
+    let mut titles = vec!["Path", "Type", "Total", "Used", "%"];
+    if with_compression {
+        titles.extend(["In RAM", "Ratio", "Algo"]);
+    }
+    titles.extend(["Pri", "Status"]);
     Row::new(
-        ["Path", "Type", "Total", "Used", "%", "Pri", "Status"]
+        titles
+            .into_iter()
             .map(|title| Cell::from(title).style(design::column_header())),
     )
 }
 
+fn compression_cells(device: &SwapDevice) -> [String; 3] {
+    let Some(compressed) = &device.compressed else {
+        return [NOT_AVAILABLE; 3].map(str::to_string);
+    };
+    [
+        design::format_bytes(compressed.ram_used),
+        compressed
+            .ratio()
+            .map_or_else(|| NOT_AVAILABLE.to_string(), format_ratio),
+        compressed
+            .algorithm
+            .clone()
+            .unwrap_or_else(|| NOT_AVAILABLE.to_string()),
+    ]
+}
+
+const NOT_AVAILABLE: &str = "-";
+
+fn format_ratio(ratio: f64) -> String {
+    format!("{ratio:.1}x")
+}
+
 fn render_table(frame: &mut Frame, area: Rect, state: &AppState) {
+    let with_compression = area.width >= COMPRESSION_COLUMNS_MIN_WIDTH
+        && state
+            .devices
+            .iter()
+            .any(|device| device.compressed.is_some());
     let rows: Vec<Row> = state
         .devices
         .iter()
@@ -62,15 +130,19 @@ fn render_table(frame: &mut Frame, area: Rect, state: &AppState) {
                 0.0
             };
 
-            let row = Row::new(vec![
+            let mut cells = vec![
                 Cell::from(device.path.to_string_lossy().to_string()),
                 Cell::from(device.kind.to_string()),
                 Cell::from(design::format_bytes(device.total)),
                 Cell::from(design::format_bytes(device.used)),
                 Cell::from(format!("{percent:.0}%")),
-                Cell::from(format!("{}", device.priority)),
-                status_cell,
-            ]);
+            ];
+            if with_compression {
+                cells.extend(compression_cells(device).map(Cell::from));
+            }
+            cells.push(Cell::from(format!("{}", device.priority)));
+            cells.push(status_cell);
+            let row = Row::new(cells);
 
             if index == state.selected_device {
                 row.style(design::selected_row())
@@ -80,8 +152,8 @@ fn render_table(frame: &mut Frame, area: Rect, state: &AppState) {
         })
         .collect();
 
-    let table = Table::new(rows, column_widths())
-        .header(header_row())
+    let table = Table::new(rows, column_widths(with_compression))
+        .header(header_row(with_compression))
         .block(
             Block::default()
                 .borders(Borders::ALL)
@@ -116,15 +188,171 @@ fn status_cell<'a>(device: &crate::platform::SwapDevice, state: &AppState) -> Ce
     }
 }
 
-fn column_widths() -> Vec<Constraint> {
-    vec![
-        Constraint::Min(20),    // Path
-        Constraint::Length(10), // Type
-        Constraint::Length(9),  // Total
-        Constraint::Length(9),  // Used
-        Constraint::Length(5),  // %
+fn column_widths(with_compression: bool) -> Vec<Constraint> {
+    let mut widths = vec![
+        Constraint::Min(20),   // Path
+        Constraint::Length(9), // Type
+        Constraint::Length(9), // Total
+        Constraint::Length(9), // Used
+        Constraint::Length(5), // %
+    ];
+    if with_compression {
+        widths.extend([
+            Constraint::Length(9), // In RAM
+            Constraint::Length(6), // Ratio
+            Constraint::Length(8), // Algo
+        ]);
+    }
+    widths.extend([
         Constraint::Length(5),  // Pri
         Constraint::Length(10), // Status
+    ]);
+    widths
+}
+
+fn render_details(frame: &mut Frame, area: Rect, device: &SwapDevice, lines: Vec<Line<'static>>) {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_set(symbols::border::Set {
+            top_left: symbols::line::NORMAL.vertical_right,
+            top_right: symbols::line::NORMAL.vertical_left,
+            ..symbols::border::PLAIN
+        })
+        .border_style(design::dim())
+        .padding(Padding::horizontal(1))
+        .title(Span::styled(
+            format!(" {} ", device.path.display()),
+            design::strong(),
+        ));
+    frame.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+/// One line per fact about the selected device, so a new source of facts only appends lines.
+fn detail_lines(device: &SwapDevice, state: &AppState) -> Vec<Line<'static>> {
+    let overflow = find_overflow(&state.devices);
+    let mut lines = overflow_lines(device, overflow);
+    lines.extend(match &device.compressed {
+        Some(compressed) => compressed_lines(compressed),
+        None => plain_lines(device),
+    });
+    lines.extend(zswap_lines(state.zswap.as_ref()));
+    lines
+}
+
+fn overflow_lines(device: &SwapDevice, overflow: Option<Overflow<'_>>) -> Vec<Line<'static>> {
+    let Some(overflow) = overflow else {
+        return vec![];
+    };
+    if *overflow.full == *device {
+        let slower = if overflow.next.kind == SwapKind::Zram {
+            ""
+        } else {
+            " (disk, slower)"
+        };
+        vec![Line::from(Span::styled(
+            format!(
+                "▲ Full. New swap goes to {}{slower}.",
+                overflow.next.path.display()
+            ),
+            design::warning(),
+        ))]
+    } else if *overflow.next == *device {
+        vec![Line::from(Span::styled(
+            format!("Takes the overflow from {}.", overflow.full.path.display()),
+            design::body(),
+        ))]
+    } else {
+        vec![]
+    }
+}
+
+fn compressed_lines(compressed: &CompressedSwap) -> Vec<Line<'static>> {
+    let ratio = compressed.ratio().map(format_ratio);
+    let ratio_note = match (ratio, &compressed.algorithm) {
+        (Some(ratio), Some(algorithm)) => format!(" ({ratio} with {algorithm})"),
+        (Some(ratio), None) => format!(" ({ratio})"),
+        (None, Some(algorithm)) => format!(" ({algorithm})"),
+        (None, None) => String::new(),
+    };
+    let mut lines = vec![Line::from(format!(
+        "Holds {} of pages in {} of RAM{ratio_note}, saving {}.",
+        design::format_bytes(compressed.original),
+        design::format_bytes(compressed.ram_used),
+        design::format_bytes(compressed.saved()),
+    ))];
+    let limits: Vec<String> = [
+        compressed
+            .disksize
+            .map(|size| format!("Max size {} (disksize).", design::format_bytes(size))),
+        compressed
+            .incompressible
+            .map(|bytes| format!("Incompressible pages: {}.", design::format_bytes(bytes))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if !limits.is_empty() {
+        lines.push(Line::from(limits.join(" ")));
+    }
+    lines
+}
+
+fn plain_lines(device: &SwapDevice) -> Vec<Line<'static>> {
+    let mut lines = vec![Line::from(format!(
+        "{} · {} · priority {}",
+        device.kind,
+        design::format_bytes(device.total),
+        device.priority
+    ))];
+    lines.push(if device.active {
+        Line::from(format!(
+            "Using {} of {}, {} free.",
+            design::format_bytes(device.used),
+            design::format_bytes(device.total),
+            design::format_bytes(device.total.saturating_sub(device.used)),
+        ))
+    } else {
+        Line::from(Span::styled(
+            "Inactive: the kernel is not using it.",
+            design::dim(),
+        ))
+    });
+    lines
+}
+
+fn zswap_lines(zswap: Option<&ZswapStatus>) -> Vec<Line<'static>> {
+    let Some(zswap) = zswap else {
+        return vec![];
+    };
+    let mut parts = vec![format!(
+        "zswap: {}",
+        if zswap.enabled { "on" } else { "off" }
+    )];
+    parts.extend(
+        zswap
+            .compressor
+            .iter()
+            .map(|name| format!("compressor {name}")),
+    );
+    let pool = zswap
+        .pool
+        .filter(|_| zswap.enabled)
+        .map(design::format_bytes);
+    parts.extend(match (pool, zswap.max_pool_percent) {
+        (Some(pool), Some(percent)) => Some(format!("pool {pool} of max {percent}% RAM")),
+        (Some(pool), None) => Some(format!("pool {pool}")),
+        (None, Some(percent)) => Some(format!("max pool {percent}% RAM")),
+        (None, None) => None,
+    });
+    parts.extend(
+        zswap
+            .stored
+            .filter(|_| zswap.enabled)
+            .map(|bytes| format!("holds {}", design::format_bytes(bytes))),
+    );
+    vec![
+        Line::from(""),
+        Line::from(Span::styled(parts.join(" · "), design::dim())),
     ]
 }
 
@@ -244,13 +472,23 @@ pub fn render_off_delete_confirm(frame: &mut Frame, area: Rect, modal: &ConfirmO
 
 #[cfg(test)]
 mod tests {
-    use super::build_layout;
+    use super::*;
     use ratatui::layout::Rect;
+    use rstest::rstest;
 
     #[test]
-    fn the_table_fills_the_area_without_a_warning() {
+    fn the_table_is_as_tall_as_its_rows_and_the_rest_is_left_for_the_details() {
         let area = Rect::new(0, 0, 120, 40);
-        let layout = build_layout(area, false);
+        let layout = build_layout(area, false, 2);
+        assert_eq!(layout[0], Rect::new(0, 0, 120, 5));
+        assert_eq!(layout[1], Rect::new(0, 5, 120, 35));
+        assert_eq!(layout[2].height, 0);
+    }
+
+    #[test]
+    fn a_long_device_list_takes_the_whole_area() {
+        let area = Rect::new(0, 0, 120, 10);
+        let layout = build_layout(area, false, 30);
         assert_eq!(layout[0], area);
         assert_eq!(layout[1].height, 0);
     }
@@ -258,16 +496,102 @@ mod tests {
     #[test]
     fn the_warning_takes_one_line_at_the_bottom() {
         let area = Rect::new(0, 0, 120, 40);
-        let layout = build_layout(area, true);
-        assert_eq!(layout[0].height, 39);
-        assert_eq!(layout[1].height, 1);
-        assert_eq!(layout[1].y, area.height - 1);
+        let layout = build_layout(area, true, 2);
+        assert_eq!(layout[1].height, 34);
+        assert_eq!(layout[2].height, 1);
+        assert_eq!(layout[2].y, area.height - 1);
     }
 
     #[test]
     fn layout_stable_on_minimal_terminal() {
-        let layout = build_layout(Rect::new(0, 0, 40, 1), true);
+        let layout = build_layout(Rect::new(0, 0, 40, 1), true, 2);
         assert_eq!(layout[0].height, 0);
-        assert_eq!(layout[1].height, 1);
+        assert_eq!(layout[2].height, 1);
+    }
+
+    #[rstest]
+    #[case::hidden_below_the_minimum(2, None)]
+    #[case::fits_its_lines(35, Some(Rect::new(0, 4, 120, 6)))]
+    #[case::cut_to_the_room(3, Some(Rect::new(0, 4, 120, 4)))]
+    fn the_details_replace_the_table_bottom_border_and_fit_their_lines(
+        #[case] room_height: u16,
+        #[case] expected: Option<Rect>,
+    ) {
+        let room = Rect::new(0, 5, 120, room_height);
+
+        assert_eq!(details_area(room, 4), expected);
+    }
+
+    fn zswap(enabled: bool) -> ZswapStatus {
+        ZswapStatus {
+            enabled,
+            compressor: Some("lz4".into()),
+            max_pool_percent: Some(20),
+            pool: Some(412 * 1024 * 1024),
+            stored: Some(1_395_864_371),
+        }
+    }
+
+    fn text_of(lines: &[Line<'_>]) -> Vec<String> {
+        lines.iter().map(Line::to_string).collect()
+    }
+
+    #[test]
+    fn zswap_on_lists_settings_pool_and_what_it_holds() {
+        assert_eq!(
+            text_of(&zswap_lines(Some(&zswap(true)))),
+            [
+                "",
+                "zswap: on · compressor lz4 · pool 412 MiB of max 20% RAM · holds 1.3 GiB"
+            ]
+        );
+    }
+
+    #[test]
+    fn zswap_off_drops_the_pool_figures() {
+        assert_eq!(
+            text_of(&zswap_lines(Some(&zswap(false)))),
+            ["", "zswap: off · compressor lz4 · max pool 20% RAM"]
+        );
+    }
+
+    #[test]
+    fn a_missing_zswap_module_adds_no_line() {
+        assert!(zswap_lines(None).is_empty());
+    }
+
+    #[test]
+    fn compressed_lines_report_the_ram_cost_and_the_limits() {
+        let compressed = CompressedSwap {
+            original: 6 * 1024 * 1024 * 1024,
+            ram_used: 2 * 1024 * 1024 * 1024,
+            disksize: Some(6 * 1024 * 1024 * 1024),
+            algorithm: Some("zstd".into()),
+            incompressible: Some(142 * 1024 * 1024),
+        };
+
+        assert_eq!(
+            text_of(&compressed_lines(&compressed)),
+            [
+                "Holds 6 GiB of pages in 2 GiB of RAM (3.0x with zstd), saving 4 GiB.",
+                "Max size 6 GiB (disksize). Incompressible pages: 142 MiB."
+            ]
+        );
+    }
+
+    #[test]
+    fn compressed_lines_skip_what_sysfs_did_not_give() {
+        let compressed = CompressedSwap {
+            original: 100,
+            ram_used: 0,
+            disksize: None,
+            algorithm: None,
+            incompressible: None,
+        };
+
+        assert_eq!(
+            text_of(&compressed_lines(&compressed)),
+            ["Holds 100 B of pages in 0 B of RAM, saving 100 B."]
+        );
     }
 }

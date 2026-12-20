@@ -1,3 +1,4 @@
+mod compressed_swap;
 pub(crate) mod create_swap;
 mod inactive_cache;
 mod proc_reader;
@@ -15,7 +16,7 @@ use sysinfo::System;
 use super::swap_discovery::{discover_inactive_swap_files, has_swap_magic};
 use super::{
     Capabilities, CreateSwapJob, CreateSwapRequest, PlatformError, PlatformProvider, ProcessRow,
-    Result, SwapDevice, SwapInfo, SwapKind, error::SignalRefused,
+    Result, SwapDevice, SwapInfo, SwapKind, ZswapStatus, error::SignalRefused,
 };
 use inactive_cache::InactiveDeviceCache;
 use proc_reader::ProcReader;
@@ -32,7 +33,10 @@ pub struct LinuxBackend {
     sys: System,
     proc_reader: ProcReader,
     inactive_devices: InactiveDeviceCache,
+    page_size: u64,
 }
+
+const FALLBACK_PAGE_SIZE: u64 = 4096;
 
 impl LinuxBackend {
     pub fn new() -> Result<Self> {
@@ -40,6 +44,7 @@ impl LinuxBackend {
             sys: System::new()?,
             proc_reader: ProcReader::new(),
             inactive_devices: InactiveDeviceCache::new(INACTIVE_DISCOVERY_INTERVAL),
+            page_size: page_size(),
         })
     }
 }
@@ -61,6 +66,22 @@ impl PlatformProvider for LinuxBackend {
     fn swap_devices(&mut self) -> Result<Vec<SwapDevice>> {
         let content = std::fs::read("/proc/swaps")?;
         let mut devices = parse_proc_swaps(&content);
+        for device in devices
+            .iter_mut()
+            .filter(|device| device.kind == SwapKind::Zram)
+        {
+            device.compressed = device
+                .path
+                .file_name()
+                .and_then(OsStr::to_str)
+                .and_then(|name| {
+                    compressed_swap::read_zram(
+                        Path::new(compressed_swap::SYS_BLOCK),
+                        name,
+                        self.page_size,
+                    )
+                });
+        }
 
         let active_paths: std::collections::HashSet<PathBuf> = devices
             .iter()
@@ -76,6 +97,13 @@ impl PlatformProvider for LinuxBackend {
         devices.extend(still_inactive(inactive, &active_paths));
 
         Ok(devices)
+    }
+
+    fn zswap_status(&mut self) -> Option<ZswapStatus> {
+        compressed_swap::read_zswap(
+            Path::new(compressed_swap::ZSWAP_PARAMETERS),
+            Path::new(compressed_swap::MEMINFO),
+        )
     }
 
     fn process_list(&mut self) -> Result<Vec<ProcessRow>> {
@@ -132,6 +160,14 @@ impl PlatformProvider for LinuxBackend {
             devices_changed.store(true, Ordering::Release);
         })
     }
+}
+
+fn page_size() -> u64 {
+    nix::unistd::sysconf(nix::unistd::SysconfVar::PAGE_SIZE)
+        .ok()
+        .flatten()
+        .and_then(|size| u64::try_from(size).ok())
+        .unwrap_or(FALLBACK_PAGE_SIZE)
 }
 
 /// The delete runs as root on a path chosen from a list that refreshes every second, so
@@ -218,6 +254,7 @@ fn parse_swap_line(line: &[u8]) -> Option<SwapDevice> {
         priority,
         kind,
         active: true,
+        compressed: None,
     })
 }
 
@@ -354,6 +391,7 @@ mod tests {
             priority: 0,
             kind: SwapKind::Partition,
             active: false,
+            compressed: None,
         }
     }
 

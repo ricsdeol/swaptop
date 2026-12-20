@@ -32,6 +32,10 @@ pub trait PlatformProvider: Send + Sync {
     fn system_swap(&mut self) -> Result<SwapInfo>;
     fn system_ram(&mut self) -> Result<SwapInfo>;
     fn swap_devices(&mut self) -> Result<Vec<SwapDevice>>;
+    /// `None` when the zswap module is absent. Never an error: a collection must not fail on it.
+    fn zswap_status(&mut self) -> Option<ZswapStatus> {
+        None
+    }
     fn process_list(&mut self) -> Result<Vec<ProcessRow>> {
         Ok(vec![])
     }
