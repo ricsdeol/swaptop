@@ -31,7 +31,7 @@ pub(super) fn explain_process(state: &AppState, pid: u32) -> Explanation {
             "Swap \u{394} {} = (its swap now \u{2212} its swap one sample ago) \u{f7} the seconds between them.",
             format_signed_rate(rate)
         ),
-        None => "Swap \u{394} is (its swap now \u{2212} its swap one sample ago) \u{f7} the seconds between them. It needs two samples, so it shows a dash for now.".to_string(),
+        None => "Swap \u{394} is (its swap now \u{2212} its swap one sample ago) \u{f7} the seconds between them. It needs two recent samples, so it shows a dash for now.".to_string(),
     });
 
     let mut terms = vec![
@@ -40,7 +40,7 @@ pub(super) fn explain_process(state: &AppState, pid: u32) -> Explanation {
     ];
     if let Some(score) = process.oom_score {
         terms.push(format!(
-            "OOM score {score} of 1000 is roughly the share of memory the process uses, in tenths of a percent, plus its oom_score_adj. When RAM and swap run out, the kernel's out-of-memory killer ends the highest score first."
+            "OOM score {score} comes from how much memory the process uses, relative to the memory the killer may free, plus its oom_score_adj (-1000 to 1000), so it can go above 1000. When RAM and swap run out, the kernel's out-of-memory killer ends the highest score first."
         ));
     }
 
@@ -94,7 +94,7 @@ pub(super) fn swap_and_rss(process: &ProcessRow) -> String {
 
 pub(super) fn swap_trend(rate: Option<f64>) -> String {
     match rate {
-        None => "Its swap rate needs two samples, so it shows a dash for now.".to_string(),
+        None => "Its swap rate needs two recent samples, so it shows a dash for now.".to_string(),
         Some(rate) if rate >= NOTICEABLE_RATE_BYTES_PER_SEC => {
             format!(
                 "Its swap is growing by {}/s.",
@@ -114,7 +114,7 @@ pub(super) fn swap_trend(rate: Option<f64>) -> String {
 pub(super) fn oom_note(state: &AppState, process: &ProcessRow) -> Option<String> {
     let score = process.oom_score?;
     let mut text = format!(
-        "OOM score {score} of 1000: the higher it is, the sooner the kernel's out-of-memory killer picks it."
+        "OOM score {score}: the higher it is, the sooner the kernel's out-of-memory killer picks it."
     );
     let highest = score > 0
         && state
@@ -124,7 +124,7 @@ pub(super) fn oom_note(state: &AppState, process: &ProcessRow) -> Option<String>
             .all(|other| {
                 other
                     .oom_score
-                    .is_none_or(|other_score| other_score < score)
+                    .is_some_and(|other_score| other_score < score)
             });
     if highest && state.processes().len() > 1 {
         text.push_str(" It has the highest score of the listed processes.");

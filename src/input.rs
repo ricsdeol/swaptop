@@ -552,10 +552,59 @@ mod tests {
 
     #[test]
     fn process_tab_keys_only_fire_on_process_tab() {
+        let down = resolve_key_in_tab(key(KeyCode::Char('j')), Tab::Processes, false);
+        assert!(matches!(down, Some(Action::NavigateDown)));
+        let up = resolve_key_in_tab(key(KeyCode::Char('k')), Tab::Processes, false);
+        assert!(matches!(up, Some(Action::NavigateUp)));
         let on_processes = resolve_key_in_tab(key(KeyCode::Char('s')), Tab::Processes, false);
         assert!(matches!(on_processes, Some(Action::SortBy(_))));
         let on_overview = resolve_key_in_tab(key(KeyCode::Char('s')), Tab::Overview, false);
         assert!(on_overview.is_none());
+    }
+
+    #[rstest::rstest]
+    #[case::down_letter(KeyCode::Char('j'), "HelpScroll(1)")]
+    #[case::down_arrow(KeyCode::Down, "HelpScroll(1)")]
+    #[case::up_letter(KeyCode::Char('k'), "HelpScroll(-1)")]
+    #[case::up_arrow(KeyCode::Up, "HelpScroll(-1)")]
+    #[case::page_down(KeyCode::PageDown, "HelpScroll(10)")]
+    #[case::page_up(KeyCode::PageUp, "HelpScroll(-10)")]
+    #[case::escape(KeyCode::Esc, "CloseHelp")]
+    #[case::question_mark(KeyCode::Char('?'), "CloseHelp")]
+    #[case::q(KeyCode::Char('q'), "CloseHelp")]
+    fn the_help_keys_scroll_and_close(#[case] code: KeyCode, #[case] expected: &str) {
+        let action = resolve_key(key(code), &context(Tab::Overview, OverlayContext::Help));
+        assert_eq!(format!("{action:?}"), format!("Some({expected})"));
+    }
+
+    #[rstest::rstest]
+    #[case::down_letter(KeyCode::Char('j'), "ExplainScroll(1)")]
+    #[case::down_arrow(KeyCode::Down, "ExplainScroll(1)")]
+    #[case::up_letter(KeyCode::Char('k'), "ExplainScroll(-1)")]
+    #[case::up_arrow(KeyCode::Up, "ExplainScroll(-1)")]
+    #[case::page_down(KeyCode::PageDown, "ExplainScroll(10)")]
+    #[case::page_up(KeyCode::PageUp, "ExplainScroll(-10)")]
+    #[case::escape(KeyCode::Esc, "CloseExplain")]
+    #[case::i(KeyCode::Char('i'), "CloseExplain")]
+    #[case::q(KeyCode::Char('q'), "CloseExplain")]
+    fn the_explanation_keys_scroll_and_close(#[case] code: KeyCode, #[case] expected: &str) {
+        let action = resolve_key(key(code), &context(Tab::Overview, OverlayContext::Explain));
+        assert_eq!(format!("{action:?}"), format!("Some({expected})"));
+    }
+
+    #[rstest::rstest]
+    #[case::down(KeyCode::Char('j'), "OverviewPanelDown")]
+    #[case::down_arrow(KeyCode::Down, "OverviewPanelDown")]
+    #[case::up(KeyCode::Char('k'), "OverviewPanelUp")]
+    #[case::up_arrow(KeyCode::Up, "OverviewPanelUp")]
+    #[case::explain(KeyCode::Char('i'), "ExplainSelected")]
+    #[case::help(KeyCode::Char('?'), "OpenHelp")]
+    fn the_overview_keys_move_the_focus_and_open_the_popovers(
+        #[case] code: KeyCode,
+        #[case] expected: &str,
+    ) {
+        let action = resolve_key_in_tab(key(code), Tab::Overview, false);
+        assert_eq!(format!("{action:?}"), format!("Some({expected})"));
     }
 
     #[test]

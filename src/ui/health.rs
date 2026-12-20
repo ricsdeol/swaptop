@@ -143,12 +143,18 @@ pub fn render_verdict_line(frame: &mut Frame, area: Rect, state: &AppState) {
 
 /// The pressure and activity boxes collapsed onto one line.
 pub fn render_metrics_line(frame: &mut Frame, area: Rect, state: &AppState) {
-    let focused = is_focused(state, &[OverviewPanel::Pressure, OverviewPanel::Activity]);
-    frame.render_widget(Paragraph::new(metrics_line(&state.health, focused)), area);
+    frame.render_widget(
+        Paragraph::new(metrics_line(&state.health, state.overview_panel)),
+        area,
+    );
 }
 
-fn metrics_line(health: &MemoryHealth, focused: bool) -> Line<'static> {
-    let mut spans = vec![focus_marker(focused), Span::styled("PSI ", design::dim())];
+/// The marker sits in front of the segment of the focused panel: `PSI` or `swap in`.
+fn metrics_line(health: &MemoryHealth, focus: OverviewPanel) -> Line<'static> {
+    let mut spans = vec![
+        focus_marker(focus == OverviewPanel::Pressure),
+        Span::styled("PSI ", design::dim()),
+    ];
     match &health.pressure {
         Some(pressure) => {
             spans.push(Span::styled("some ", design::dim()));
@@ -166,7 +172,9 @@ fn metrics_line(health: &MemoryHealth, focused: bool) -> Line<'static> {
         }
         None => spans.push(Span::styled("unavailable", design::dim())),
     }
-    spans.push(Span::styled("   swap in ", design::dim()));
+    spans.push(Span::styled("  ", design::dim()));
+    spans.push(focus_marker(focus == OverviewPanel::Activity));
+    spans.push(Span::styled("swap in ", design::dim()));
     let latest = health.activity.map(|activity| activity.latest);
     spans.push(rate_value(
         latest.map(|rates| rates.swap_in),

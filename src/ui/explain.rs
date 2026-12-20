@@ -11,8 +11,6 @@ use crate::ui::{design, health};
 /// Borders and one column of padding on each side.
 const FRAME_WIDTH: u16 = 4;
 const FRAME_HEIGHT: u16 = 2;
-/// Rows left free above and below, so the tab bar and the footer stay visible when they fit.
-const MARGIN_ROWS: u16 = 2;
 
 fn styled_row(row: &ExplainRow) -> Line<'static> {
     match row {
@@ -40,17 +38,17 @@ pub fn render(frame: &mut Frame, state: &AppState, target: &ExplainTarget, scrol
     let explanation = explain(state, target);
     let rows = explanation.rows(TEXT_WIDTH);
     let width = u16::try_from(TEXT_WIDTH).unwrap_or(u16::MAX) + FRAME_WIDTH;
-    let wanted = u16::try_from(rows.len())
+    let height = u16::try_from(rows.len())
         .unwrap_or(u16::MAX)
         .saturating_add(FRAME_HEIGHT);
-    let height = wanted.min(
-        frame
-            .area()
-            .height
-            .saturating_sub(MARGIN_ROWS)
-            .max(FRAME_HEIGHT),
-    );
-    let area = design::centered_rect(frame.area(), design::ModalSize::Fixed { width, height });
+    let room = design::popover_area(frame.area());
+    let area = design::centered_rect(room, design::ModalSize::Fixed { width, height });
+    let viewport = usize::from(area.height.saturating_sub(FRAME_HEIGHT));
+    let scroll = if rows.len() <= viewport {
+        0
+    } else {
+        scroll.min(rows.len() - 1)
+    };
     frame.render_widget(Clear, area);
 
     let block = Block::default()

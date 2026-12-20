@@ -10,15 +10,15 @@ const SWAPTOP_CONF: &str = "/etc/sysctl.d/90-swaptop.conf";
 
 pub(super) fn explain_tunable(state: &AppState, id: TunableId) -> Explanation {
     let tunable = id.tunable();
+    let Some(snapshot) = state.tuning.snapshot() else {
+        return super::waiting(tunable.name);
+    };
     let has_zram = state
         .devices
         .iter()
         .any(|device| device.active && device.kind == SwapKind::Zram);
     let (summary, note) = tunable.explanation(has_zram);
-    let reading = state
-        .tuning
-        .snapshot()
-        .and_then(|snapshot| snapshot.reading(id));
+    let reading = snapshot.reading(id);
     let current = reading.and_then(|reading| reading.current.as_deref());
     let persisted = reading.and_then(|reading| reading.persisted.as_ref());
     let is_sysctl = tunable.source == TunableSource::Sysctl;
@@ -41,6 +41,10 @@ pub(super) fn explain_tunable(state: &AppState, id: TunableId) -> Explanation {
                 persisted.value
             ),
         ),
+        (Some(current), _) if tunable.default.parse::<i64>().is_err() => Assessment::ok(format!(
+            "{current}. The default is \"{}\", which the kernel computes or the build decides, so there is no fixed value to compare it with. There is no right value in general: it depends on the workload.",
+            tunable.default
+        )),
         (Some(current), _) if current == tunable.default => Assessment::ok(format!(
             "At the kernel default ({current}). There is no right value in general: it depends on the workload."
         )),
@@ -131,7 +135,7 @@ pub(super) fn explain_tunable(state: &AppState, id: TunableId) -> Explanation {
                 vec![
                     format!("Current: {location}."),
                     if is_sysctl {
-                        "Persisted: the .conf files of /etc/sysctl.d, /run/sysctl.d, /usr/lib/sysctl.d and /etc/sysctl.conf, resolved the way systemd-sysctl does.".to_string()
+                        "Persisted: the .conf files of /etc/sysctl.d, /run/sysctl.d, /usr/local/lib/sysctl.d and /usr/lib/sysctl.d, resolved the way systemd-sysctl does.".to_string()
                     } else {
                         "Persisted: the kernel command line in /proc/cmdline.".to_string()
                     },

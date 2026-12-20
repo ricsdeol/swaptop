@@ -24,7 +24,7 @@ const PROCESSES: &[Entry] = &[
     ("Swap \u{394}", "How fast that swap grew (+) or shrank (-) between the last two samples. A dash means no sample pair yet."),
     ("RSS", "Resident memory: the pages of the process that are in RAM right now."),
     ("Group", "Rows summed by app (executable), user or cgroup. \u{2192} opens a group and \u{2190} folds it."),
-    ("OOM score", "How much the kernel's out-of-memory killer wants this process, 0 to 1000. The highest score dies first."),
+    ("OOM score", "How much the kernel's out-of-memory killer wants this process: mostly its share of memory, plus oom_score_adj. The highest score is killed first."),
 ];
 
 #[rustfmt::skip]
@@ -32,7 +32,7 @@ const DEVICES: &[Entry] = &[
     ("Active", "Listed in /proc/swaps: the kernel is using it. Inactive devices were found by their swap header."),
     ("Priority", "Higher priority is filled first. Devices with the same priority take turns."),
     ("Overflow", "When the top priority device is full, new pages go to the next one, usually a disk, which is slower."),
-    ("zram", "Compressed swap in RAM. In RAM is what it occupies and Ratio is stored size over that."),
+    ("zram", "Compressed swap in RAM. The In RAM column is what it occupies, and Ratio is the stored size divided by that."),
     ("zswap", "A compressed cache in front of disk swap: pages that fit stay in RAM, the rest go to disk."),
     ("Swap file", "A file can be created and deleted from here (n, d). A partition cannot."),
 ];
@@ -44,7 +44,7 @@ const TUNING: &[Entry] = &[
     ("Persisted", "Where the next boot gets the value: a sysctl.d file or the kernel command line. A dash means nothing sets it."),
     ("Apply", "Enter changes the live value at once. It is lost at reboot unless it is saved."),
     ("Save on boot", "s writes the live value to /etc/sysctl.d/90-swaptop.conf, which systemd-sysctl reads at boot."),
-    ("Undo", "u restores the values the settings had when swaptop started."),
+    ("Undo", "u restores the values the settings had the first time this session read the Tuning tab."),
     ("Read-only", "zswap settings persist only on the kernel command line, so swaptop shows them but does not change them."),
 ];
 

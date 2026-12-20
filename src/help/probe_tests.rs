@@ -112,16 +112,18 @@ fn probes(scope: Scope) -> Probes {
                 confirm_kill: true,
             }),
         ]),
-        Scope::DeviceConfirm => Probes::only(vec![
-            with_overlay(OverlayContext::ConfirmDeviceOp(device_request())),
-            with_overlay(OverlayContext::ConfirmOffDelete(ConfirmOffDelete {
+        Scope::DeviceConfirm => Probes::only(vec![with_overlay(OverlayContext::ConfirmDeviceOp(
+            device_request(),
+        ))]),
+        Scope::DeviceDelete => Probes::only(vec![with_overlay(OverlayContext::ConfirmOffDelete(
+            ConfirmOffDelete {
                 path: PathBuf::from("/swapfile"),
                 delete_file: true,
                 active: true,
                 fstab_line: Some("/swapfile none swap sw 0 0".to_string()),
                 remove_fstab_line: false,
-            })),
-        ]),
+            },
+        ))]),
         Scope::NewSwap => Probes {
             exhaustive: vec![
                 wizard(CreateSwapModeKind::Form, Some(CreateSwapField::SizeUnit)),
@@ -149,20 +151,33 @@ fn probes(scope: Scope) -> Probes {
     }
 }
 
-const SCOPES: [Scope; 12] = [
-    Scope::Global,
-    Scope::Overview,
-    Scope::Processes,
-    Scope::Filter,
-    Scope::ProcessDetail,
-    Scope::Devices,
-    Scope::Tuning,
-    Scope::TuningEdit,
-    Scope::DeviceConfirm,
-    Scope::NewSwap,
-    Scope::Help,
-    Scope::Explain,
-];
+/// The scope after `scope` in a fixed order. Exhaustive, so a new `Scope` variant does not
+/// compile until it is placed here, and `every_scope_is_probed` then walks it.
+fn successor(scope: Scope) -> Option<Scope> {
+    match scope {
+        Scope::Global => Some(Scope::Overview),
+        Scope::Overview => Some(Scope::Processes),
+        Scope::Processes => Some(Scope::Filter),
+        Scope::Filter => Some(Scope::ProcessDetail),
+        Scope::ProcessDetail => Some(Scope::Devices),
+        Scope::Devices => Some(Scope::Tuning),
+        Scope::Tuning => Some(Scope::TuningEdit),
+        Scope::TuningEdit => Some(Scope::DeviceConfirm),
+        Scope::DeviceConfirm => Some(Scope::DeviceDelete),
+        Scope::DeviceDelete => Some(Scope::NewSwap),
+        Scope::NewSwap => Some(Scope::Help),
+        Scope::Help => Some(Scope::Explain),
+        Scope::Explain => None,
+    }
+}
+
+fn all_scopes() -> Vec<Scope> {
+    let mut scopes = vec![Scope::Global];
+    while let Some(next) = scopes.last().copied().and_then(successor) {
+        scopes.push(next);
+    }
+    scopes
+}
 
 /// Scopes whose keys are read on a screen, next to the global ones.
 fn is_screen_scope(scope: Scope) -> bool {
@@ -223,7 +238,7 @@ fn is_documented(scope: Scope, key: KeyEvent) -> bool {
 /// other way round, by `every_help_entry_names_keys_that_do_something`.
 #[test]
 fn every_key_the_app_reacts_to_has_a_help_entry() {
-    for scope in SCOPES {
+    for scope in all_scopes() {
         if scope == Scope::Global {
             continue;
         }
@@ -298,7 +313,7 @@ fn every_help_entry_names_keys_that_do_something() {
 
 #[test]
 fn every_scope_has_entries() {
-    for scope in SCOPES {
+    for scope in all_scopes() {
         assert!(bindings(scope).next().is_some(), "{scope:?} has no entries");
     }
 }
@@ -321,4 +336,17 @@ fn help_and_explain_keys_are_typed_text_inside_a_text_field() {
             "{character}: {in_path:?}"
         );
     }
+}
+
+#[test]
+fn every_scope_is_probed() {
+    let scopes = all_scopes();
+
+    for scope in KEY_BINDINGS.iter().map(|binding| binding.scope) {
+        assert!(
+            scopes.contains(&scope),
+            "{scope:?} has entries but is not probed"
+        );
+    }
+    assert_eq!(scopes.len(), 13, "a new Scope must be added to `successor`");
 }

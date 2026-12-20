@@ -5,6 +5,24 @@ use ratatui::text::Span;
 use crate::app::verdict::PressureLevel;
 use crate::format::NOTICEABLE_RATE_BYTES_PER_SEC;
 
+/// Where a popover may sit: below the tab bar and above the footer when the terminal has
+/// the rows for it, and over everything but one row at each edge when it does not.
+pub fn popover_area(frame: Rect) -> Rect {
+    const FOOTER_ROWS: u16 = 1;
+    const MIN_ROWS_BELOW_TAB_BAR: u16 = 10;
+    let tab_bar = super::TAB_BAR_HEIGHT;
+    let (top, bottom) = if frame.height >= tab_bar + FOOTER_ROWS + MIN_ROWS_BELOW_TAB_BAR {
+        (tab_bar, FOOTER_ROWS)
+    } else {
+        (1, 1)
+    };
+    Rect {
+        y: frame.y + top.min(frame.height),
+        height: frame.height.saturating_sub(top + bottom),
+        ..frame
+    }
+}
+
 /// Marks the focused panel of the Overview.
 pub const FOCUS_MARKER: &str = "\u{25b8}";
 

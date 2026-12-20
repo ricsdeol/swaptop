@@ -48,7 +48,7 @@ sudo ./target/release/swaptop   # unlocks device control and swap file creation
 
 While a modal is open (filter, confirmation, wizard, process detail) it owns the
 keyboard: `Tab` and the digits do nothing until it closes, and `q` only closes the
-process detail. In the filter and in the wizard text fields, `q` and the digits are
+process detail. In the filter and in the wizard text fields, `q`, `?`, `i` and the digits are
 typed as text.
 
 Tab-specific keys are in [Processes](docs/processes-screen.md) and

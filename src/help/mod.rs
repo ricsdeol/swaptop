@@ -24,6 +24,7 @@ pub enum Scope {
     Tuning,
     TuningEdit,
     DeviceConfirm,
+    DeviceDelete,
     NewSwap,
     Help,
     Explain,
@@ -120,7 +121,7 @@ const MOVE: &[KeyEvent] = &[plain('j'), plain('k'), UP, DOWN];
 /// in `probe_tests.rs` fails and names the key and the scope.
 #[rustfmt::skip]
 pub const KEY_BINDINGS: &[Binding] = &[
-    Binding::listed(Scope::Global, &[plain('q'), plain('Q'), CTRL_C], "q  Ctrl+C", "quit"),
+    Binding::listed(Scope::Global, &[plain('q'), plain('Q'), CTRL_C], "q/Q  Ctrl+C", "quit"),
     Binding::listed(Scope::Global, &[TAB, BACK_TAB], "Tab  Shift+Tab", "next / previous tab"),
     Binding::listed(Scope::Global, &[plain('1'), plain('2'), plain('3'), plain('4')], "1  2  3  4", "go to a tab"),
     Binding::listed(Scope::Global, &[plain('?')], "?", "this help"),
@@ -164,12 +165,16 @@ pub const KEY_BINDINGS: &[Binding] = &[
     Binding::listed(Scope::TuningEdit, &[ESC], "Esc", "cancel"),
 
     Binding::listed(Scope::DeviceConfirm, &[plain('c'), ENTER], "c  Enter", "confirm"),
-    Binding::listed(Scope::DeviceConfirm, &[SPACE], "Space", "also delete the swap file"),
-    Binding::listed(Scope::DeviceConfirm, &[plain('f')], "f", "also remove its /etc/fstab line"),
     Binding::listed(Scope::DeviceConfirm, &[ESC], "Esc", "cancel"),
 
+    Binding::listed(Scope::DeviceDelete, &[plain('c'), ENTER], "c  Enter", "confirm"),
+    Binding::listed(Scope::DeviceDelete, &[SPACE], "Space", "also delete the swap file"),
+    Binding::listed(Scope::DeviceDelete, &[plain('f')], "f", "also remove its /etc/fstab line"),
+    Binding::listed(Scope::DeviceDelete, &[ESC], "Esc", "cancel"),
+
     Binding::listed(Scope::NewSwap, &[TAB], "Tab", "complete the path"),
-    Binding::listed(Scope::NewSwap, MOVE, "\u{2191}/\u{2193}  j/k", "next / previous field"),
+    Binding::listed(Scope::NewSwap, &[UP, DOWN], "\u{2191}/\u{2193}", "next / previous field"),
+    Binding::listed(Scope::NewSwap, &[plain('j'), plain('k')], "j/k", "the same, on toggles and buttons"),
     Binding::listed(Scope::NewSwap, &[SPACE], "Space", "toggle the unit, activation or boot entry"),
     Binding::listed(Scope::NewSwap, &[ENTER], "Enter", "create, or pick a completion"),
     Binding::listed(Scope::NewSwap, &[plain('c')], "c", "activate a swap file that exists"),
@@ -233,6 +238,7 @@ fn sections(tab: Tab) -> &'static [(&'static str, Scope)] {
         Tab::Devices => &[
             ("Devices", Scope::Devices),
             ("Confirmation", Scope::DeviceConfirm),
+            ("Deactivating a swap file (d)", Scope::DeviceDelete),
             ("New swap file (n)", Scope::NewSwap),
             ("Everywhere", Scope::Global),
         ],
@@ -278,12 +284,23 @@ pub fn line_count(tab: Tab) -> usize {
     lines(tab).len()
 }
 
-/// Greedy word wrap on character count; a word longer than `width` gets a row of its own.
-/// Always returns at least one row.
+/// Greedy word wrap on character count; a word longer than `width` is cut into rows of
+/// `width`, so a long path is never lost off the edge. Always returns at least one row.
 pub fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut rows = Vec::new();
     let mut row = String::new();
-    for word in text.split_whitespace() {
+    for mut word in text.split_whitespace() {
+        while width > 0 && word.chars().count() > width {
+            let split = word
+                .char_indices()
+                .nth(width)
+                .map_or(word.len(), |(offset, _)| offset);
+            if !row.is_empty() {
+                rows.push(std::mem::take(&mut row));
+            }
+            rows.push(word[..split].to_string());
+            word = &word[split..];
+        }
         let needed = row.chars().count() + usize::from(!row.is_empty()) + word.chars().count();
         if !row.is_empty() && needed > width {
             rows.push(std::mem::take(&mut row));
@@ -308,7 +325,7 @@ mod tests {
     #[case::fits("one two", 10, &["one two"])]
     #[case::breaks_between_words("one two three", 7, &["one two", "three"])]
     #[case::exact_fit("abc def", 7, &["abc def"])]
-    #[case::long_word_keeps_its_row("a bigword b", 3, &["a", "bigword", "b"])]
+    #[case::long_word_is_cut("a bigword b", 3, &["a", "big", "wor", "d b"])]
     #[case::empty("", 5, &[""])]
     fn wrap_breaks_on_word_boundaries(
         #[case] text: &str,

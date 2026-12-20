@@ -12,8 +12,6 @@ use crate::ui::design;
 const FRAME_WIDTH: u16 = 4;
 /// Top and bottom border.
 const FRAME_HEIGHT: u16 = 2;
-/// Rows left free above and below, so the tab bar and the footer stay visible when they fit.
-const MARGIN_ROWS: u16 = 2;
 
 fn styled_row(line: &HelpLine) -> Line<'static> {
     match line {
@@ -36,20 +34,14 @@ fn styled_row(line: &HelpLine) -> Line<'static> {
 /// Drawn on the whole frame: the content area is empty on a small terminal.
 pub fn render(frame: &mut Frame, tab: Tab, scroll: usize) {
     let rows = help::lines(tab);
+    let room = design::popover_area(frame.area());
     let area = design::centered_rect(
-        frame.area(),
+        room,
         design::ModalSize::Fixed {
             width: u16::try_from(CONTENT_WIDTH).unwrap_or(u16::MAX) + FRAME_WIDTH,
             height: u16::try_from(rows.len())
                 .unwrap_or(u16::MAX)
-                .saturating_add(FRAME_HEIGHT)
-                .min(
-                    frame
-                        .area()
-                        .height
-                        .saturating_sub(MARGIN_ROWS)
-                        .max(FRAME_HEIGHT),
-                ),
+                .saturating_add(FRAME_HEIGHT),
         },
     );
     frame.render_widget(Clear, area);

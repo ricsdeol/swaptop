@@ -66,7 +66,7 @@ pub(super) fn explain_device(state: &AppState, device: &SwapDevice) -> Explanati
     }
 }
 
-pub(super) const BOOT_SOURCE: &str = "Boot column: /etc/fstab, the zram-generator configuration (zram-generator.conf and its .d directories under /etc, /run, /usr/lib and /usr/local/lib) and the enabled systemd .swap units, read by swaptop when it starts and after every change it makes.";
+pub(super) const BOOT_SOURCE: &str = "Boot column: /etc/fstab, the zram-generator configuration (zram-generator.conf and its .d directories under /etc, /run, /usr/lib and /usr/local/lib) and the enabled systemd .swap units, /etc/fstab is read again on every collection (each second), the zram-generator configuration and the systemd swap units about every 15 seconds and right after a change swaptop makes.";
 
 /// Appends to a section, creating it in the usual order when the device had none.
 fn add_to_section(sections: &mut Vec<Section>, heading: &'static str, paragraph: String) {
@@ -95,7 +95,7 @@ fn boot_term(status: BootStatus<'_>) -> String {
             "Boot \"systemd\": the unit {unit} activates it at boot. swaptop only edits /etc/fstab, so it leaves the unit alone."
         ),
         BootStatus::Lost => "Boot \"\u{2717} lost\": it is active now, but /etc/fstab, zram-generator and the systemd swap units do not list it, so after a reboot it will not be there. b adds a line to /etc/fstab (needs root).".to_string(),
-        BootStatus::Untraced => "Boot \"?\": an active zram that nothing swaptop knows creates at boot (not fstab, not zram-generator, not a systemd unit). Distros have their own ways to create zram, so swaptop does not call it lost; check how yours sets it up.".to_string(),
+        BootStatus::Untraced => "Boot \"?\": swaptop does not know how this zram comes up at boot. It is not in /etc/fstab, zram-generator or a systemd swap unit, and distros have their own ways to create zram, so swaptop does not call it lost.".to_string(),
         BootStatus::NotListed => "Boot \"-\": it is not active and nothing lists it, so nothing is expected to start it at boot.".to_string(),
         BootStatus::Unknown => "Boot \"-\": the boot configuration has not been read yet.".to_string(),
     }
@@ -151,7 +151,7 @@ fn assess(
     }
     if is_full(device) && !spare.is_empty() {
         return Assessment::ok(format!(
-            "It is over {FULL_PERCENT}% full, but {} still has room, so swapping goes on there.",
+            "It is at least {FULL_PERCENT}% full, but {} still has room, so swapping goes on there.",
             path_list(spare)
         ));
     }
@@ -159,7 +159,7 @@ fn assess(
         return Assessment::new(
             PressureLevel::High,
             format!(
-                "It is over {FULL_PERCENT}% full and there is no other swap to spill into: new pages cannot be swapped out."
+                "It is at least {FULL_PERCENT}% full and there is no other swap to spill into: new pages cannot be swapped out."
             ),
         );
     }
@@ -335,18 +335,26 @@ fn zram_sections(
         ));
     }
 
+    let destination = match overflow.filter(|overflow| overflow.is_full(device)) {
+        Some(overflow) => Some(path_list(&overflow.next)),
+        None if spare.is_empty() => None,
+        None => Some(path_list(&spare)),
+    };
     let now = if full {
-        let destination = match overflow.filter(|overflow| overflow.is_full(device)) {
-            Some(overflow) => path_list(&overflow.next),
-            None if spare.is_empty() => "nowhere else".to_string(),
-            None => path_list(&spare),
-        };
+        let full_figures = format!(
+            "zram is {used_percent}% full ({} of {})",
+            format_bytes(device.used),
+            format_bytes(device.total)
+        );
         vec![
-            format!(
-                "zram is {used_percent}% full ({} of {}), so new swap goes to {destination}. A page there costs a real disk read and write instead of a decompression in RAM.",
-                format_bytes(device.used),
-                format_bytes(device.total)
-            ),
+            match destination {
+                Some(destination) => format!(
+                    "{full_figures}, so new swap goes to {destination}. A page there costs a real disk read and write instead of a decompression in RAM."
+                ),
+                None => format!(
+                    "{full_figures} and there is no other swap to spill into, so new pages cannot be swapped out."
+                ),
+            },
             "Pages already in zram stay there and stay fast.".to_string(),
         ]
     } else {

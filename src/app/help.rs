@@ -24,22 +24,33 @@ impl OverviewPanel {
         Self::Activity,
     ];
 
-    fn position(self) -> usize {
-        Self::ALL
-            .iter()
-            .position(|panel| *panel == self)
-            .unwrap_or_default()
+    /// The panels that live in the boxes, which a short terminal collapses or hides.
+    fn is_metrics(self) -> bool {
+        matches!(self, Self::Pressure | Self::Activity)
     }
 
-    fn moved(self, delta: i8) -> Self {
-        let last = Self::ALL.len() - 1;
-        let position = self.position();
+    /// The panel `delta` steps away among those on screen, stopping at both ends.
+    fn moved(self, delta: i8, metrics_visible: bool) -> Self {
+        let shown: Vec<Self> = Self::ALL
+            .into_iter()
+            .filter(|panel| metrics_visible || !panel.is_metrics())
+            .collect();
+        let position = shown.iter().position(|panel| *panel == self).unwrap_or(0);
         let moved = if delta < 0 {
             position.saturating_sub(1)
         } else {
-            (position + 1).min(last)
+            (position + 1).min(shown.len() - 1)
         };
-        Self::ALL[moved]
+        shown[moved]
+    }
+
+    /// Where the focus goes when the panel it is on disappears.
+    fn visible_or_verdict(self, metrics_visible: bool) -> Self {
+        if self.is_metrics() && !metrics_visible {
+            Self::Verdict
+        } else {
+            self
+        }
     }
 }
 
@@ -124,7 +135,20 @@ impl AppState {
     }
 
     pub(crate) fn handle_move_overview_panel(&mut self, delta: i8) {
-        self.overview_panel = self.overview_panel.moved(delta);
+        self.overview_panel = self
+            .overview_panel
+            .moved(delta, self.overview_metrics_visible);
+    }
+
+    /// Told by the main loop before each frame, because only the layout knows whether the
+    /// Pressure and Activity boxes fit. A focus left on a hidden one moves to the verdict.
+    pub fn set_overview_metrics_visible(&mut self, visible: bool) {
+        self.overview_metrics_visible = visible;
+        let panel = self.overview_panel.visible_or_verdict(visible);
+        if panel != self.overview_panel {
+            self.overview_panel = panel;
+            self.request_redraw();
+        }
     }
 }
 
@@ -227,6 +251,33 @@ mod tests {
             Overlay::Explain { target, .. } => Some(target),
             _ => None,
         }
+    }
+
+    #[test]
+    fn a_short_terminal_skips_the_panels_it_hides() {
+        let mut state = state_on(Tab::Overview);
+        state.set_overview_metrics_visible(false);
+
+        state.handle_action(Action::OverviewPanelDown);
+        assert_eq!(state.overview_panel, OverviewPanel::Verdict);
+
+        state.handle_action(Action::OverviewPanelUp);
+        state.handle_action(Action::OverviewPanelUp);
+        state.handle_action(Action::OverviewPanelUp);
+        assert_eq!(state.overview_panel, OverviewPanel::Ram);
+    }
+
+    #[test]
+    fn hiding_the_panels_moves_a_focus_that_was_on_one() {
+        let mut state = state_on(Tab::Overview);
+        state.handle_action(Action::OverviewPanelDown);
+        assert_eq!(state.overview_panel, OverviewPanel::Pressure);
+        state.take_redraw();
+
+        state.set_overview_metrics_visible(false);
+
+        assert_eq!(state.overview_panel, OverviewPanel::Verdict);
+        assert!(state.take_redraw());
     }
 
     #[test]

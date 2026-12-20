@@ -23,12 +23,21 @@ use ratatui::{
 
 use crate::app::{AppState, Overlay, Tab};
 
-pub fn render(frame: &mut Frame, state: &AppState) {
-    let area = frame.area();
+fn screen_layout(area: Rect, state: &AppState) -> Rc<[Rect]> {
     let room = area
         .height
         .saturating_sub(TAB_BAR_HEIGHT + 2 * design::OUTER_GAP);
-    let layout = build_layout(area, statusbar::height(state, area.width, room));
+    build_layout(area, statusbar::height(state, area.width, room))
+}
+
+/// Whether the Overview has the rows to show the Pressure and Activity panels, so the focus
+/// does not rest on one the user cannot see.
+pub fn overview_metrics_visible(area: Rect, state: &AppState) -> bool {
+    overview::shows_metrics(screen_layout(area, state)[1].height)
+}
+
+pub fn render(frame: &mut Frame, state: &AppState) {
+    let layout = screen_layout(frame.area(), state);
 
     render_tabbar(frame, layout[0], state);
 
@@ -64,7 +73,7 @@ fn render_overlay(frame: &mut Frame, content_area: Rect, state: &AppState) {
     }
 }
 
-const TAB_BAR_HEIGHT: u16 = 3;
+pub(super) const TAB_BAR_HEIGHT: u16 = 3;
 
 fn build_layout(area: Rect, status_height: u16) -> Rc<[Rect]> {
     Layout::default()
@@ -1985,6 +1994,8 @@ mod render_tests {
         let (top, _) = line_with(&lines, "\u{250c} /dev/zram0");
         let (bottom, _) = line_with(&lines, "scroll");
         assert!(bottom - top > 30, "{}", lines.join("\n"));
+        assert!(top >= usize::from(TAB_BAR_HEIGHT), "{}", lines.join("\n"));
+        assert!(bottom < lines.len() - 1, "{}", lines.join("\n"));
     }
 
     #[test]
@@ -2114,5 +2125,59 @@ mod render_tests {
         assert!(text.contains(title), "{text}");
         assert!(squeezed.contains(key_row), "{text}");
         assert!(text.contains("Glossary"), "{text}");
+    }
+
+    #[test]
+    fn the_popovers_leave_the_tab_bar_and_the_footer_visible_on_a_tall_enough_terminal() {
+        for scenario in [Scenario::Help, Scenario::ExplainVerdict] {
+            let lines = text_lines(&state_on(Tab::Overview, scenario), 100, 24);
+
+            assert!(lines[1].contains("1:Overview"), "{}", lines.join("\n"));
+            assert!(lines[23].contains("scroll"), "{}", lines.join("\n"));
+        }
+    }
+
+    #[test]
+    fn an_explanation_that_shrank_under_a_stale_scroll_still_shows_its_text() {
+        let mut state = state_on(Tab::Processes, Scenario::ExplainEndedProcess);
+        state.overlay = Overlay::Explain {
+            target: ExplainTarget::Process { pid: 9999 },
+            scroll: 500,
+        };
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(text.contains("no longer in the process table"), "{text}");
+    }
+
+    #[test]
+    fn the_compact_overview_marks_the_focused_segment_of_the_metrics_line() {
+        let mut state = state_on(Tab::Overview, Scenario::NoOverlay);
+        let marker = design::FOCUS_MARKER;
+
+        state.overview_panel = OverviewPanel::Pressure;
+        let pressure = text_lines(&state, 80, 24).join("\n");
+        assert!(pressure.contains(&format!("{marker}PSI")), "{pressure}");
+        assert!(
+            !pressure.contains(&format!("{marker}swap in")),
+            "{pressure}"
+        );
+
+        state.overview_panel = OverviewPanel::Activity;
+        let activity = text_lines(&state, 80, 24).join("\n");
+        assert!(activity.contains(&format!("{marker}swap in")), "{activity}");
+        assert!(!activity.contains(&format!("{marker}PSI")), "{activity}");
+    }
+
+    #[rstest]
+    #[case::tall(60, true)]
+    #[case::compact(24, true)]
+    #[case::short(14, false)]
+    fn the_overview_says_whether_the_metrics_panels_fit(#[case] rows: u16, #[case] expected: bool) {
+        let state = state_on(Tab::Overview, Scenario::NoOverlay);
+
+        let visible = overview_metrics_visible(Rect::new(0, 0, 120, rows), &state);
+
+        assert_eq!(visible, expected);
     }
 }

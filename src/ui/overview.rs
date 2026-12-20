@@ -51,6 +51,11 @@ impl Density {
     }
 }
 
+/// The collapsed one-line metrics still carry both panels; only the minimal layout drops them.
+pub fn shows_metrics(content_height: u16) -> bool {
+    Density::for_height(content_height) != Density::Minimal
+}
+
 pub fn hints() -> &'static [Hint] {
     &[("j/k", "panel"), ("i", "explain")]
 }

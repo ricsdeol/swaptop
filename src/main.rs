@@ -127,6 +127,8 @@ async fn run(
                     bridge.send(command)?;
                 }
                 if state.take_redraw() {
+                    let screen = ratatui::layout::Rect::from(terminal.size()?);
+                    state.set_overview_metrics_visible(ui::overview_metrics_visible(screen, &state));
                     terminal.draw(|frame| ui::render(frame, &state))?;
                 }
                 continue;

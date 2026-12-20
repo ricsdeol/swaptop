@@ -108,6 +108,8 @@ pub struct AppState {
     pub verdict: Option<Verdict>,
     /// The Overview panel `i` explains.
     pub overview_panel: OverviewPanel,
+    /// False when the terminal is too short to show the Pressure and Activity panels.
+    overview_metrics_visible: bool,
     pub max_history: usize,
     pub current: Option<MemoryUsage>,
     pub devices: Vec<SwapDevice>,
@@ -156,6 +158,7 @@ impl AppState {
             health: MemoryHealth::default(),
             verdict: None,
             overview_panel: OverviewPanel::default(),
+            overview_metrics_visible: true,
             max_history: 3600,
             current: None,
             devices: Vec::new(),

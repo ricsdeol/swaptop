@@ -34,7 +34,7 @@ pub(super) fn explain_ram(state: &AppState) -> Explanation {
         ),
         Some(level) => Assessment::new(
             level,
-            "Memory is not calm (see Verdict), so this RAM is being missed.",
+            "Memory is not calm (see Verdict): the bar shows how much RAM is taken, not that apps are waiting for more.",
         ),
     };
     let mut numbers = Vec::new();
@@ -80,7 +80,7 @@ pub(super) fn explain_ram(state: &AppState) -> Explanation {
             ),
             Section::new(
                 WHAT_TO_DO,
-                vec!["If available runs low and the verdict worsens, find what holds the memory in the Processes tab (s changes the sort column to RSS) and close or restart it.".to_string()],
+                vec!["If available runs low and the verdict worsens, find what holds the memory in the Processes tab (press s until the sort column reads RSS) and close or restart it.".to_string()],
             ),
             Section::new(
                 SOURCES,
@@ -95,6 +95,9 @@ pub(super) fn explain_swap(state: &AppState) -> Explanation {
         return waiting("Swap used");
     };
     let swap = &usage.swap;
+    if swap.total == 0 {
+        return no_swap();
+    }
     let summary = if swap.total == 0 {
         "No swap is configured.".to_string()
     } else {
@@ -109,9 +112,13 @@ pub(super) fn explain_swap(state: &AppState) -> Explanation {
         None | Some(PressureLevel::Ok) => Assessment::ok(
             "Not a problem: swap in use costs nothing until pages come back, and the verdict says memory is calm.",
         ),
-        Some(PressureLevel::Watch) => Assessment::new(
+        Some(PressureLevel::Watch) if swap.used > 0 => Assessment::new(
             PressureLevel::Watch,
             "Worth watching: pages are moving through swap, so idle apps may lag when you switch to them.",
+        ),
+        Some(PressureLevel::Watch) => Assessment::new(
+            PressureLevel::Watch,
+            "Worth watching: memory is under some pressure (see Verdict), and nothing is in swap yet.",
         ),
         Some(PressureLevel::High) => Assessment::new(
             PressureLevel::High,
@@ -157,6 +164,30 @@ pub(super) fn explain_swap(state: &AppState) -> Explanation {
                     "Total and used: SwapTotal and SwapFree in /proc/meminfo, read through the sysinfo library. The percentage is computed by swaptop.".to_string(),
                     "The devices behind it: /proc/swaps.".to_string(),
                 ],
+            ),
+        ],
+    }
+}
+
+fn no_swap() -> Explanation {
+    Explanation {
+        title: "Swap used".to_string(),
+        summary: vec!["No swap is configured.".to_string()],
+        assessment: Assessment::ok(
+            "Nothing is swapped out. Memory pressure is judged without it (see Verdict).",
+        ),
+        sections: vec![
+            Section::new(
+                WHAT_IT_IS,
+                vec!["Swap is space on disk, or compressed space in RAM, where the kernel parks memory pages that nothing needs right now. This machine has none.".to_string()],
+            ),
+            Section::new(
+                WHAT_TO_DO,
+                vec!["A swap file can be created from the Devices tab (n, needs root), and zram is another option.".to_string()],
+            ),
+            Section::new(
+                SOURCES,
+                vec!["SwapTotal in /proc/meminfo, read through the sysinfo library, is 0.".to_string()],
             ),
         ],
     }
@@ -408,7 +439,7 @@ pub(super) fn explain_activity(state: &AppState) -> Explanation {
                         "Each rate = (the counter now \u{2212} the counter one second ago) \u{f7} the seconds between them. A page is usually {} KiB, so {:.0} pg/s of swap-in is about {} per second.",
                         activity.page_size / 1024,
                         latest.swap_in,
-                        format_bytes(page_bytes_per_second(latest.swap_in, activity.page_size))
+                        page_bytes_per_second(latest.swap_in, activity.page_size)
                     ),
                     format!(
                         "The verdict reads the 10 second average instead: in {:.0} pg/s, out {:.0} pg/s.",
@@ -442,12 +473,11 @@ pub(super) fn explain_activity(state: &AppState) -> Explanation {
     }
 }
 
-fn page_bytes_per_second(pages: f64, page_size: u64) -> u64 {
+fn page_bytes_per_second(pages: f64, page_size: u64) -> String {
     #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "a rate of pages is far below u64::MAX and never negative"
+        clippy::cast_precision_loss,
+        reason = "a page size is a few KiB, far below the precision of f64"
     )]
-    let whole_pages = pages.max(0.0) as u64;
-    whole_pages.saturating_mul(page_size)
+    let bytes = pages.max(0.0) * page_size as f64;
+    human_bytes::human_bytes(bytes)
 }

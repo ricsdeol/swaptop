@@ -65,9 +65,9 @@ Seções sem conteúdo para aquele elemento são omitidas. O popover cresce até
 
 | Onde | Alvo |
 |------|------|
-| Overview | O painel em foco, marcado com `▸`: RAM, Swap, Verdict, Pressure (PSI) ou Swap activity. `j`/`k` mudam o foco. |
+| Overview | O painel em foco, marcado com `▸`: RAM, Swap, Verdict, Pressure (PSI) ou Swap activity. `j`/`k` mudam o foco. Na linha compacta o marcador fica no segmento (`PSI` ou `swap in`), e no layout mínimo, que esconde esses dois, o foco pula Pressure e Activity. |
 | Processes | O processo selecionado. Numa linha de grupo o `i` avisa para abrir o grupo com `→`. |
-| Devices | O device selecionado: zram, partição, swap file, ativo ou não. |
+| Devices | O device selecionado: zram, partição, swap file, ativo ou não. Explica também a coluna Boot (`fstab ✓`, `zram-gen`, `systemd`, `✗ lost`, `?`). |
 | Tuning | O ajuste selecionado. |
 
 O alvo é guardado como identidade (`ExplainTarget`: pid, caminho do device, painel, ajuste), nunca como cópia dos valores. O popover lê o estado a cada quadro, então os números andam enquanto ele está aberto, e um processo que terminou ou um device que sumiu aparece como "no longer in the process table".
@@ -88,9 +88,9 @@ As regras estão em `src/app/explain/` e são funções puras sobre os valores d
 | Swap activity | `watch` quando a média de swap-in em 10 s chega a `SWAP_IN_WATCH_PAGES_PER_SEC` (10 pg/s). `high` quando o veredito é `Exhausting`. |
 | Verdict | O nível e o tipo do próprio veredito, com o que fazer em cada caso. |
 | RAM e Swap used | Seguem o nível do veredito. A porcentagem sozinha nunca é julgada: 48% de swap pode estar tudo bem. |
-| Processo | Preocupante só quando o swap dele cresce (`Swap Δ` ≥ 1 B/s) enquanto o veredito não é `ok`. Crescer com a máquina calma é estacionar páginas, não problema. O OOM score não é julgado, só explicado, e se diz que é o maior da lista quando for (um corte fixo seria chute). |
-| Device | `Watch` quando está cheio (95% ou mais, `FULL_PERCENT` de `overflow.rs`) e o kernel já usa o próximo, ou quando recebe o transbordo de um device mais rápido. `High` quando está cheio e não há para onde ir. |
-| Ajuste do Tuning | Não há valor certo em geral, então só é `watch` quando o valor salvo para o boot (`sysctl.d`) é diferente do valor vivo: no próximo boot ele muda. |
+| Processo | Preocupante só quando o swap dele cresce (`Swap Δ` ≥ 1 B/s) enquanto o veredito não é `ok`. Crescer com a máquina calma é estacionar páginas, não problema. O OOM score (que depende da memória do processo e do `oom_score_adj`, e pode passar de 1000) não é julgado, só explicado, e se diz que é o maior da lista quando for (um corte fixo seria chute). |
+| Device | `Watch` quando está cheio (95% ou mais, `FULL_PERCENT` de `overflow.rs`) e o kernel já usa o próximo, ou quando recebe o transbordo de um device mais rápido. `High` quando está cheio e não há outro swap com espaço (cheio com outro device ainda com espaço é só informação). Um swap ativo que nada lista para o boot (`✗ lost`) sobe para `Watch`. |
+| Ajuste do Tuning | Não há valor certo em geral, então só é `watch` quando o valor salvo para o boot (`sysctl.d`) é diferente do valor vivo: no próximo boot ele muda. Defaults que o kernel calcula (`auto`, `config`) não são comparados. |
 
 ### Fontes dos números
 
@@ -109,6 +109,6 @@ Cada explicação diz de onde vem cada número. As fontes citadas são as que o 
 
 ## Limitações
 
-- Abaixo de 76 colunas (ajuda) ou 68 (explicação) as linhas são cortadas à direita, porque o texto é quebrado numa largura fixa para a rolagem ser exata. Em 40x8 dá para rolar até o fim, mas cada linha aparece pela metade.
+- Abaixo de 76 colunas (ajuda) ou 68 (explicação) as linhas são cortadas à direita, porque o texto é quebrado numa largura fixa para a rolagem ser exata (uma palavra mais comprida que a linha, como um caminho, é partida em linhas de 64 colunas). Em 40x8 dá para rolar até o fim, mas cada linha aparece pela metade.
 - Os textos estão só em inglês, como o resto da interface.
 - A explicação do zram usa `zram-generator` como exemplo do jeito de aumentar o zram. Quem configura o zram de outra forma precisa trocar o arquivo, e o texto não detecta isso.

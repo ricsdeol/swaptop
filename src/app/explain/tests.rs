@@ -320,7 +320,7 @@ fn a_lone_full_device_has_nowhere_to_spill() {
     );
 
     assert_eq!(explanation.assessment.level, PressureLevel::High);
-    assert!(explanation.assessment.text.contains("over 95% full"));
+    assert!(explanation.assessment.text.contains("at least 95% full"));
     assert!(
         section(&explanation, CONFUSING_TERMS)[1].starts_with("A swap file is an ordinary file")
     );
@@ -690,7 +690,10 @@ fn a_process_is_worrying_only_when_its_swap_grows_under_pressure(
     "Its swap is shrinking by 2 KiB/s: pages are coming back to RAM."
 )]
 #[case::steady(Some(0.5), "Its swap is steady.")]
-#[case::unknown(None, "Its swap rate needs two samples, so it shows a dash for now.")]
+#[case::unknown(
+    None,
+    "Its swap rate needs two recent samples, so it shows a dash for now."
+)]
 fn the_swap_trend_is_put_in_words(#[case] rate: Option<f64>, #[case] expected: &str) {
     assert_eq!(process::swap_trend(rate), expected);
 }
@@ -720,7 +723,7 @@ fn the_oom_score_is_flagged_only_on_the_highest_of_the_listed_processes() {
     let highest_note = process::oom_note(&state, highest).unwrap();
     let other_note = process::oom_note(&state, other).unwrap();
 
-    assert!(highest_note.starts_with("OOM score 800 of 1000"));
+    assert!(highest_note.starts_with("OOM score 800:"));
     assert!(highest_note.ends_with("It has the highest score of the listed processes."));
     assert!(!other_note.contains("highest"), "{other_note}");
 }
@@ -745,7 +748,7 @@ fn explaining_a_process_walks_through_every_column() {
         explanation.summary,
         [
             "2 KiB of this process sits in swap and 1 GiB is in RAM.",
-            "Its swap rate needs two samples, so it shows a dash for now.",
+            "Its swap rate needs two recent samples, so it shows a dash for now.",
         ]
     );
     assert_eq!(
@@ -754,7 +757,7 @@ fn explaining_a_process_walks_through_every_column() {
     );
     assert!(
         section(&explanation, CONFUSING_TERMS)[2]
-            .starts_with("OOM score 10 of 1000 is roughly the share")
+            .starts_with("OOM score 10 comes from how much memory")
     );
     assert_eq!(
         section(&explanation, SOURCES)[0],
@@ -766,6 +769,37 @@ fn tuning_state(is_root: bool) -> AppState {
     let mut state = AppState::new(make_caps(), is_root);
     state.handle_action(Action::TuningLoaded(make_tuning_snapshot()));
     state
+}
+
+#[test]
+fn a_default_that_the_kernel_computes_is_not_compared() {
+    let mut state = tuning_state(true);
+    state.handle_action(Action::TuningLoaded(make_tuning_snapshot_with(
+        TunableId::MinFreeKbytes,
+        "67584",
+    )));
+
+    let explanation = explain(&state, &ExplainTarget::Tunable(TunableId::MinFreeKbytes));
+
+    assert_eq!(explanation.assessment.level, PressureLevel::Ok);
+    assert!(
+        explanation
+            .assessment
+            .text
+            .contains("so there is no fixed value to compare it with"),
+        "{}",
+        explanation.assessment.text
+    );
+}
+
+#[test]
+fn a_tunable_waits_for_its_first_reading() {
+    let state = AppState::new(make_caps(), true);
+
+    let explanation = explain(&state, &ExplainTarget::Tunable(TunableId::Swappiness));
+
+    assert_eq!(explanation.assessment.text, WAITING);
+    assert_eq!(explanation.title, "vm.swappiness");
 }
 
 #[test]
@@ -869,7 +903,8 @@ fn the_tuning_note_follows_whether_swap_is_on_zram() {
 
 #[test]
 fn every_target_has_an_explanation_with_every_section_filled_or_skipped() {
-    let state = zram_state();
+    let mut state = zram_state();
+    state.handle_action(Action::TuningLoaded(make_tuning_snapshot()));
     let targets = [
         ExplainTarget::Device {
             path: "/dev/zram0".into(),
@@ -904,7 +939,7 @@ fn a_full_disk_below_a_zram_with_room_is_not_the_end_of_the_line() {
     assert_eq!(explanation.assessment.level, PressureLevel::Ok);
     assert_eq!(
         explanation.assessment.text,
-        "It is over 95% full, but /dev/zram0 still has room, so swapping goes on there."
+        "It is at least 95% full, but /dev/zram0 still has room, so swapping goes on there."
     );
 }
 
@@ -986,11 +1021,10 @@ fn an_idle_swap_verdict_quotes_the_pages_read_back() {
     assert!(section(&explanation, WHAT_IT_IS)[0].starts_with("This is the line at the top"));
 }
 
-fn boot_term_of(origin: Option<BootOrigin>, mut device: SwapDevice) -> (PressureLevel, String) {
+fn boot_term_of(origin: Option<BootOrigin>, device: SwapDevice) -> (PressureLevel, String) {
     let mut state = AppState::new(make_caps(), false);
     let mut snapshot = make_snapshot();
     let path = device.path.clone();
-    device.active = device.active;
     snapshot.devices = vec![device];
     state.handle_action(Action::UpdateSnapshot(snapshot));
     let origins: BootOrigins = origin
@@ -1041,7 +1075,7 @@ fn the_boot_column_is_explained_for_every_state() {
     );
     assert_eq!(
         boot_term_of(None, zram()).1,
-        "Boot \"?\": an active zram that nothing swaptop knows creates at boot (not fstab, not zram-generator, not a systemd unit). Distros have their own ways to create zram, so swaptop does not call it lost; check how yours sets it up."
+        "Boot \"?\": swaptop does not know how this zram comes up at boot. It is not in /etc/fstab, zram-generator or a systemd swap unit, and distros have their own ways to create zram, so swaptop does not call it lost."
     );
     assert_eq!(
         boot_term_of(None, inactive).1,
