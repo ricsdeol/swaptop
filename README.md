@@ -41,6 +41,8 @@ sudo ./target/release/swaptop   # unlocks device control and swap file creation
 |-----|--------|
 | `1` `2` `3` `4` | Overview, Processes, Devices, Tuning |
 | `Tab` / `Shift+Tab` | Next / previous tab |
+| `?` | Help for the current tab: its keys and a short glossary (`j`/`k` scroll) |
+| `i` | Explain what is selected: a process, a device, an Overview panel or a setting |
 | `q` | Quit |
 | `Ctrl+C` | Quit, from anywhere except while a swap file is being created |
 
@@ -58,6 +60,7 @@ Tab-specific keys are in [Processes](docs/processes-screen.md) and
 |-----|--------------|
 | [docs/processes-screen.md](docs/processes-screen.md) | Process table, sorting, filter, detail view and kill |
 | [docs/devices.md](docs/devices.md) | Device table, swapon/swapoff/reset/delete, create swap wizard |
+| [docs/help.md](docs/help.md) | The `?` help, the key table that feeds it and the `i` explanations |
 | [docs/tuning.md](docs/tuning.md) | Kernel memory settings: current value, persisted source, range-checked edit, save to `sysctl.d` |
 | [docs/architecture.md](docs/architecture.md) | Layers, data flow, per-screen state and platform backends |
 | [CLAUDE.md](CLAUDE.md) | Contributor rules: layer boundaries, naming, required checks |
