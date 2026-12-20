@@ -1,6 +1,7 @@
 mod compressed_swap;
 pub(crate) mod create_swap;
 mod inactive_cache;
+mod kernel_stats;
 mod proc_reader;
 mod swap_syscalls;
 
@@ -15,8 +16,9 @@ use sysinfo::System;
 
 use super::swap_discovery::{discover_inactive_swap_files, has_swap_magic};
 use super::{
-    Capabilities, CreateSwapJob, CreateSwapRequest, PlatformError, PlatformProvider, ProcessRow,
-    Result, SwapDevice, SwapInfo, SwapKind, ZswapStatus, error::SignalRefused,
+    Capabilities, CreateSwapJob, CreateSwapRequest, KernelMemoryStats, PlatformError,
+    PlatformProvider, ProcessRow, Result, SwapDevice, SwapInfo, SwapKind, ZswapStatus,
+    error::SignalRefused,
 };
 use inactive_cache::InactiveDeviceCache;
 use proc_reader::ProcReader;
@@ -97,6 +99,13 @@ impl PlatformProvider for LinuxBackend {
         devices.extend(still_inactive(inactive, &active_paths));
 
         Ok(devices)
+    }
+
+    fn kernel_memory_stats(&self) -> KernelMemoryStats {
+        KernelMemoryStats {
+            available: Some(self.sys.available_memory()),
+            ..kernel_stats::read()
+        }
     }
 
     fn zswap_status(&mut self) -> Option<ZswapStatus> {

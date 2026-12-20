@@ -32,6 +32,11 @@ pub trait PlatformProvider: Send + Sync {
     fn system_swap(&mut self) -> Result<SwapInfo>;
     fn system_ram(&mut self) -> Result<SwapInfo>;
     fn swap_devices(&mut self) -> Result<Vec<SwapDevice>>;
+    /// Figures a platform may lack; the default reports none of them. Linux reads `available`
+    /// from the memory refresh of the last `system_ram` call, so call that first.
+    fn kernel_memory_stats(&self) -> KernelMemoryStats {
+        KernelMemoryStats::default()
+    }
     /// `None` when the zswap module is absent. Never an error: a collection must not fail on it.
     fn zswap_status(&mut self) -> Option<ZswapStatus> {
         None
