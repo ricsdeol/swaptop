@@ -101,9 +101,8 @@ impl AppState {
         self.close_overlay_if(|overlay| matches!(overlay, Overlay::TuningEdit(_)));
     }
 
-    /// A rejected value keeps the editor open with the reason in the status bar. An
-    /// accepted one is remembered for undo before the bridge applies it, and the reload
-    /// that follows drops it again if the kernel refused.
+    /// An accepted value is remembered for undo before it is applied; the reload drops it
+    /// again if the kernel refused.
     pub(crate) fn handle_tuning_edit_submit(&mut self) -> Option<PlatformCommand> {
         let Overlay::TuningEdit(text) = &self.overlay else {
             return None;

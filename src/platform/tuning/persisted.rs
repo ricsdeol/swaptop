@@ -44,9 +44,7 @@ impl Persisted {
     }
 }
 
-/// `files` come in directory priority order (`/etc` first). A name found in more than one
-/// directory is read only from the first, files then apply sorted by name regardless of
-/// directory, and `legacy` (`/etc/sysctl.conf`) applies last. The last assignment wins.
+/// `files` come in directory priority order. Precedence is documented in `docs/tuning.md`.
 pub fn resolve_persisted(
     files: &[SysctlFile],
     legacy: Option<&SysctlFile>,
@@ -106,9 +104,7 @@ fn cmdline_assignments(cmdline: &str) -> HashMap<String, String> {
         .collect()
 }
 
-/// `key = value` with the key in dotted form. Comments (`#`, `;`), blank lines and lines
-/// without `=` give nothing. A leading `-` (ignore write errors) is dropped from the key,
-/// and `vm/swappiness` is the same key as `vm.swappiness`.
+/// `key = value` with the key in dotted form: `vm/swappiness` equals `vm.swappiness`.
 fn parse_assignment(line: &str) -> Option<(String, String)> {
     let line = line.trim();
     if line.starts_with('#') || line.starts_with(';') {
@@ -119,9 +115,7 @@ fn parse_assignment(line: &str) -> Option<(String, String)> {
     (!key.is_empty()).then(|| (key.replace('/', "."), value.trim().to_string()))
 }
 
-/// `existing` with `name` set to `value`: the first assignment of the key is replaced in
-/// place, repeated ones are dropped, and every other line is kept, so saving one setting
-/// never erases the ones saved earlier.
+/// Replaces the key in place (dropping repeats) and keeps every other line.
 pub fn merge_assignment(existing: &str, name: &str, value: i64) -> String {
     let assignment = format!("{name} = {value}");
     let mut lines: Vec<String> = Vec::new();

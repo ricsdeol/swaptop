@@ -107,7 +107,7 @@ fn sysctl_files_in(directory: &Path) -> Vec<SysctlFile> {
 /// Applies the value to the running kernel after checking it against the setting's range.
 pub fn write(paths: &TuningPaths, change: TunableChange) -> Result<()> {
     let tunable = change.id.tunable();
-    tunable.parse(&change.value.to_string())?;
+    tunable.check(change.value)?;
     let write_value = || -> io::Result<()> {
         // No `create`: a setting the kernel lacks must fail, not appear as a regular file.
         let mut file = fs::OpenOptions::new()
@@ -126,7 +126,7 @@ pub fn write(paths: &TuningPaths, change: TunableChange) -> Result<()> {
 /// `SavedButOverridden` when the write worked but another file wins at boot.
 pub fn persist(paths: &TuningPaths, change: TunableChange) -> Result<()> {
     let tunable = change.id.tunable();
-    tunable.parse(&change.value.to_string())?;
+    tunable.check(change.value)?;
     let save_error = |source| PlatformError::SaveSettings {
         path: paths.swaptop_conf.clone(),
         source,

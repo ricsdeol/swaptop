@@ -181,7 +181,7 @@ fn explanation_lines(state: &AppState, tunable: &Tunable) -> Vec<Line<'static>> 
     let has_zram = state
         .devices
         .iter()
-        .any(|device| device.kind == SwapKind::Zram);
+        .any(|device| device.active && device.kind == SwapKind::Zram);
     let (summary, note) = tunable.explanation(has_zram);
 
     let mut lines = vec![Line::styled(summary, design::body())];

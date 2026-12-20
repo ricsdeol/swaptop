@@ -119,13 +119,17 @@ impl Tunable {
     }
 
     pub fn parse(&self, input: &str) -> Result<i64, TunableRejected> {
-        let range = self
-            .range
-            .ok_or(TunableRejected::ReadOnly { name: self.name })?;
         let value = input
             .trim()
             .parse::<i64>()
             .map_err(|_| TunableRejected::NotANumber)?;
+        self.check(value)
+    }
+
+    pub fn check(&self, value: i64) -> Result<i64, TunableRejected> {
+        let range = self
+            .range
+            .ok_or(TunableRejected::ReadOnly { name: self.name })?;
         if range.contains(value) {
             Ok(value)
         } else {
@@ -296,6 +300,12 @@ mod tests {
     #[case::swappiness_above(TunableId::Swappiness, "201", Err("vm.swappiness accepts 0 to 200"))]
     #[case::swappiness_below(TunableId::Swappiness, "-1", Err("vm.swappiness accepts 0 to 200"))]
     #[case::trims_spaces(TunableId::Swappiness, "  60\n", Ok(60))]
+    #[case::vfs_below(
+        TunableId::VfsCachePressure,
+        "-1",
+        Err("vm.vfs_cache_pressure accepts 0 to 10000")
+    )]
+    #[case::vfs_floor(TunableId::VfsCachePressure, "0", Ok(0))]
     #[case::vfs_ceiling(TunableId::VfsCachePressure, "10000", Ok(10_000))]
     #[case::vfs_above(
         TunableId::VfsCachePressure,
@@ -313,6 +323,11 @@ mod tests {
         TunableId::WatermarkScaleFactor,
         "3001",
         Err("vm.watermark_scale_factor accepts 1 to 3000")
+    )]
+    #[case::page_cluster_below(
+        TunableId::PageCluster,
+        "-1",
+        Err("vm.page-cluster accepts 0 to 31")
     )]
     #[case::page_cluster_floor(TunableId::PageCluster, "0", Ok(0))]
     #[case::page_cluster_ceiling(TunableId::PageCluster, "31", Ok(31))]

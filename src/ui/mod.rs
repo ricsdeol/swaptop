@@ -314,7 +314,12 @@ mod render_tests {
     #[case::tuning_header(Tab::Tuning, Scenario::NoOverlay, "Setting", (Color::DarkGray, Color::Reset, Modifier::BOLD))]
     #[case::tuning_selected_row(Tab::Tuning, Scenario::NoOverlay, "vm.swappiness", (Color::Reset, Color::DarkGray, Modifier::BOLD | Modifier::REVERSED))]
     #[case::tuning_current_value(Tab::Tuning, Scenario::NoOverlay, "125", STRONG)]
-    #[case::tuning_missing_value(Tab::Tuning, Scenario::NoOverlay, "auto", DIM)]
+    #[case::tuning_default_that_depends_on_the_machine(
+        Tab::Tuning,
+        Scenario::NoOverlay,
+        "auto",
+        DIM
+    )]
     #[case::tuning_title(Tab::Tuning, Scenario::NoOverlay, " Kernel memory settings ", STRONG)]
     #[case::tuning_tab_number(Tab::Overview, Scenario::NoOverlay, "4:", (Color::Yellow, Color::Reset, Modifier::BOLD))]
     fn key_cells_keep_their_style(
@@ -573,10 +578,6 @@ mod render_tests {
         assert_eq!(cursor, Position::new(bracket_column + 1 + 2, path_row));
     }
 
-    fn tuning_lines(state: &AppState, width: u16, height: u16) -> Vec<String> {
-        text_lines(state, width, height)
-    }
-
     fn zram_state(tab: Tab, scenario: Scenario) -> AppState {
         let mut state = state_on(tab, scenario);
         let mut snapshot = make_snapshot();
@@ -591,7 +592,7 @@ mod render_tests {
     fn tuning_table_lists_every_setting_with_current_default_and_persisted() {
         let state = state_on(Tab::Tuning, Scenario::NoOverlay);
 
-        let lines = tuning_lines(&state, 120, 40);
+        let lines = text_lines(&state, 120, 40);
 
         let (header_row, header) = line_with(&lines, "Setting");
         for title in ["Current", "Default", "Persisted"] {
@@ -626,21 +627,18 @@ mod render_tests {
     fn tuning_marks_the_selected_setting_and_titles_its_explanation_with_the_range() {
         let mut state = state_on(Tab::Tuning, Scenario::NoOverlay);
 
-        let first = tuning_lines(&state, 120, 40);
+        let first = text_lines(&state, 120, 40);
         assert!(line_with(&first, "▶ vm.swappiness").1.contains("60"));
         assert!(
-            first
-                .iter()
-                .any(|line| line.contains("┤") || line.contains(" vm.swappiness (0 to 200) ")),
+            line_with(&first, " vm.swappiness (0 to 200) ")
+                .1
+                .starts_with('┌'),
             "{}",
             first.join("\n")
         );
 
-        state.handle_action(Action::TuningDown);
-        state.handle_action(Action::TuningDown);
-        state.handle_action(Action::TuningDown);
-        state.handle_action(Action::TuningDown);
-        let fifth = tuning_lines(&state, 120, 40).join("\n");
+        state.tuning.selected = 4;
+        let fifth = text_lines(&state, 120, 40).join("\n");
         assert!(
             fifth.contains(" vm.min_free_kbytes (1024 to 1048576) "),
             "{fifth}"
@@ -650,8 +648,8 @@ mod render_tests {
 
     #[test]
     fn tuning_explanation_adapts_to_zram() {
-        let without = tuning_lines(&state_on(Tab::Tuning, Scenario::NoOverlay), 120, 40).join("\n");
-        let with = tuning_lines(&zram_state(Tab::Tuning, Scenario::NoOverlay), 120, 40).join("\n");
+        let without = text_lines(&state_on(Tab::Tuning, Scenario::NoOverlay), 120, 40).join("\n");
+        let with = text_lines(&zram_state(Tab::Tuning, Scenario::NoOverlay), 120, 40).join("\n");
 
         assert!(without.contains("Swap on disk is random IO"), "{without}");
         assert!(!without.contains("You use zram"), "{without}");
@@ -660,11 +658,21 @@ mod render_tests {
     }
 
     #[test]
+    fn tuning_ignores_a_zram_device_that_is_not_active() {
+        let mut state = zram_state(Tab::Tuning, Scenario::NoOverlay);
+        state.devices[0].active = false;
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(!text.contains("You use zram"), "{text}");
+    }
+
+    #[test]
     fn tuning_without_root_says_it_is_read_only() {
         let mut state = state_on(Tab::Tuning, Scenario::NoOverlay);
         state.is_root = false;
 
-        let text = tuning_lines(&state, 120, 40).join("\n");
+        let text = text_lines(&state, 120, 40).join("\n");
 
         assert!(
             text.contains("Read-only: run as root (sudo swaptop) to change settings"),
@@ -677,7 +685,7 @@ mod render_tests {
         let mut state = state_on(Tab::Tuning, Scenario::NoOverlay);
         state.tuning.selected = 5;
 
-        let text = tuning_lines(&state, 120, 40).join("\n");
+        let text = text_lines(&state, 120, 40).join("\n");
 
         assert!(text.contains(" zswap.enabled (read-only) "), "{text}");
         assert!(
@@ -690,7 +698,7 @@ mod render_tests {
     fn tuning_editor_shows_the_typed_value_and_where_s_saves_it() {
         let state = state_on(Tab::Tuning, Scenario::TuningEdit);
 
-        let lines = tuning_lines(&state, 120, 40);
+        let lines = text_lines(&state, 120, 40);
 
         let (_, line) = line_with(&lines, "Change: [60_]");
         assert!(
@@ -716,7 +724,7 @@ mod render_tests {
         ));
         state.tuning.selected = 3;
 
-        let text = tuning_lines(&state, 120, 40).join("\n");
+        let text = text_lines(&state, 120, 40).join("\n");
 
         assert!(
             text.contains("At the next boot this becomes 0 (/etc/sysctl.d/99-zram.conf)."),
@@ -729,7 +737,7 @@ mod render_tests {
         let mut state = state_on(Tab::Tuning, Scenario::NoOverlay);
         state.is_root = false;
 
-        let lines = tuning_lines(&state, 80, 24);
+        let lines = text_lines(&state, 80, 24);
 
         let text = lines.join("\n");
         assert!(text.contains(" vm.swappiness (0 to 200) "), "{text}");
@@ -749,7 +757,7 @@ mod render_tests {
         let mut state = state_on(Tab::Tuning, Scenario::NoOverlay);
         state.tuning.selected = 7;
 
-        let text = tuning_lines(&state, 80, 24).join("\n");
+        let text = text_lines(&state, 80, 24).join("\n");
 
         assert!(text.contains("▶ zswap.max_pool_percent"), "{text}");
     }
