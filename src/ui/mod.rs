@@ -19,7 +19,11 @@ use ratatui::{
 use crate::app::{AppState, Overlay, Tab};
 
 pub fn render(frame: &mut Frame, state: &AppState) {
-    let layout = build_layout(frame.area(), statusbar::height(state, frame.area().width));
+    let area = frame.area();
+    let room = area
+        .height
+        .saturating_sub(TAB_BAR_HEIGHT + 2 * design::OUTER_GAP);
+    let layout = build_layout(area, statusbar::height(state, area.width, room));
 
     render_tabbar(frame, layout[0], state);
 
@@ -48,6 +52,8 @@ fn render_overlay(frame: &mut Frame, content_area: Rect, state: &AppState) {
         }
     }
 }
+
+const TAB_BAR_HEIGHT: u16 = 3;
 
 fn build_layout(area: Rect, status_height: u16) -> Rc<[Rect]> {
     Layout::default()
@@ -404,9 +410,58 @@ mod render_tests {
 
         let lines = text_lines(&state, 80, 24);
 
-        let (tab_row, _) = line_with(&lines, "navigate");
-        let (global_row, _) = line_with(&lines, "q  quit");
-        assert_eq!(global_row, tab_row + 1, "{}", lines.join("\n"));
+        let (tab_row, tab_line) = line_with(&lines, "navigate");
+        let (next_tab_row, _) = line_with(&lines, "Tab  next tab");
+        assert!(tab_line.contains("q  quit"), "{tab_line}");
+        assert_eq!(next_tab_row, tab_row + 1, "{}", lines.join("\n"));
+    }
+
+    #[test]
+    fn narrow_terminals_drop_tab_hints_before_the_global_ones() {
+        let state = state_on(Tab::Devices, Scenario::NoOverlay);
+
+        let text = text_lines(&state, 60, 24).join("\n");
+
+        assert!(text.contains("q  quit"), "{text}");
+        assert!(text.contains("1-3  switch tab"), "{text}");
+    }
+
+    #[test]
+    fn status_message_wraps_instead_of_being_cut_at_120_columns() {
+        let mut state = state_on(Tab::Devices, Scenario::NoOverlay);
+        state.set_error("run with sudo to change swap".to_string());
+
+        let lines = text_lines(&state, 120, 40);
+
+        let (hint_row, _) = line_with(&lines, "navigate");
+        let (error_row, _) = line_with(&lines, "run with sudo to change swap");
+        assert_eq!(error_row, hint_row + 1, "{}", lines.join("\n"));
+    }
+
+    #[test]
+    fn filter_mode_swaps_the_tab_hints() {
+        let state = state_on(Tab::Processes, Scenario::Filter);
+
+        let lines = text_lines(&state, 120, 40);
+
+        let (_, line) = line_with(&lines, "Enter/Esc");
+        assert!(line.contains("Backspace  delete char"), "{line}");
+        assert!(line.contains("q  quit"), "{line}");
+    }
+
+    #[test]
+    fn dynamic_pager_warning_sits_below_the_device_table() {
+        let mut state = state_on(Tab::Devices, Scenario::NoOverlay);
+        state.capabilities.can_swap_on = false;
+
+        let lines = text_lines(&state, 120, 40);
+
+        let (warning_row, _) = line_with(&lines, "Managed by dynamic_pager");
+        assert!(
+            lines[warning_row - 1].starts_with('└'),
+            "{}",
+            lines.join("\n")
+        );
     }
 
     #[test]

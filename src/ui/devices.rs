@@ -42,7 +42,7 @@ fn build_layout(area: Rect, show_warning: bool) -> std::rc::Rc<[Rect]> {
         .split(area)
 }
 
-fn column_header() -> Row<'static> {
+fn header_row() -> Row<'static> {
     Row::new(
         ["Path", "Type", "Total", "Used", "%", "Pri", "Status"]
             .map(|title| Cell::from(title).style(design::column_header())),
@@ -81,7 +81,7 @@ fn render_table(frame: &mut Frame, area: Rect, state: &AppState) {
         .collect();
 
     let table = Table::new(rows, column_widths())
-        .header(column_header())
+        .header(header_row())
         .block(
             Block::default()
                 .borders(Borders::ALL)

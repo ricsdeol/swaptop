@@ -9,6 +9,8 @@ use ratatui::{
 use crate::app::AppState;
 use crate::ui::design;
 
+const CHART_WINDOW_SECS: u32 = 120;
+
 pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
     let layout = build_overview_layout(area);
     render_gauges(frame, layout[0], state);
@@ -143,8 +145,10 @@ fn render_chart(frame: &mut Frame, area: Rect, state: &AppState) {
         format!("-{:.0}s", window)
     };
 
+    let block = chart_block();
+    let inner = block.inner(area);
     let chart = Chart::new(datasets)
-        .block(chart_block())
+        .block(block)
         .x_axis(
             Axis::default()
                 .style(design::dim())
@@ -165,7 +169,6 @@ fn render_chart(frame: &mut Frame, area: Rect, state: &AppState) {
                 ]),
         );
 
-    let inner = chart_block().inner(area);
     frame.render_widget(chart, area);
     if now_secs < window {
         render_collecting_note(frame, inner, now_secs);
@@ -190,9 +193,6 @@ fn render_collecting_note(frame: &mut Frame, inner: Rect, now_secs: f64) {
     );
     frame.render_widget(Paragraph::new(note).style(design::dim()), note_area);
 }
-
-/// Seconds of history the chart shows, and the target of the "collecting" note.
-const CHART_WINDOW_SECS: u32 = 120;
 
 fn chart_block() -> Block<'static> {
     Block::default()
