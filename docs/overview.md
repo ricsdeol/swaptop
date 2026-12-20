@@ -83,7 +83,7 @@ pressure (the biggest growth is a lead, not proof of what causes the pressure):
   tabs, only while the verdict is `watch` or `high`. In `ok` nothing extra is read. When
   the verdict goes back to `ok` the collection stops (a collection still in flight at that
   moment is discarded when it lands). The samples taken before are kept, but only count for
-  a rate when they are less than 5 s before the next one, so a stale sample never becomes a
+  a rate when they are no more than 5 s before the next one, so a stale sample never becomes a
   false rate if the pressure comes back later.
 - **Small terminals:** the row is the first thing to go. It needs a row beyond the minimum
   of the compact layout (16 rows for the tab) and takes one from the chart in the full one,
