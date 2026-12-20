@@ -140,7 +140,7 @@ The Used column and the stored size can differ: Used counts swap slots from
 ## Footer hints
 
 The tab hints (`a activate`, `d deactivate`, `r reset`, `b fstab`, `n new`, `j/k navigate`)
-and the global ones (`q quit`, `Tab next tab`, `1-3 switch tab`) share the status
+and the global ones (`q quit`, `Tab next tab`, `1-4 switch tab`) share the status
 bar. They sit on one line when they fit (120 columns) and wrap to the next line only
 when the width requires it, with no blank line between them.
 
@@ -175,8 +175,9 @@ Deleting only ever removes a regular file; symlinks, directories and devices are
 When the swap file has a line in `/etc/fstab`, the deactivate and delete modal also
 offers to remove it (`[x] also remove its /etc/fstab line`, on by default, and applied
 only when the file is deleted). A line left for a file that is gone makes the next boot
-wait for it. The order is `swapoff`, delete, then the line, and a failure at any step
-says which parts were done.
+wait for it. The order is `swapoff`, the line, then the file: the line goes while the
+path still resolves, and when it cannot be removed the file is kept and the message says
+so. A failure at any step leaves the later ones undone.
 
 ## Reset
 
@@ -301,7 +302,7 @@ fstab would fail at boot.
 
 ### Safety rules of the fstab edit
 
-The full reasoning is in [ADR 0003](adr/0003-fstab-edits-are-line-based-and-atomic.md).
+The full reasoning is in [ADR 0003](adr/0003-editar-o-fstab-uma-linha-por-vez.md).
 
 - Needs root, like every device operation.
 - One line is added at the end or one line is cut. Comments, order and every other byte stay as they were, including a missing final newline.

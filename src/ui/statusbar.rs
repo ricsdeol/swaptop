@@ -10,11 +10,11 @@ use ratatui::{
 
 use crate::actions::OpStatus;
 use crate::app::{AppState, Overlay, Tab};
-use crate::ui::{design, devices, processes};
+use crate::ui::{design, devices, processes, tuning};
 
 pub type Hint = (&'static str, &'static str);
 
-const GLOBAL_HINTS: &[Hint] = &[("q", "quit"), ("Tab", "next tab"), ("1-3", "switch tab")];
+const GLOBAL_HINTS: &[Hint] = &[("q", "quit"), ("Tab", "next tab"), ("1-4", "switch tab")];
 
 const MAX_HINT_ROWS: u16 = 2;
 const HINT_SEPARATOR: &str = "  ";
@@ -97,10 +97,18 @@ fn wrap(chunks: Vec<Chunk>, width: u16) -> Vec<Vec<Span<'static>>> {
 /// global ones, so the status and `q quit` stay visible.
 fn hint_rows(state: &AppState, width: u16, max_rows: u16) -> Vec<Vec<Span<'static>>> {
     let tab_hints = match (state.active_tab, &state.overlay) {
-        (_, overlay) if !matches!(overlay, Overlay::None | Overlay::Filter) => &[][..],
+        (_, overlay)
+            if !matches!(
+                overlay,
+                Overlay::None | Overlay::Filter | Overlay::TuningEdit(_)
+            ) =>
+        {
+            &[][..]
+        }
         (Tab::Overview, _) => &[][..],
         (Tab::Processes, _) => processes::hints(state),
         (Tab::Devices, _) => devices::hints(),
+        (Tab::Tuning, _) => tuning::hints(state),
     };
 
     let max_rows = usize::from(max_rows.clamp(1, MAX_HINT_ROWS));
@@ -162,7 +170,7 @@ mod tests {
             .collect();
         assert_eq!(
             line.trim_end(),
-            " q  quit   Tab  next tab   1-3  switch tab"
+            " q  quit   Tab  next tab   1-4  switch tab"
         );
     }
 }

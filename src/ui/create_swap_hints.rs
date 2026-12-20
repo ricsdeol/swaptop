@@ -16,7 +16,7 @@ const MAX_SPIKE_BUFFER: u64 = 16 * GIB;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
-    Info,
+    Notice,
     Warning,
 }
 
@@ -27,10 +27,10 @@ pub struct Hint {
 }
 
 impl Hint {
-    fn info(text: impl Into<String>) -> Self {
+    fn notice(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
-            severity: Severity::Info,
+            severity: Severity::Notice,
         }
     }
 
@@ -77,7 +77,7 @@ pub fn wizard_hints(
     if matches!(focused, CreateSwapField::Size | CreateSwapField::SizeUnit)
         && let Some(suggestion) = &suggestion
     {
-        notes.push(Hint::info(suggestion.reason.clone()));
+        notes.push(Hint::notice(suggestion.reason.clone()));
     }
 
     WizardHints {
@@ -102,7 +102,7 @@ fn path_hint(path: &str, modal: &CreateSwapModal) -> Option<Hint> {
     }
     match modal.target.exact(path).map(|exact| exact.existing) {
         Some(ExistingTarget::SwapFile) => {
-            return Some(Hint::info("already swap: Create activates it"));
+            return Some(Hint::notice("already swap: Create activates it"));
         }
         Some(ExistingTarget::Other) => return Some(Hint::warning("exists and is not swap")),
         _ => {}
@@ -113,7 +113,7 @@ fn path_hint(path: &str, modal: &CreateSwapModal) -> Option<Hint> {
             .free_bytes
             .map(|bytes| format!("{} free", design::format_bytes(bytes))),
     );
-    (!parts.is_empty()).then(|| Hint::info(parts.join(" · ")))
+    (!parts.is_empty()).then(|| Hint::notice(parts.join(" · ")))
 }
 
 fn size_hint(
@@ -144,7 +144,7 @@ fn size_hint(
     Some(if suggestion.bytes == 0 {
         Hint::warning("no whole GiB fits")
     } else {
-        Hint::info(format!(
+        Hint::notice(format!(
             "suggested: {}",
             design::format_bytes(suggestion.bytes)
         ))
@@ -188,7 +188,7 @@ fn priority_hint(state: &AppState, typed: Option<i32>) -> Option<Hint> {
         .iter()
         .map(|device| format!("{} uses {}", name(device), device.priority))
         .collect();
-    (!uses.is_empty()).then(|| Hint::info(uses.join(", ")))
+    (!uses.is_empty()).then(|| Hint::notice(uses.join(", ")))
 }
 
 fn btrfs_note(inspection: &TargetInspection) -> Option<Hint> {
@@ -196,7 +196,7 @@ fn btrfs_note(inspection: &TargetInspection) -> Option<Hint> {
         return None;
     }
     Some(match inspection.btrfs_nodatacow {
-        Some(true) => Hint::info("btrfs: the directory is nodatacow, as swapon needs."),
+        Some(true) => Hint::notice("btrfs: the directory is nodatacow, as swapon needs."),
         Some(false) => Hint::warning(
             "btrfs: the directory is copy-on-write. swaptop does not run chattr +C: do it on the directory first.",
         ),
@@ -390,7 +390,7 @@ mod tests {
 
         assert_eq!(
             hints(&modal, &state).path,
-            Some(Hint::info("ext4 · 112 GiB free"))
+            Some(Hint::notice("ext4 · 112 GiB free"))
         );
     }
 
@@ -410,7 +410,7 @@ mod tests {
 
         assert_eq!(
             hints(&modal, &state).path,
-            Some(Hint::info("ext4 · 112 GiB free"))
+            Some(Hint::notice("ext4 · 112 GiB free"))
         );
     }
 
@@ -430,7 +430,7 @@ mod tests {
     )]
     #[case::existing_swap(
         TargetInspection { existing: ExistingTarget::SwapFile, ..inspection("/x/swap") },
-        Hint::info("already swap: Create activates it")
+        Hint::notice("already swap: Create activates it")
     )]
     #[case::existing_other(
         TargetInspection { existing: ExistingTarget::Other, ..inspection("/x/swap") },
@@ -438,7 +438,7 @@ mod tests {
     )]
     #[case::only_the_filesystem(
         TargetInspection { free_bytes: None, ..inspection("/x/swap") },
-        Hint::info("ext4")
+        Hint::notice("ext4")
     )]
     fn the_path_hint_reports_what_is_in_the_way(
         #[case] found: TargetInspection,
@@ -457,7 +457,7 @@ mod tests {
 
         assert_eq!(
             hints(&modal, &state).size,
-            Some(Hint::info("suggested: 4 GiB"))
+            Some(Hint::notice("suggested: 4 GiB"))
         );
     }
 
@@ -502,7 +502,7 @@ mod tests {
 
         assert_eq!(
             hints(&modal, &state).priority,
-            Some(Hint::info("zram0 uses 100, nvme0n1p1 uses -1"))
+            Some(Hint::notice("zram0 uses 100, nvme0n1p1 uses -1"))
         );
     }
 
@@ -526,7 +526,7 @@ mod tests {
 
         assert_eq!(
             hints(&modal, &state).priority,
-            Some(Hint::info("zram0 uses 100"))
+            Some(Hint::notice("zram0 uses 100"))
         );
     }
 
@@ -588,7 +588,7 @@ mod tests {
     }
 
     #[rstest]
-    #[case::ready(Some(true), Severity::Info, "nodatacow")]
+    #[case::ready(Some(true), Severity::Notice, "nodatacow")]
     #[case::cow(Some(false), Severity::Warning, "copy-on-write")]
     #[case::unknown(None, Severity::Warning, "could not tell")]
     fn btrfs_gets_a_note_that_says_what_to_do(
@@ -623,7 +623,7 @@ mod tests {
 
         assert_eq!(
             notes,
-            [Hint::info(
+            [Hint::notice(
                 "RAM 30 GiB, zram present: 4 GiB is enough for overflow"
             )]
         );

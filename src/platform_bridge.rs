@@ -97,6 +97,24 @@ impl PlatformBridge {
                     PlatformCommand::PersistNewSwap { path, priority } => {
                         Self::handle_persist_new_swap(&*backend, &action_tx, &path, priority);
                     }
+                    PlatformCommand::LoadTuning => Self::send_tuning(&*backend, &action_tx),
+                    PlatformCommand::ApplyTunables { changes } => {
+                        let failures: Vec<String> = changes
+                            .into_iter()
+                            .filter_map(|change| backend.write_tunable(change).err())
+                            .map(|error| error.to_string())
+                            .collect();
+                        if !failures.is_empty() {
+                            let _ = action_tx.send(Action::SetError(failures.join("; ")));
+                        }
+                        Self::send_tuning(&*backend, &action_tx);
+                    }
+                    PlatformCommand::PersistTunable(change) => {
+                        if let Err(error) = backend.persist_tunable(change) {
+                            let _ = action_tx.send(Action::SetError(error.to_string()));
+                        }
+                        Self::send_tuning(&*backend, &action_tx);
+                    }
                     PlatformCommand::Shutdown => break,
                 }
             }
@@ -148,10 +166,12 @@ impl PlatformBridge {
             } else {
                 vec![]
             };
+            let kernel = backend.kernel_memory_stats();
             Ok(MemSnapshot {
                 timestamp: std::time::Instant::now(),
                 ram,
                 swap,
+                kernel,
                 devices,
                 processes,
                 zswap: backend.zswap_status(),
@@ -191,6 +211,16 @@ impl PlatformBridge {
         }));
     }
 
+    /// Reads the settings again after every change, so the screen shows what the kernel
+    /// holds rather than what was asked for.
+    fn send_tuning(backend: &dyn PlatformProvider, action_tx: &UnboundedSender<Action>) {
+        let action = match backend.read_tuning() {
+            Ok(snapshot) => Action::TuningLoaded(snapshot),
+            Err(error) => Action::SetError(error.to_string()),
+        };
+        let _ = action_tx.send(action);
+    }
+
     fn handle_device_op(
         backend: &mut dyn PlatformProvider,
         action_tx: &UnboundedSender<Action>,
@@ -204,29 +234,18 @@ impl PlatformBridge {
         let result: Result<(), DeviceOpError> = match kind {
             DeviceOpKind::On => backend.swap_on(&path, priority).map_err(Into::into),
             DeviceOpKind::Off => backend.swap_off(&path).map_err(Into::into),
-            DeviceOpKind::OffAndDelete | DeviceOpKind::OffDeleteAndRemoveFstab => backend
-                .check_swap_file_deletable(&path)
-                .and_then(|()| backend.swap_off(&path))
-                .map_err(DeviceOpError::from)
-                .and_then(|()| {
-                    backend
-                        .delete_swap_file(&path)
-                        .map_err(DeviceOpError::DeleteAfterDeactivate)
-                }),
-            DeviceOpKind::DeleteOnly | DeviceOpKind::DeleteAndRemoveFstab => backend
-                .delete_swap_file(&path)
-                .map_err(DeviceOpError::Delete),
+            DeviceOpKind::OffAndDelete => delete_swap_file(backend, &path, Deactivate::Yes, false),
+            DeviceOpKind::OffDeleteAndRemoveFstab => {
+                delete_swap_file(backend, &path, Deactivate::Yes, true)
+            }
+            DeviceOpKind::DeleteOnly => delete_swap_file(backend, &path, Deactivate::No, false),
+            DeviceOpKind::DeleteAndRemoveFstab => {
+                delete_swap_file(backend, &path, Deactivate::No, true)
+            }
             DeviceOpKind::Reset => backend.swap_reset(&path, priority).map_err(Into::into),
             DeviceOpKind::AddToFstab => backend.persist_swap(&path, priority).map_err(Into::into),
             DeviceOpKind::RemoveFromFstab => backend.unpersist_swap(&path).map_err(Into::into),
-        }
-        .and_then(|()| {
-            if kind.removes_boot_entry_after_delete() {
-                remove_boot_entry_of_deleted_file(backend, &path)
-            } else {
-                Ok(())
-            }
-        });
+        };
         backend.invalidate_device_cache();
         let status = match result {
             Ok(_) => OpStatus::Done,
@@ -236,15 +255,42 @@ impl PlatformBridge {
     }
 }
 
-/// The file is gone, so its line would only fail the next boot. A line that is already gone is fine.
-fn remove_boot_entry_of_deleted_file(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Deactivate {
+    Yes,
+    No,
+}
+
+/// Deletes a swap file, deactivating it first when asked. When its fstab line goes too, it goes
+/// before the file does: afterwards the path no longer resolves, a line written through a
+/// symlink would not be found, and one left behind makes the next boot wait for a file that is gone.
+/// A failure at any step leaves the later ones undone, and says which.
+fn delete_swap_file(
     backend: &dyn PlatformProvider,
     path: &Path,
+    deactivate: Deactivate,
+    forget_boot_entry: bool,
 ) -> Result<(), DeviceOpError> {
-    match backend.unpersist_swap(path) {
-        Err(PlatformError::Fstab(FstabRefusal::NotPersisted)) => Ok(()),
-        result => result.map_err(DeviceOpError::BootEntryAfterDelete),
+    let deactivated = deactivate == Deactivate::Yes;
+    let check = backend.check_swap_file_deletable(path);
+    if deactivated {
+        check.and_then(|()| backend.swap_off(path))?;
+    } else {
+        check.map_err(DeviceOpError::Delete)?;
     }
+    if forget_boot_entry {
+        match backend.unpersist_swap(path) {
+            Err(PlatformError::Fstab(FstabRefusal::NotPersisted)) => {}
+            result => result.map_err(DeviceOpError::BootEntryKept)?,
+        }
+    }
+    backend.delete_swap_file(path).map_err(|error| {
+        if deactivated {
+            DeviceOpError::DeleteAfterDeactivate(error)
+        } else {
+            DeviceOpError::Delete(error)
+        }
+    })
 }
 
 /// The create-swap jobs the bridge started, each on its own thread, and the token that
@@ -306,8 +352,8 @@ enum DeviceOpError {
     Delete(#[source] PlatformError),
     #[error("deactivated; delete failed: {0}")]
     DeleteAfterDeactivate(#[source] PlatformError),
-    #[error("file deleted; its /etc/fstab line stays: {0}")]
-    BootEntryAfterDelete(#[source] PlatformError),
+    #[error("/etc/fstab line not removed, file kept: {0}")]
+    BootEntryKept(#[source] PlatformError),
 }
 
 #[cfg(test)]
@@ -315,7 +361,8 @@ mod tests {
     use super::*;
     use crate::platform::{
         Capabilities, CreateSwapJob, CreateSwapPlan, CreateSwapProgress, CreateSwapRequest,
-        PlatformProvider, ProcessRow, StepId, StepStatus, SwapDevice, SwapInfo, SwapPriority,
+        KernelMemoryStats, PlatformProvider, ProcessRow, StepId, StepStatus, SwapDevice, SwapInfo,
+        SwapPriority, TunableChange, TunableId, TuningSnapshot, VmCounters,
     };
     use crate::test_support::TempDir;
     use rstest::rstest;
@@ -329,6 +376,7 @@ mod tests {
         swap: SwapInfo,
         devices: Vec<SwapDevice>,
         processes: Vec<ProcessRow>,
+        kernel: KernelMemoryStats,
         zswap: Option<crate::platform::ZswapStatus>,
         fail: bool,
         fail_swap_off: bool,
@@ -343,6 +391,9 @@ mod tests {
         create_swap_requests: Arc<Mutex<Vec<CreateSwapRequest>>>,
         refuse_deletion: bool,
         delete_calls: Arc<Mutex<Vec<PathBuf>>>,
+        tunable_writes: Arc<Mutex<Vec<TunableChange>>>,
+        persisted_tunables: Arc<Mutex<Vec<TunableChange>>>,
+        refused_tunable: Option<TunableId>,
     }
 
     type SwapOnCall = (PathBuf, Option<i16>);
@@ -353,6 +404,7 @@ mod tests {
                 ram: SwapInfo::new(16_000_000, 8_000_000),
                 swap: SwapInfo::new(4_000_000, 1_000_000),
                 devices: vec![],
+                kernel: KernelMemoryStats::default(),
                 processes: vec![ProcessRow {
                     pid: 1,
                     name: "init".into(),
@@ -379,6 +431,17 @@ mod tests {
                 create_swap_requests: Arc::default(),
                 refuse_deletion: false,
                 delete_calls: Arc::default(),
+                tunable_writes: Arc::default(),
+                persisted_tunables: Arc::default(),
+                refused_tunable: None,
+            }
+        }
+
+        /// Refuses writes and saves of one setting, as a kernel without it would.
+        fn refusing_tunable(id: TunableId) -> Self {
+            Self {
+                refused_tunable: Some(id),
+                ..Self::healthy()
             }
         }
 
@@ -451,6 +514,9 @@ mod tests {
             self.cgroup_requests.lock().unwrap().push(include_cgroups);
             Ok(self.processes.clone())
         }
+        fn kernel_memory_stats(&self) -> KernelMemoryStats {
+            self.kernel.clone()
+        }
         fn swap_on(&self, device: &Path, priority: Option<i16>) -> crate::platform::Result<()> {
             self.swap_on_calls
                 .lock()
@@ -492,6 +558,23 @@ mod tests {
                 can_swap_on: true,
                 has_per_process: true,
             }
+        }
+        fn read_tuning(&self) -> crate::platform::Result<TuningSnapshot> {
+            Ok(TuningSnapshot::default())
+        }
+        fn write_tunable(&self, change: TunableChange) -> crate::platform::Result<()> {
+            if self.refused_tunable == Some(change.id) {
+                return Err(io::Error::other("mock tunable error").into());
+            }
+            self.tunable_writes.lock().unwrap().push(change);
+            Ok(())
+        }
+        fn persist_tunable(&self, change: TunableChange) -> crate::platform::Result<()> {
+            if self.refused_tunable == Some(change.id) {
+                return Err(io::Error::other("mock save error").into());
+            }
+            self.persisted_tunables.lock().unwrap().push(change);
+            Ok(())
         }
         fn invalidate_device_cache(&self) {
             self.cache_invalidations.fetch_add(1, Ordering::SeqCst);
@@ -631,6 +714,41 @@ mod tests {
         let action = recv_action(&mut action_rx);
         if let Action::UpdateSnapshot(snapshot) = action {
             assert_eq!(snapshot.processes.len(), 1);
+        } else {
+            panic!("expected UpdateSnapshot");
+        }
+    }
+
+    #[test]
+    fn collect_forwards_the_kernel_memory_stats() {
+        let kernel = KernelMemoryStats {
+            available: Some(123),
+            counters: Some(VmCounters {
+                swap_in: 1,
+                swap_out: 2,
+                major_faults: 3,
+            }),
+            page_size: 16384,
+            ..KernelMemoryStats::default()
+        };
+        let backend = MockBackend {
+            kernel: kernel.clone(),
+            ..MockBackend::healthy()
+        };
+        let (action_tx, mut action_rx) = tokio::sync::mpsc::unbounded_channel();
+        let bridge = PlatformBridge::spawn_with_backend(Box::new(backend), action_tx);
+        bridge
+            .send(PlatformCommand::Collect {
+                include_processes: false,
+                include_cgroups: false,
+            })
+            .unwrap();
+        bridge.send(PlatformCommand::Shutdown).unwrap();
+        drop(bridge);
+        let _started = recv_action(&mut action_rx);
+        let action = recv_action(&mut action_rx);
+        if let Action::UpdateSnapshot(snapshot) = action {
+            assert_eq!(snapshot.kernel, kernel);
         } else {
             panic!("expected UpdateSnapshot");
         }
@@ -1495,7 +1613,7 @@ mod tests {
         }
 
         #[test]
-        fn deactivating_deleting_and_cleaning_fstab_run_in_that_order() {
+        fn deactivating_cleaning_fstab_and_deleting_run_in_that_order() {
             let (status, events) = run_op(
                 BootBackend::new(),
                 DeviceOpKind::OffDeleteAndRemoveFstab,
@@ -1507,8 +1625,8 @@ mod tests {
                 events,
                 [
                     "swapoff /swapfile",
-                    "delete /swapfile",
-                    "unpersist /swapfile"
+                    "unpersist /swapfile",
+                    "delete /swapfile"
                 ]
             );
         }
@@ -1519,7 +1637,7 @@ mod tests {
                 run_op(BootBackend::new(), DeviceOpKind::DeleteAndRemoveFstab, None);
 
             assert_eq!(status, OpStatus::Done);
-            assert_eq!(events, ["delete /swapfile", "unpersist /swapfile"]);
+            assert_eq!(events, ["unpersist /swapfile", "delete /swapfile"]);
         }
 
         #[test]
@@ -1548,18 +1666,19 @@ mod tests {
         }
 
         #[test]
-        fn a_line_that_cannot_be_removed_after_the_delete_is_reported() {
+        fn a_line_that_cannot_be_removed_keeps_the_file_and_says_so() {
             let backend = BootBackend {
                 unpersist_result: || Err(FstabRefusal::Ambiguous { count: 2 }.into()),
                 ..BootBackend::new()
             };
 
-            let (status, _) = run_op(backend, DeviceOpKind::DeleteAndRemoveFstab, None);
+            let (status, events) = run_op(backend, DeviceOpKind::DeleteAndRemoveFstab, None);
 
+            assert!(events.iter().all(|event| !event.starts_with("delete")));
             assert_eq!(
                 status,
                 OpStatus::Error(
-                    "file deleted; its /etc/fstab line stays: 2 lines of /etc/fstab match this device; remove them by hand"
+                    "/etc/fstab line not removed, file kept: 2 lines of /etc/fstab match this device; remove them by hand"
                         .to_string()
                 )
             );
@@ -1700,5 +1819,140 @@ mod tests {
                     .all(|action| !matches!(action, Action::UpdateBootOrigins(_)))
             );
         }
+    }
+
+    fn change(id: TunableId, value: i64) -> TunableChange {
+        TunableChange { id, value }
+    }
+
+    fn drain(
+        bridge: PlatformBridge,
+        action_rx: &mut tokio::sync::mpsc::UnboundedReceiver<Action>,
+    ) -> Vec<Action> {
+        bridge.shutdown();
+        std::iter::from_fn(|| action_rx.try_recv().ok()).collect()
+    }
+
+    #[test]
+    fn load_tuning_sends_the_snapshot() {
+        let (action_tx, mut action_rx) = tokio::sync::mpsc::unbounded_channel();
+        let bridge =
+            PlatformBridge::spawn_with_backend(Box::new(MockBackend::healthy()), action_tx);
+        bridge.send(PlatformCommand::LoadTuning).unwrap();
+
+        let actions = drain(bridge, &mut action_rx);
+
+        assert!(
+            matches!(actions.as_slice(), [Action::TuningLoaded(_)]),
+            "{actions:?}"
+        );
+    }
+
+    #[test]
+    fn unsupported_platforms_report_why_tuning_is_empty() {
+        let (action_tx, mut action_rx) = tokio::sync::mpsc::unbounded_channel();
+        let backend = crate::platform::unsupported::UnsupportedBackend::new("no", true);
+        let bridge = PlatformBridge::spawn_with_backend(Box::new(backend), action_tx);
+        bridge.send(PlatformCommand::LoadTuning).unwrap();
+
+        let actions = drain(bridge, &mut action_rx);
+
+        assert!(
+            matches!(actions.as_slice(), [Action::SetError(message)] if message == "kernel tuning is not supported on this platform"),
+            "{actions:?}"
+        );
+    }
+
+    #[test]
+    fn applying_changes_writes_each_one_then_reloads() {
+        let (action_tx, mut action_rx) = tokio::sync::mpsc::unbounded_channel();
+        let backend = MockBackend::healthy();
+        let writes = backend.tunable_writes.clone();
+        let bridge = PlatformBridge::spawn_with_backend(Box::new(backend), action_tx);
+        let changes = vec![
+            change(TunableId::Swappiness, 10),
+            change(TunableId::PageCluster, 0),
+        ];
+        bridge
+            .send(PlatformCommand::ApplyTunables {
+                changes: changes.clone(),
+            })
+            .unwrap();
+
+        let actions = drain(bridge, &mut action_rx);
+
+        assert_eq!(*writes.lock().unwrap(), changes);
+        assert!(
+            matches!(actions.as_slice(), [Action::TuningLoaded(_)]),
+            "{actions:?}"
+        );
+    }
+
+    #[test]
+    fn a_refused_change_reports_the_error_and_still_applies_the_others() {
+        let (action_tx, mut action_rx) = tokio::sync::mpsc::unbounded_channel();
+        let backend = MockBackend::refusing_tunable(TunableId::Swappiness);
+        let writes = backend.tunable_writes.clone();
+        let bridge = PlatformBridge::spawn_with_backend(Box::new(backend), action_tx);
+        bridge
+            .send(PlatformCommand::ApplyTunables {
+                changes: vec![
+                    change(TunableId::Swappiness, 10),
+                    change(TunableId::PageCluster, 0),
+                ],
+            })
+            .unwrap();
+
+        let actions = drain(bridge, &mut action_rx);
+
+        assert_eq!(*writes.lock().unwrap(), [change(TunableId::PageCluster, 0)]);
+        assert!(
+            matches!(actions.as_slice(), [Action::SetError(message), Action::TuningLoaded(_)] if message.contains("mock tunable error")),
+            "{actions:?}"
+        );
+    }
+
+    #[test]
+    fn persisting_saves_the_change_without_applying_it_and_reloads() {
+        let (action_tx, mut action_rx) = tokio::sync::mpsc::unbounded_channel();
+        let backend = MockBackend::healthy();
+        let writes = backend.tunable_writes.clone();
+        let saved = backend.persisted_tunables.clone();
+        let bridge = PlatformBridge::spawn_with_backend(Box::new(backend), action_tx);
+        bridge
+            .send(PlatformCommand::PersistTunable(change(
+                TunableId::Swappiness,
+                10,
+            )))
+            .unwrap();
+
+        let actions = drain(bridge, &mut action_rx);
+
+        assert_eq!(*saved.lock().unwrap(), [change(TunableId::Swappiness, 10)]);
+        assert!(writes.lock().unwrap().is_empty());
+        assert!(
+            matches!(actions.as_slice(), [Action::TuningLoaded(_)]),
+            "{actions:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_save_reports_the_error_before_the_reload() {
+        let (action_tx, mut action_rx) = tokio::sync::mpsc::unbounded_channel();
+        let backend = MockBackend::refusing_tunable(TunableId::Swappiness);
+        let bridge = PlatformBridge::spawn_with_backend(Box::new(backend), action_tx);
+        bridge
+            .send(PlatformCommand::PersistTunable(change(
+                TunableId::Swappiness,
+                10,
+            )))
+            .unwrap();
+
+        let actions = drain(bridge, &mut action_rx);
+
+        assert!(
+            matches!(actions.as_slice(), [Action::SetError(message), Action::TuningLoaded(_)] if message.contains("mock save error")),
+            "{actions:?}"
+        );
     }
 }

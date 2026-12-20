@@ -8,6 +8,7 @@ pub mod path_completions;
 #[cfg(target_os = "linux")]
 pub(crate) mod swap_discovery;
 pub mod swap_target;
+pub mod tuning;
 pub mod types;
 #[cfg(any(not(target_os = "linux"), test))]
 pub mod unsupported;
@@ -15,6 +16,7 @@ pub mod unsupported;
 pub use boot::{BootOrigin, BootOrigins};
 pub use error::{PlatformError, Result};
 pub use swap_target::{ExistingTarget, TargetInspection, required_space};
+pub use tuning::{TunableChange, TunableId, TuningSnapshot};
 pub use types::*;
 
 use std::path::Path;
@@ -33,10 +35,17 @@ pub fn running_as_root() -> bool {
 pub type CreateSwapJob =
     Box<dyn FnOnce(&CancellationToken, &mut dyn FnMut(CreateSwapProgress)) + Send>;
 
+const TUNING_UNSUPPORTED: &str = "kernel tuning is not supported on this platform";
+
 pub trait PlatformProvider: Send + Sync {
     fn system_swap(&mut self) -> Result<SwapInfo>;
     fn system_ram(&mut self) -> Result<SwapInfo>;
     fn swap_devices(&mut self) -> Result<Vec<SwapDevice>>;
+    /// Figures a platform may lack; the default reports none of them. Linux reads `available`
+    /// from the memory refresh of the last `system_ram` call, so call that first.
+    fn kernel_memory_stats(&self) -> KernelMemoryStats {
+        KernelMemoryStats::default()
+    }
     /// `None` when the zswap module is absent. Never an error: a collection must not fail on it.
     fn zswap_status(&mut self) -> Option<ZswapStatus> {
         None
@@ -85,6 +94,18 @@ pub trait PlatformProvider: Send + Sync {
     /// Facts about the place a swap file typed in the wizard would go.
     fn inspect_swap_target(&self, path: &str) -> TargetInspection {
         TargetInspection::unknown(path.to_string())
+    }
+    /// The live value and the boot-time source of every tunable memory setting.
+    fn read_tuning(&self) -> Result<TuningSnapshot> {
+        Err(PlatformError::Unsupported(TUNING_UNSUPPORTED))
+    }
+    /// Applies a change to the running kernel; the value is checked against the setting's range.
+    fn write_tunable(&self, _change: TunableChange) -> Result<()> {
+        Err(PlatformError::Unsupported(TUNING_UNSUPPORTED))
+    }
+    /// Saves a change where the next boot picks it up, without touching the running kernel.
+    fn persist_tunable(&self, _change: TunableChange) -> Result<()> {
+        Err(PlatformError::Unsupported(TUNING_UNSUPPORTED))
     }
     /// Drops any cached device discovery so the next `swap_devices` sees the current system.
     fn invalidate_device_cache(&self) {}

@@ -225,10 +225,11 @@ fn status_cell<'a>(device: &crate::platform::SwapDevice, state: &AppState) -> Ce
 
 fn boot_cell<'a>(device: &SwapDevice, state: &AppState) -> Cell<'a> {
     match state.boot_status(device) {
-        BootStatus::From(origin @ BootOrigin::Fstab { .. }) => {
-            Cell::from(origin.label()).style(design::success())
+        BootStatus::From(BootOrigin::Fstab { .. }) => {
+            Cell::from(FSTAB_LABEL).style(design::success())
         }
-        BootStatus::From(origin) => Cell::from(origin.label()),
+        BootStatus::From(BootOrigin::ZramGenerator) => Cell::from(ZRAM_GENERATOR_LABEL),
+        BootStatus::From(BootOrigin::SystemdUnit { .. }) => Cell::from(SYSTEMD_LABEL),
         BootStatus::Lost => Cell::from(LOST_LABEL).style(design::danger()),
         BootStatus::Unknown | BootStatus::NotListed => {
             Cell::from(NOT_AVAILABLE).style(design::dim())
@@ -236,6 +237,9 @@ fn boot_cell<'a>(device: &SwapDevice, state: &AppState) -> Cell<'a> {
     }
 }
 
+const FSTAB_LABEL: &str = "fstab ✓";
+const ZRAM_GENERATOR_LABEL: &str = "zram-gen";
+const SYSTEMD_LABEL: &str = "systemd";
 const LOST_LABEL: &str = "✗ lost";
 
 fn column_widths(columns: Columns) -> Vec<Constraint> {

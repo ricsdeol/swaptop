@@ -8,7 +8,8 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 pub const SYSTEM_FSTAB: &str = "/etc/fstab";
-/// Where the first change of a session saves the file as it was.
+/// Appended to the path of the fstab: where the first change of a session saves the file as it was.
+pub const BACKUP_SUFFIX: &str = ".swaptop.bak";
 pub const SYSTEM_FSTAB_BACKUP: &str = "/etc/fstab.swaptop.bak";
 
 const NEWLINE: u8 = b'\n';
@@ -414,6 +415,14 @@ mod tests {
         let entries = parse(line.as_bytes());
 
         assert_eq!(entries[0].spec, FsSpec::Path("/mnt/my disk/swap".into()));
+    }
+
+    #[test]
+    fn the_backup_of_the_system_fstab_is_the_path_with_the_suffix() {
+        assert_eq!(
+            format!("{SYSTEM_FSTAB}{BACKUP_SUFFIX}"),
+            SYSTEM_FSTAB_BACKUP
+        );
     }
 
     #[test]

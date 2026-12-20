@@ -8,9 +8,12 @@ use crate::create_swap::CreateSwapModal;
 use crate::platform::{BootOrigins, Capabilities, ProcessRow, SwapDevice, SwapInfo, ZswapStatus};
 
 pub use boot::BootStatus;
+pub use memory_health::MemoryHealth;
 pub use overflow::{Overflow, find_overflow};
 pub use process_groups::{GroupBy, ProcessGroup, ProcessSummary};
+pub use tuning::TuningState;
 pub use usage_history::UsageHistory;
+pub use verdict::Verdict;
 
 use process_groups::{RowLayout, VisibleRow};
 
@@ -19,6 +22,7 @@ pub enum Tab {
     Overview,
     Processes,
     Devices,
+    Tuning,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +50,8 @@ pub enum Overlay {
         pid: u32,
         confirm_kill: bool,
     },
+    /// The value being typed for the selected setting of the Tuning tab.
+    TuningEdit(String),
 }
 
 /// The device operation the bridge is running, or the last one it finished.
@@ -79,12 +85,16 @@ pub struct ProcessHistory {
 pub struct MemoryUsage {
     pub ram: SwapInfo,
     pub swap: SwapInfo,
+    /// RAM available to applications without swapping, in bytes.
+    pub available: Option<u64>,
 }
 
 pub struct AppState {
     pub active_tab: Tab,
     pub ram_history: UsageHistory,
     pub swap_history: UsageHistory,
+    pub health: MemoryHealth,
+    pub verdict: Option<Verdict>,
     pub max_history: usize,
     pub current: Option<MemoryUsage>,
     pub devices: Vec<SwapDevice>,
@@ -117,6 +127,7 @@ pub struct AppState {
     filter_text: String,
     pub overlay: Overlay,
     pub is_root: bool,
+    pub tuning: TuningState,
     pub collect_in_progress: bool,
     pub last_collect_completed: Instant,
     pub process_history: HashMap<u32, ProcessHistory>,
@@ -129,6 +140,8 @@ impl AppState {
             active_tab: Tab::Overview,
             ram_history: UsageHistory::default(),
             swap_history: UsageHistory::default(),
+            health: MemoryHealth::default(),
+            verdict: None,
             max_history: 3600,
             current: None,
             devices: Vec::new(),
@@ -153,6 +166,7 @@ impl AppState {
             filter_text: String::new(),
             overlay: Overlay::None,
             is_root,
+            tuning: TuningState::default(),
             collect_in_progress: false,
             last_collect_completed: Instant::now(),
             process_history: HashMap::new(),
@@ -374,6 +388,7 @@ impl AppState {
     pub fn handle_action(&mut self, action: Action) -> Option<PlatformCommand> {
         // Even a Tick that changes nothing moves the on-screen clocks forward.
         self.needs_redraw = true;
+        let previous_tab = self.active_tab;
         match action {
             Action::Tick => return self.handle_tick(),
             Action::ExecuteDeviceOp(request) => {
@@ -384,6 +399,9 @@ impl AppState {
                 return self.handle_create_swap_progress(progress);
             }
             Action::KillProcess { pid } => return Some(PlatformCommand::KillProcess { pid }),
+            Action::TuningEditSubmit => return self.handle_tuning_edit_submit(),
+            Action::TuningPersist => return self.handle_tuning_persist(),
+            Action::TuningUndo => return self.handle_tuning_undo(),
             Action::CycleProcessGrouping => return self.handle_cycle_process_grouping(),
             Action::RequestPathCompletions(partial) => {
                 return Some(PlatformCommand::ListPathCompletions { partial });
@@ -393,14 +411,16 @@ impl AppState {
                 self.active_tab = match self.active_tab {
                     Tab::Overview => Tab::Processes,
                     Tab::Processes => Tab::Devices,
-                    Tab::Devices => Tab::Overview,
+                    Tab::Devices => Tab::Tuning,
+                    Tab::Tuning => Tab::Overview,
                 };
             }
             Action::PrevTab => {
                 self.active_tab = match self.active_tab {
-                    Tab::Overview => Tab::Devices,
+                    Tab::Overview => Tab::Tuning,
                     Tab::Processes => Tab::Overview,
                     Tab::Devices => Tab::Processes,
+                    Tab::Tuning => Tab::Devices,
                 };
             }
             Action::SelectTab(tab) => self.active_tab = tab,
@@ -458,24 +478,35 @@ impl AppState {
             Action::CreateSwapTargetInspected(inspection) => {
                 self.handle_create_swap_target_inspected(inspection);
             }
+            Action::TuningLoaded(snapshot) => self.handle_tuning_loaded(snapshot),
+            Action::TuningUp => self.handle_tuning_up(),
+            Action::TuningDown => self.handle_tuning_down(),
+            Action::TuningStartEdit => self.handle_tuning_start_edit(),
+            Action::TuningEditChar(character) => self.handle_tuning_edit_char(character),
+            Action::TuningEditBackspace => self.handle_tuning_edit_backspace(),
+            Action::TuningEditCancel => self.handle_tuning_edit_cancel(),
         }
-        None
+        (self.active_tab == Tab::Tuning && previous_tab != Tab::Tuning)
+            .then_some(PlatformCommand::LoadTuning)
     }
 }
 
 mod boot;
 mod create_swap;
 mod devices;
+pub(crate) mod memory_health;
 mod overflow;
 mod process_groups;
 mod processes;
 mod snapshot;
+mod tuning;
 mod usage_history;
+pub(crate) mod verdict;
 
 #[cfg(test)]
 pub(crate) mod test_helpers {
     use super::*;
-    use crate::platform::{MemSnapshot, SwapKind};
+    use crate::platform::{MemSnapshot, SwapKind, TunableId, TuningSnapshot};
 
     pub fn make_caps() -> Capabilities {
         Capabilities {
@@ -489,6 +520,7 @@ pub(crate) mod test_helpers {
             timestamp: Instant::now(),
             ram: SwapInfo::new(16 * 1024 * 1024 * 1024, 8 * 1024 * 1024 * 1024),
             swap: SwapInfo::new(4 * 1024 * 1024 * 1024, 1024 * 1024 * 1024),
+            kernel: Default::default(),
             devices: vec![],
             processes: vec![],
             zswap: None,
@@ -505,6 +537,69 @@ pub(crate) mod test_helpers {
             active: true,
             compressed: None,
         }
+    }
+
+    /// The readings of a zram machine: swappiness 60 with nothing persisted, page-cluster 0
+    /// from a sysctl.d file, zswap off and enabled on the kernel command line.
+    pub fn make_tuning_snapshot() -> TuningSnapshot {
+        use crate::platform::tuning::{Persisted, PersistedOrigin, TunableReading};
+        let reading = |current: Option<&str>, persisted: Option<Persisted>| TunableReading {
+            current: current.map(str::to_string),
+            persisted,
+        };
+        let from_file = |value: &str| Persisted {
+            origin: PersistedOrigin::File("/etc/sysctl.d/99-zram.conf".into()),
+            value: value.to_string(),
+        };
+        TuningSnapshot::new(
+            [
+                (TunableId::Swappiness, reading(Some("60"), None)),
+                (TunableId::VfsCachePressure, reading(Some("100"), None)),
+                (
+                    TunableId::WatermarkScaleFactor,
+                    reading(Some("125"), Some(from_file("125"))),
+                ),
+                (
+                    TunableId::PageCluster,
+                    reading(Some("0"), Some(from_file("0"))),
+                ),
+                (TunableId::MinFreeKbytes, reading(None, None)),
+                (
+                    TunableId::ZswapEnabled,
+                    reading(
+                        Some("N"),
+                        Some(Persisted {
+                            origin: PersistedOrigin::KernelCmdline,
+                            value: "1".to_string(),
+                        }),
+                    ),
+                ),
+                (TunableId::ZswapCompressor, reading(Some("zstd"), None)),
+                (TunableId::ZswapMaxPoolPercent, reading(Some("20"), None)),
+            ]
+            .into(),
+        )
+    }
+
+    /// `make_tuning_snapshot` with one setting's live value replaced.
+    pub fn make_tuning_snapshot_with(id: TunableId, value: &str) -> TuningSnapshot {
+        use crate::platform::tuning::TunableReading;
+        let base = make_tuning_snapshot();
+        TuningSnapshot::new(
+            TunableId::ALL
+                .into_iter()
+                .map(|each| {
+                    let mut reading = base.reading(each).cloned().unwrap_or_default();
+                    if each == id {
+                        reading = TunableReading {
+                            current: Some(value.to_string()),
+                            ..reading
+                        };
+                    }
+                    (each, reading)
+                })
+                .collect(),
+        )
     }
 
     pub fn make_process(pid: u32, name: &str, swap: u64) -> ProcessRow {
@@ -544,12 +639,16 @@ mod tests {
         state.handle_action(Action::NextTab);
         assert_eq!(state.active_tab, Tab::Devices);
         state.handle_action(Action::NextTab);
+        assert_eq!(state.active_tab, Tab::Tuning);
+        state.handle_action(Action::NextTab);
         assert_eq!(state.active_tab, Tab::Overview);
     }
 
     #[test]
     fn prev_tab_wraps_backward_from_overview() {
         let mut state = AppState::new(make_caps(), false);
+        state.handle_action(Action::PrevTab);
+        assert_eq!(state.active_tab, Tab::Tuning);
         state.handle_action(Action::PrevTab);
         assert_eq!(state.active_tab, Tab::Devices);
     }
@@ -662,6 +761,7 @@ mod tests {
     #[case::overview(Tab::Overview, false)]
     #[case::processes(Tab::Processes, true)]
     #[case::devices(Tab::Devices, false)]
+    #[case::tuning(Tab::Tuning, false)]
     fn tick_collects_processes_only_on_the_processes_tab(
         #[case] tab: Tab,
         #[case] include_processes: bool,

@@ -2,6 +2,8 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 
+use crate::app::verdict::PressureLevel;
+
 /// Vertical gap between the main chrome sections (tab bar ↕ content ↕ status bar).
 /// Must be ≥ 2 so that INNER_GAP = OUTER_GAP / 2 ≥ 1.
 pub const OUTER_GAP: u16 = 2;
@@ -72,6 +74,31 @@ pub fn overlap_series() -> Style {
     Style::default().fg(Color::White)
 }
 
+/// Verdict text and the pressure badge for each level.
+pub fn pressure_level(level: PressureLevel) -> Style {
+    match level {
+        PressureLevel::Ok => success(),
+        PressureLevel::Watch => warning_strong(),
+        PressureLevel::High => danger_strong(),
+    }
+}
+
+/// A metric value against its watch and high thresholds, both inclusive.
+pub fn threshold(value: f64, watch: f64, high: f64) -> Style {
+    if value >= high {
+        danger()
+    } else if value >= watch {
+        warning()
+    } else {
+        success()
+    }
+}
+
+/// Bars of the pressure and swap-activity sparklines.
+pub fn sparkline() -> Style {
+    highlight()
+}
+
 /// The number in front of a tab name.
 pub fn tab_index() -> Style {
     warning_strong()
@@ -88,6 +115,15 @@ pub fn colored(color: Color) -> Style {
 
 /// Executable path next to a process name.
 pub fn exe_path(row_selected: bool) -> Style {
+    if row_selected {
+        colored(Color::Gray)
+    } else {
+        dim()
+    }
+}
+
+/// Secondary text inside a table cell: the plain dim colour would vanish on the selected row.
+pub fn dim_in_row(row_selected: bool) -> Style {
     if row_selected {
         colored(Color::Gray)
     } else {

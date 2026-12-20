@@ -1,17 +1,16 @@
 //! Changes to the real fstab file. The edit itself is `platform::fstab`; this is the part
 //! that touches the disk, and it never leaves a half-written `/etc/fstab` behind.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::fs;
+use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::platform::fstab::{self, DeviceKey, FstabRefusal, Resolver};
+use super::atomic_write::{self, Owner};
+use crate::platform::fstab::{self, BACKUP_SUFFIX, DeviceKey, FstabRefusal, Resolver};
 use crate::platform::{PlatformError, Result};
 
-const BACKUP_SUFFIX: &str = ".swaptop.bak";
-const PRIVATE_MODE: u32 = 0o600;
 const PERMISSION_BITS: u32 = 0o7777;
 
 pub(super) struct FstabFile {
@@ -81,62 +80,18 @@ impl FstabFile {
     }
 }
 
-/// Writes to a temporary file next to `target` and renames it over, so a reader sees the
-/// old content or the new one. Owner and permission bits are copied from `original`.
+/// Owner and permission bits are copied from `original`.
 fn write_atomically(target: &Path, content: &[u8], original: &fs::Metadata) -> io::Result<()> {
-    let directory = target.parent().unwrap_or(Path::new("/"));
-    let file_name = target
-        .file_name()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?;
-    let mut temporary_name = std::ffi::OsString::from(".");
-    temporary_name.push(file_name);
-    temporary_name.push(format!(".swaptop-{}.tmp", std::process::id()));
-    let temporary_path = directory.join(temporary_name);
-
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(PRIVATE_MODE)
-        .custom_flags(nix::libc::O_NOFOLLOW)
-        .open(&temporary_path)?;
-    let temporary = TemporaryFile::new(temporary_path);
-    file.write_all(content)?;
-    std::os::unix::fs::fchown(&file, Some(original.uid()), Some(original.gid()))?;
-    file.set_permissions(fs::Permissions::from_mode(
+    let owner = Owner {
+        user_id: original.uid(),
+        group_id: original.gid(),
+    };
+    atomic_write::replace(
+        target,
+        content,
         original.mode() & PERMISSION_BITS,
-    ))?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&temporary.path, target)?;
-    temporary.disarm();
-    File::open(directory)?.sync_all()
-}
-
-/// Removes the temporary file unless the rename took it.
-struct TemporaryFile {
-    path: PathBuf,
-    armed: AtomicBool,
-}
-
-impl TemporaryFile {
-    fn new(path: PathBuf) -> Self {
-        Self {
-            path,
-            armed: AtomicBool::new(true),
-        }
-    }
-
-    fn disarm(&self) {
-        self.armed.store(false, Ordering::Release);
-    }
-}
-
-impl Drop for TemporaryFile {
-    fn drop(&mut self) {
-        if self.armed.load(Ordering::Acquire) {
-            let _ = fs::remove_file(&self.path);
-        }
-    }
+        Some(owner),
+    )
 }
 
 #[cfg(test)]
@@ -144,6 +99,7 @@ mod tests {
     use super::*;
     use crate::platform::fstab::FsSpec;
     use crate::test_support::TempDir;
+    use std::os::unix::fs::PermissionsExt;
 
     const ORIGINAL: &str = "# comment\n/dev/sda1 / ext4 defaults 0 1\n";
 
@@ -291,16 +247,15 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_write_leaves_no_temporary_file() {
+    fn a_failed_write_leaves_the_directory_as_it_was() {
         let directory = TempDir::new();
         let file = fstab_in(&directory);
-        let temporary = directory.join(&format!(".fstab.swaptop-{}.tmp", std::process::id()));
-        fs::write(&temporary, "in the way").unwrap();
+        fs::create_dir(file.backup_path()).unwrap();
 
         let result = file.add(&device("/swap1"), None, &nothing_resolves);
 
         assert!(matches!(result, Err(PlatformError::FstabIo { .. })));
         assert_eq!(read(file.path()), ORIGINAL);
-        assert_eq!(read(&temporary), "in the way");
+        assert_eq!(names_in(&directory), ["fstab", "fstab.swaptop.bak"]);
     }
 }

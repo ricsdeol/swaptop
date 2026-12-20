@@ -14,16 +14,5 @@ pub enum BootOrigin {
     },
 }
 
-impl BootOrigin {
-    /// The cell of the Boot column.
-    pub fn label(&self) -> &'static str {
-        match self {
-            Self::Fstab { .. } => "fstab ✓",
-            Self::ZramGenerator => "zram-gen",
-            Self::SystemdUnit { .. } => "systemd",
-        }
-    }
-}
-
 /// The boot origin of each device by path; a device with no entry has none.
 pub type BootOrigins = HashMap<PathBuf, BootOrigin>;

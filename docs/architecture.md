@@ -7,11 +7,11 @@ flowchart TD
     TERM["Terminal<br/>teclas · resize · sinais"]
     MAIN["main.rs · loop tokio::select!<br/>cli.rs · shutdown.rs · tui.rs"]
     INPUT["input.rs<br/>resolve_key → Action"]
-    APP["app/ · reducer puro<br/>mod · snapshot · devices<br/>processes · create_swap"]
-    UI["ui/ · render somente leitura<br/>overview · processes · process_detail<br/>devices · create_swap · statusbar"]
+    APP["app/ · reducer puro<br/>mod · snapshot · devices<br/>processes · create_swap · boot · tuning"]
+    UI["ui/ · render somente leitura<br/>overview · processes · process_detail<br/>devices · tuning · create_swap<br/>create_swap_hints · statusbar"]
     BRIDGE["platform_bridge.rs<br/>thread dedicada"]
     PLATFORM["platform/<br/>PlatformProvider · types · error<br/>swap_discovery · path_completions<br/>fstab · boot · swap_target"]
-    LINUX["platform/linux/<br/>proc_reader · create_swap<br/>swap_syscalls · inactive_cache<br/>boot_origin · fstab_file · target_inspection"]
+    LINUX["platform/linux/<br/>proc_reader · create_swap<br/>swap_syscalls · inactive_cache<br/>atomic_write · boot_origin · fstab_file<br/>target_inspection"]
 
     TERM -->|"evento"| MAIN
     MAIN <-->|"KeyEvent ⇄ Action"| INPUT
@@ -73,13 +73,17 @@ flowchart LR
         G["render_gauges<br/>RAM gauge · Swap gauge"]
         C["render_chart<br/>Memory History chart"]
         D["render_device_summary"]
+        HV["health.rs<br/>Verdict · boxes PSI/atividade"]
+        TB["render_tabbar<br/>badge de pressão, em todas as abas"]
     end
 
     subgraph State
         AS["AppState"]
         RAM["ram_history: UsageHistory<br/>pontos s · % prontos"]
         SWAP["swap_history: UsageHistory<br/>pontos s · % prontos"]
-        CUR["current: MemoryUsage<br/>ram.percent · swap.percent"]
+        CUR["current: MemoryUsage<br/>ram.percent · swap.percent · available"]
+        HLT["health: MemoryHealth<br/>PSI · taxas · séries"]
+        VRD["verdict: Option&lt;Verdict&gt;<br/>None até o primeiro snapshot"]
         DEVS["devices: Vec&lt;SwapDevice&gt;"]
     end
 
@@ -88,11 +92,16 @@ flowchart LR
         LX["LinuxBackend<br/>system_ram / system_swap<br/>swap_devices"]
         SI["SwapInfo<br/>total · used · percent"]
         SD["SwapDevice<br/>path · total · used · kind"]
+        KS["KernelMemoryStats<br/>available · PSI · contadores vmstat"]
     end
 
     OVER --> G
     OVER --> C
     OVER --> D
+    OVER --> HV
+    TB --> VRD
+    HV --> HLT
+    HV --> VRD
     G --> CUR
     C --> RAM
     C --> SWAP
@@ -101,6 +110,9 @@ flowchart LR
     AS --> SWAP
     AS --> CUR
     AS --> DEVS
+    AS --> HLT
+    AS --> VRD
+    HLT --> KS
     CUR --> SI
     DEVS --> SD
     LX --> BRG["platform_bridge.rs → main.rs<br/>handle_action"]
@@ -113,6 +125,9 @@ flowchart LR
 |---|---|---|
 | RAM gauge | `current.ram.percent` | `SwapInfo` |
 | Swap gauge | `current.swap.percent` | `SwapInfo` |
+| RAM gauge (avail) | `current.available` | `KernelMemoryStats.available` |
+| Verdict e badge | `verdict` (`Verdict::assess(&health, &current.swap)`) | — |
+| Boxes de PSI e de atividade de swap | `health.pressure`, `health.activity`, séries `health.*` | `KernelMemoryStats.pressure`, `.counters` (taxas calculadas no reducer) |
 | History chart | `ram_history.points()`, `swap_history.points()` | `&[(f64, f64)]` (segundos desde o início, % do total atual), calculados no `apply_snapshot` |
 | Device summary | `devices` | `Vec<SwapDevice>` |
 | Statusbar | `start_time`, `devices.len()` | — |
@@ -241,6 +256,21 @@ flowchart LR
 | `c` / `Enter` (confirmation) | `ExecuteDeviceOp` → `PlatformCommand::DeviceOp` | `app/devices.rs` → bridge |
 | `Esc` (confirmation) | `CancelConfirm` / `CancelConfirmOffDelete` | `app/devices.rs` |
 | `Space` (swap file confirmation) | `ToggleConfirmDeleteFile` | `app/devices.rs` |
+
+---
+
+### 3.3b Tuning
+
+A aba `4` lê os sysctls de memória pelo bridge ao entrar (`PlatformCommand::LoadTuning`) e depois de cada mudança, nunca a cada tick. A tabela estática, a validação de faixa e a resolução da coluna Persisted são puras (`platform/tuning/`), e a E/S de `/proc/sys`, `/sys/module/zswap` e `/etc/sysctl.d` fica em `platform/linux/tuning.rs`. Detalhes em [tuning.md](tuning.md).
+
+| Tecla | Action | Handler |
+|-------|--------|---------|
+| `j` `k` / `↑` `↓` | `TuningDown/Up` | `app/tuning.rs` |
+| `Enter` (root) | `TuningStartEdit` → `Overlay::TuningEdit` | `app/tuning.rs` |
+| `Enter` (editor) | `TuningEditSubmit` → `PlatformCommand::ApplyTunables` | `app/tuning.rs` → bridge |
+| `s` (root) | `TuningPersist` → `PlatformCommand::PersistTunable` | `app/tuning.rs` → bridge |
+| `u` (root) | `TuningUndo` → `PlatformCommand::ApplyTunables` com os valores originais | `app/tuning.rs` → bridge |
+| qualquer escrita | o bridge relê e envia `Action::TuningLoaded` | `platform_bridge.rs` |
 
 ---
 

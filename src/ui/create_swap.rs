@@ -230,7 +230,7 @@ const NOTES_HEIGHT: u16 = 3;
 
 fn hint_style(hint: &Hint) -> ratatui::style::Style {
     match hint.severity {
-        Severity::Info => design::dim(),
+        Severity::Notice => design::dim(),
         Severity::Warning => design::warning(),
     }
 }

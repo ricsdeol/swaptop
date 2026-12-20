@@ -1,7 +1,7 @@
-use crate::actions::DeviceOpRequest;
 use std::path::PathBuf;
 
-use crate::platform::CreateSwapRequest;
+use crate::actions::DeviceOpRequest;
+use crate::platform::{CreateSwapRequest, TunableChange};
 
 /// Work the reducer asks the platform bridge to do. Pure data: deciding to send one is
 /// the reducer's job, running it is the bridge's.
@@ -28,5 +28,10 @@ pub enum PlatformCommand {
         path: PathBuf,
         priority: Option<i16>,
     },
+    LoadTuning,
+    ApplyTunables {
+        changes: Vec<TunableChange>,
+    },
+    PersistTunable(TunableChange),
     Shutdown,
 }

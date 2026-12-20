@@ -2,7 +2,9 @@ use std::path::PathBuf;
 
 use crate::app::Tab;
 use crate::create_swap::CreateSwapField;
-use crate::platform::{BootOrigins, CreateSwapProgress, MemSnapshot, TargetInspection};
+use crate::platform::{
+    BootOrigins, CreateSwapProgress, MemSnapshot, TargetInspection, TuningSnapshot,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceOpKind {
@@ -49,14 +51,6 @@ impl DeviceOpKind {
             Self::DeleteAndRemoveFstab => "Delete File & fstab Line",
         }
     }
-
-    /// Whether the operation also takes the device's line out of `/etc/fstab` once the file is gone.
-    pub fn removes_boot_entry_after_delete(self) -> bool {
-        matches!(
-            self,
-            Self::OffDeleteAndRemoveFstab | Self::DeleteAndRemoveFstab
-        )
-    }
 }
 
 /// An operation on one device: held by the confirmation modal until the user agrees, then
@@ -101,6 +95,10 @@ pub enum SortDirection {
 }
 
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one snapshot a second goes through the channel; boxing it would touch every test that builds one"
+)]
 pub enum Action {
     // Global
     Quit,
@@ -166,6 +164,16 @@ pub enum Action {
     UpdateBootOrigins(BootOrigins),
     CreateSwapToggleOnBoot,
     CreateSwapTargetInspected(TargetInspection),
+    TuningLoaded(TuningSnapshot),
+    TuningUp,
+    TuningDown,
+    TuningStartEdit,
+    TuningEditChar(char),
+    TuningEditBackspace,
+    TuningEditCancel,
+    TuningEditSubmit,
+    TuningPersist,
+    TuningUndo,
 }
 
 #[cfg(test)]
@@ -198,13 +206,5 @@ mod tests {
     ) {
         assert_eq!(kind.command_label(), command);
         assert_eq!(kind.confirmation_label(), confirmation);
-    }
-
-    #[test]
-    fn only_the_delete_operations_that_say_so_clean_fstab() {
-        assert!(DeviceOpKind::OffDeleteAndRemoveFstab.removes_boot_entry_after_delete());
-        assert!(DeviceOpKind::DeleteAndRemoveFstab.removes_boot_entry_after_delete());
-        assert!(!DeviceOpKind::OffAndDelete.removes_boot_entry_after_delete());
-        assert!(!DeviceOpKind::RemoveFromFstab.removes_boot_entry_after_delete());
     }
 }

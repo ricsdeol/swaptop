@@ -185,7 +185,7 @@ pub(super) fn parse_zram_sections(content: &str) -> Vec<String> {
         .filter_map(|line| line.strip_prefix('[')?.strip_suffix(']'))
         .filter(|name| {
             name.strip_prefix("zram").is_some_and(|digits| {
-                !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
+                !digits.is_empty() && digits.chars().all(|character| character.is_ascii_digit())
             })
         })
         .map(str::to_string)

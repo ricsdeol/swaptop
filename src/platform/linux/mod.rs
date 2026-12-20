@@ -1,11 +1,14 @@
+mod atomic_write;
 mod boot_origin;
 mod compressed_swap;
 pub(crate) mod create_swap;
 mod fstab_file;
 mod inactive_cache;
+mod kernel_stats;
 mod proc_reader;
 mod swap_syscalls;
 mod target_inspection;
+mod tuning;
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
@@ -19,14 +22,15 @@ use sysinfo::System;
 use super::fstab;
 use super::swap_discovery::{discover_inactive_swap_files, has_swap_magic};
 use super::{
-    BootOrigins, Capabilities, CreateSwapJob, CreateSwapRequest, PlatformError, PlatformProvider,
-    ProcessRow, Result, SwapDevice, SwapInfo, SwapKind, TargetInspection, ZswapStatus,
-    error::SignalRefused,
+    BootOrigins, Capabilities, CreateSwapJob, CreateSwapRequest, KernelMemoryStats, PlatformError,
+    PlatformProvider, ProcessRow, Result, SwapDevice, SwapInfo, SwapKind, TargetInspection,
+    TunableChange, TuningSnapshot, ZswapStatus, error::SignalRefused,
 };
 use boot_origin::{SystemdLayout, UnitSourcesCache};
 use fstab_file::FstabFile;
 use inactive_cache::InactiveDeviceCache;
 use proc_reader::ProcReader;
+use tuning::TuningPaths;
 
 const LINUX_SCAN_DIRS: &[(&str, &[&str])] = &[
     ("/", &["swap*", "*.swap", "*.img"]),
@@ -41,6 +45,7 @@ pub struct LinuxBackend {
     sys: System,
     proc_reader: ProcReader,
     inactive_devices: InactiveDeviceCache,
+    tuning_paths: TuningPaths,
     page_size: u64,
     fstab: FstabFile,
     systemd_layout: SystemdLayout,
@@ -55,6 +60,7 @@ impl LinuxBackend {
             sys: System::new()?,
             proc_reader: ProcReader::new(),
             inactive_devices: InactiveDeviceCache::new(INACTIVE_DISCOVERY_INTERVAL),
+            tuning_paths: TuningPaths::system(),
             page_size: page_size(),
             fstab: FstabFile::new(fstab::SYSTEM_FSTAB.into()),
             systemd_layout: SystemdLayout::system(),
@@ -120,6 +126,13 @@ impl PlatformProvider for LinuxBackend {
         devices.extend(still_inactive(inactive, &active_paths));
 
         Ok(devices)
+    }
+
+    fn kernel_memory_stats(&self) -> KernelMemoryStats {
+        KernelMemoryStats {
+            available: Some(self.sys.available_memory()),
+            ..kernel_stats::read()
+        }
     }
 
     fn zswap_status(&mut self) -> Option<ZswapStatus> {
@@ -197,6 +210,18 @@ impl PlatformProvider for LinuxBackend {
     fn inspect_swap_target(&self, path: &str) -> TargetInspection {
         let mounts = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
         target_inspection::inspect(path, &mounts)
+    }
+
+    fn read_tuning(&self) -> Result<TuningSnapshot> {
+        Ok(tuning::read(&self.tuning_paths))
+    }
+
+    fn write_tunable(&self, change: TunableChange) -> Result<()> {
+        tuning::write(&self.tuning_paths, change)
+    }
+
+    fn persist_tunable(&self, change: TunableChange) -> Result<()> {
+        tuning::persist(&self.tuning_paths, change)
     }
 
     fn invalidate_device_cache(&self) {

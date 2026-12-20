@@ -8,25 +8,105 @@ use ratatui::{
 
 use crate::app::{AppState, find_overflow};
 use crate::platform::{SwapDevice, SwapKind};
-use crate::ui::design;
+use crate::ui::{design, health};
 
-const CHART_WINDOW_SECS: u32 = 120;
+pub(super) const CHART_WINDOW_SECS: u32 = 120;
 
-pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
-    let layout = build_overview_layout(area);
-    render_gauges(frame, layout[0], state);
-    render_chart(frame, layout[1], state);
-    render_device_summary(frame, layout[2], state);
+/// How much of the overview fits: the pressure and activity boxes need the most rows, then
+/// the verdict with their figures collapsed onto one line, and last the verdict alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Density {
+    Full,
+    Compact,
+    Minimal,
 }
 
-fn build_overview_layout(area: Rect) -> std::rc::Rc<[Rect]> {
+impl Density {
+    const GAUGES_ROWS: u16 = 2;
+    const VERDICT_AND_METRICS_ROWS: u16 = 2;
+    const SUMMARY_ROWS: u16 = 2;
+    const FULL_CHART_MIN_ROWS: u16 = 8;
+    const COMPACT_CHART_MIN_ROWS: u16 = 6;
+    const FULL_MIN_HEIGHT: u16 = Self::GAUGES_ROWS
+        + health::VERDICT_BLOCK_HEIGHT
+        + health::BOXES_HEIGHT
+        + Self::FULL_CHART_MIN_ROWS
+        + Self::SUMMARY_ROWS
+        + 4 * design::INNER_GAP;
+    const COMPACT_MIN_HEIGHT: u16 = Self::GAUGES_ROWS
+        + Self::VERDICT_AND_METRICS_ROWS
+        + Self::COMPACT_CHART_MIN_ROWS
+        + Self::SUMMARY_ROWS
+        + 3 * design::INNER_GAP;
+
+    fn for_height(height: u16) -> Self {
+        if height >= Self::FULL_MIN_HEIGHT {
+            Self::Full
+        } else if height >= Self::COMPACT_MIN_HEIGHT {
+            Self::Compact
+        } else {
+            Self::Minimal
+        }
+    }
+}
+
+pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
+    match Density::for_height(area.height) {
+        Density::Full => {
+            let layout = split_vertically(
+                area,
+                &[
+                    Constraint::Length(Density::GAUGES_ROWS),
+                    Constraint::Length(health::VERDICT_BLOCK_HEIGHT),
+                    Constraint::Length(health::BOXES_HEIGHT),
+                    Constraint::Min(Density::FULL_CHART_MIN_ROWS),
+                    Constraint::Length(Density::SUMMARY_ROWS),
+                ],
+            );
+            render_gauges(frame, layout[0], state);
+            health::render_verdict_block(frame, layout[1], state);
+            health::render_boxes(frame, layout[2], state);
+            render_chart(frame, layout[3], state);
+            render_device_summary(frame, layout[4], state);
+        }
+        Density::Compact => {
+            let layout = split_vertically(
+                area,
+                &[
+                    Constraint::Length(Density::GAUGES_ROWS),
+                    Constraint::Length(Density::VERDICT_AND_METRICS_ROWS),
+                    Constraint::Min(Density::COMPACT_CHART_MIN_ROWS),
+                    Constraint::Length(Density::SUMMARY_ROWS),
+                ],
+            );
+            render_gauges(frame, layout[0], state);
+            let [verdict_row, metrics_row] =
+                Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(layout[1]);
+            health::render_verdict_line(frame, verdict_row, state);
+            health::render_metrics_line(frame, metrics_row, state);
+            render_chart(frame, layout[2], state);
+            render_device_summary(frame, layout[3], state);
+        }
+        Density::Minimal => {
+            let layout = split_vertically(
+                area,
+                &[
+                    Constraint::Length(2),
+                    Constraint::Length(1),
+                    Constraint::Min(0),
+                ],
+            );
+            render_gauges(frame, layout[0], state);
+            health::render_verdict_line(frame, layout[1], state);
+            render_chart(frame, layout[2], state);
+        }
+    }
+}
+
+fn split_vertically(area: Rect, constraints: &[Constraint]) -> std::rc::Rc<[Rect]> {
     Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(2), // [0] gauges
-            Constraint::Min(8),    // [1] history chart
-            Constraint::Length(2), // [2] device summary
-        ])
+        .constraints(constraints)
         .spacing(design::INNER_GAP)
         .split(area)
 }
@@ -49,6 +129,17 @@ fn render_gauges(frame: &mut Frame, area: Rect, state: &AppState) {
         design::format_bytes(snapshot.ram.total),
         snapshot.ram.percent,
     );
+    let ram_label = match snapshot.available {
+        Some(bytes) => {
+            let with_available = format!("{ram_label}   avail {}", design::format_bytes(bytes));
+            if with_available.chars().count() <= usize::from(rows[0].width) {
+                with_available
+            } else {
+                ram_label
+            }
+        }
+        None => ram_label,
+    };
     render_usage_gauge(frame, rows[0], snapshot.ram.percent, &ram_label);
 
     let swap_label = if snapshot.swap.total == 0 {

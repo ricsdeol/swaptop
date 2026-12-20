@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use human_bytes::human_bytes;
 
 use super::fstab::FstabRefusal;
+use super::tuning::TunableRejected;
 
 pub type Result<T> = std::result::Result<T, PlatformError>;
 
@@ -64,6 +65,21 @@ pub enum PlatformError {
     FstabIo { path: PathBuf, source: io::Error },
     #[error("{} is a symlink: refusing to replace it", path.display())]
     FstabIsSymlink { path: PathBuf },
+    #[error(transparent)]
+    TunableRejected(#[from] TunableRejected),
+    #[error("cannot write {name}: {source}")]
+    TunableWrite {
+        name: &'static str,
+        source: io::Error,
+    },
+    #[error("cannot save {}: {source}", path.display())]
+    SaveSettings { path: PathBuf, source: io::Error },
+    #[error(
+        "saved to {}, but {} sets it later and wins at boot",
+        saved.display(),
+        overriding.display()
+    )]
+    SavedButOverridden { saved: PathBuf, overriding: PathBuf },
 }
 
 /// An external program that could not run or exited with a failure status.
@@ -109,6 +125,21 @@ mod tests {
     #[case::not_regular_file(
         PlatformError::NotRegularFile { path: PathBuf::from("/dev/sda2") },
         "refusing to delete /dev/sda2: not a regular file"
+    )]
+    #[case::tunable_write(
+        PlatformError::TunableWrite { name: "vm.swappiness", source: io::Error::from_raw_os_error(13) },
+        "cannot write vm.swappiness: Permission denied (os error 13)"
+    )]
+    #[case::save_settings(
+        PlatformError::SaveSettings { path: PathBuf::from("/etc/sysctl.d/90-swaptop.conf"), source: io::Error::from_raw_os_error(30) },
+        "cannot save /etc/sysctl.d/90-swaptop.conf: Read-only file system (os error 30)"
+    )]
+    #[case::saved_but_overridden(
+        PlatformError::SavedButOverridden {
+            saved: PathBuf::from("/etc/sysctl.d/90-swaptop.conf"),
+            overriding: PathBuf::from("/etc/sysctl.d/99-zram.conf"),
+        },
+        "saved to /etc/sysctl.d/90-swaptop.conf, but /etc/sysctl.d/99-zram.conf sets it later and wins at boot"
     )]
     #[case::signal_refused(
         PlatformError::from(SignalRefused::Init),
