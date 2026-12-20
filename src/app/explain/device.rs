@@ -335,11 +335,12 @@ fn zram_sections(
         ));
     }
 
-    let destination = match overflow.filter(|overflow| overflow.is_full(device)) {
-        Some(overflow) => Some(path_list(&overflow.next)),
-        None if spare.is_empty() => None,
-        None => Some(path_list(&spare)),
-    };
+    let destination: Option<Vec<&SwapDevice>> =
+        match overflow.filter(|overflow| overflow.is_full(device)) {
+            Some(overflow) => Some(overflow.next.clone()),
+            None if spare.is_empty() => None,
+            None => Some(spare.clone()),
+        };
     let now = if full {
         let full_figures = format!(
             "zram is {used_percent}% full ({} of {})",
@@ -349,7 +350,13 @@ fn zram_sections(
         vec![
             match destination {
                 Some(destination) => format!(
-                    "{full_figures}, so new swap goes to {destination}. A page there costs a real disk read and write instead of a decompression in RAM."
+                    "{full_figures}, so new swap goes to {}. {}",
+                    path_list(&destination),
+                    if destination.iter().any(|next| next.kind != SwapKind::Zram) {
+                        "A page there costs a real disk read and write instead of a decompression in RAM."
+                    } else {
+                        "That is compressed swap in RAM too, so pages there stay fast."
+                    }
                 ),
                 None => format!(
                     "{full_figures} and there is no other swap to spill into, so new pages cannot be swapped out."

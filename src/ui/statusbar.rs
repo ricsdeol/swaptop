@@ -20,7 +20,7 @@ const CLOSING_HINTS: &[Hint] = &[("q", "quit"), ("?", "help")];
 const HELP_HINTS: &[Hint] = &[("j/k", "scroll"), ("Esc/?", "close")];
 const EXPLAIN_HINTS: &[Hint] = &[("j/k", "scroll"), ("Esc/i", "close")];
 
-const MAX_HINT_ROWS: u16 = 2;
+pub(super) const MAX_HINT_ROWS: u16 = 2;
 const HINT_SEPARATOR: &str = "  ";
 
 /// Spans that stay on one row, plus the separator width a row end does not need.

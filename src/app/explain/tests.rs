@@ -1093,3 +1093,49 @@ fn an_active_swap_nothing_lists_is_flagged_as_lost() {
         "Boot \"\u{2717} lost\": it is active now, but /etc/fstab, zram-generator and the systemd swap units do not list it, so after a reboot it will not be there. b adds a line to /etc/fstab (needs root)."
     );
 }
+
+#[test]
+fn a_full_zram_that_spills_into_another_zram_stays_fast() {
+    let mut state = zram_state();
+    state.devices[1] = SwapDevice {
+        path: "/dev/zram1".into(),
+        kind: SwapKind::Zram,
+        ..state.devices[1].clone()
+    };
+
+    let explanation = explain(
+        &state,
+        &ExplainTarget::Device {
+            path: "/dev/zram0".into(),
+        },
+    );
+
+    assert!(
+        section(&explanation, RIGHT_NOW)[0].ends_with(
+            "so new swap goes to /dev/zram1. That is compressed swap in RAM too, so pages there stay fast."
+        ),
+        "{:?}",
+        section(&explanation, RIGHT_NOW)
+    );
+}
+
+#[rstest]
+#[case::calm(PressureLevel::Ok, "Nothing is swapped out.")]
+#[case::watch(PressureLevel::Watch, "Memory is under pressure and there is no swap")]
+#[case::high(PressureLevel::High, "Memory is under pressure and there is no swap")]
+fn the_swap_panel_without_swap_still_follows_the_verdict(
+    #[case] level: PressureLevel,
+    #[case] expected_start: &str,
+) {
+    let mut state = state_with(None, None, verdict(level, VerdictKind::MemoryStalling));
+    state.current = Some(MemoryUsage {
+        ram: SwapInfo::new(GIB, 0),
+        swap: SwapInfo::new(0, 0),
+        available: None,
+    });
+
+    let explanation = panel(&state, OverviewPanel::Swap);
+
+    assert_eq!(explanation.assessment.level, level);
+    assert!(explanation.assessment.text.starts_with(expected_start));
+}

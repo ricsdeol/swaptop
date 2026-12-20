@@ -96,7 +96,7 @@ pub(super) fn explain_swap(state: &AppState) -> Explanation {
     };
     let swap = &usage.swap;
     if swap.total == 0 {
-        return no_swap();
+        return no_swap(state);
     }
     let summary = if swap.total == 0 {
         "No swap is configured.".to_string()
@@ -169,13 +169,20 @@ pub(super) fn explain_swap(state: &AppState) -> Explanation {
     }
 }
 
-fn no_swap() -> Explanation {
+fn no_swap(state: &AppState) -> Explanation {
+    let assessment = match state.verdict.map(|verdict| verdict.level) {
+        None | Some(PressureLevel::Ok) => Assessment::ok(
+            "Nothing is swapped out. Memory pressure is judged without it (see Verdict).",
+        ),
+        Some(level) => Assessment::new(
+            level,
+            "Memory is under pressure and there is no swap to relieve it (see Verdict): tasks wait while the kernel reclaims memory.",
+        ),
+    };
     Explanation {
         title: "Swap used".to_string(),
         summary: vec!["No swap is configured.".to_string()],
-        assessment: Assessment::ok(
-            "Nothing is swapped out. Memory pressure is judged without it (see Verdict).",
-        ),
+        assessment,
         sections: vec![
             Section::new(
                 WHAT_IT_IS,

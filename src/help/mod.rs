@@ -169,7 +169,7 @@ pub const KEY_BINDINGS: &[Binding] = &[
 
     Binding::listed(Scope::DeviceDelete, &[plain('c'), ENTER], "c  Enter", "confirm"),
     Binding::listed(Scope::DeviceDelete, &[SPACE], "Space", "also delete the swap file"),
-    Binding::listed(Scope::DeviceDelete, &[plain('f')], "f", "also remove its /etc/fstab line"),
+    Binding::listed(Scope::DeviceDelete, &[plain('f')], "f", "drop its fstab line too (after Space)"),
     Binding::listed(Scope::DeviceDelete, &[ESC], "Esc", "cancel"),
 
     Binding::listed(Scope::NewSwap, &[TAB], "Tab", "complete the path"),

@@ -109,6 +109,6 @@ Cada explicação diz de onde vem cada número. As fontes citadas são as que o 
 
 ## Limitações
 
-- Abaixo de 76 colunas (ajuda) ou 68 (explicação) as linhas são cortadas à direita, porque o texto é quebrado numa largura fixa para a rolagem ser exata (uma palavra mais comprida que a linha, como um caminho, é partida em linhas de 64 colunas). Em 40x8 dá para rolar até o fim, mas cada linha aparece pela metade.
+- Abaixo de 76 colunas (ajuda) ou 68 (explicação) as linhas são cortadas à direita, porque o texto é quebrado numa largura fixa para a rolagem ser exata (uma palavra mais comprida que a linha, como um caminho, é partida na largura do texto: 64 colunas na explicação, 72 na ajuda). Em 40x8 dá para rolar até o fim, mas cada linha aparece pela metade.
 - Os textos estão só em inglês, como o resto da interface.
 - A explicação do zram usa `zram-generator` como exemplo do jeito de aumentar o zram. Quem configura o zram de outra forma precisa trocar o arquivo, e o texto não detecta isso.
