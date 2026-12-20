@@ -40,6 +40,7 @@ pub fn hints() -> &'static [Hint] {
     ]
 }
 
+const MAX_LISTED_PATHS: usize = 2;
 /// Header row, two borders.
 const TABLE_CHROME_HEIGHT: u16 = 3;
 /// Below this the details cannot show even a warning and one line, so they stay hidden.
@@ -256,12 +257,7 @@ fn overflow_lines(device: &SwapDevice, overflow: Option<Overflow<'_>>) -> Vec<Li
         return vec![];
     };
     if overflow.is_full(device) {
-        let destinations = overflow
-            .next
-            .iter()
-            .map(|next| next.path.display().to_string())
-            .collect::<Vec<_>>()
-            .join(", ");
+        let destinations = path_list(&overflow.next);
         let slower = if overflow.next.iter().any(|next| next.kind != SwapKind::Zram) {
             " (disk, slower)"
         } else {
@@ -272,12 +268,7 @@ fn overflow_lines(device: &SwapDevice, overflow: Option<Overflow<'_>>) -> Vec<Li
             design::warning(),
         ))]
     } else if overflow.takes_overflow(device) {
-        let sources = overflow
-            .full
-            .iter()
-            .map(|full| full.path.display().to_string())
-            .collect::<Vec<_>>()
-            .join(", ");
+        let sources = path_list(&overflow.full);
         vec![Line::from(Span::styled(
             format!("Takes the overflow from {sources}."),
             design::body(),
@@ -285,6 +276,19 @@ fn overflow_lines(device: &SwapDevice, overflow: Option<Overflow<'_>>) -> Vec<Li
     } else {
         vec![]
     }
+}
+
+/// The first paths and a count of the rest, so the qualifier after the list always fits.
+fn path_list(devices: &[&SwapDevice]) -> String {
+    let mut names: Vec<String> = devices
+        .iter()
+        .take(MAX_LISTED_PATHS)
+        .map(|device| device.path.display().to_string())
+        .collect();
+    if devices.len() > MAX_LISTED_PATHS {
+        names.push(format!("{} more", devices.len() - MAX_LISTED_PATHS));
+    }
+    names.join(", ")
 }
 
 fn compressed_lines(compressed: &CompressedSwap) -> Vec<Line<'static>> {
@@ -547,6 +551,26 @@ mod tests {
         let room = Rect::new(0, 5, 120, room_height);
 
         assert_eq!(details_area(room, 4), expected);
+    }
+
+    #[test]
+    fn a_long_list_of_destinations_is_cut_to_two_paths_and_a_count() {
+        let devices: Vec<SwapDevice> = ["/a", "/b", "/c", "/d"]
+            .into_iter()
+            .map(|path| SwapDevice {
+                path: path.into(),
+                total: 1,
+                used: 0,
+                priority: 0,
+                kind: SwapKind::File,
+                active: true,
+                compressed: None,
+            })
+            .collect();
+        let listed: Vec<&SwapDevice> = devices.iter().collect();
+
+        assert_eq!(path_list(&listed), "/a, /b, 2 more");
+        assert_eq!(path_list(&listed[..2]), "/a, /b");
     }
 
     fn zswap(enabled: bool) -> ZswapStatus {

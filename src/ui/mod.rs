@@ -750,6 +750,7 @@ mod render_tests {
     fn a_full_partition_on_top_gets_the_warning_without_the_zram_hint() {
         let mut state = state_with_zram(100, 1);
         state.devices[0].priority = -5;
+        state.devices[0].used = 0;
         state.devices[1].priority = 100;
         state.devices[1].used = state.devices[1].total;
         state.selected_device = 1;

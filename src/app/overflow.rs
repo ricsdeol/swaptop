@@ -25,7 +25,8 @@ impl Overflow<'_> {
 
 /// The kernel fills active swap areas from the highest priority down, and equal priorities
 /// take turns, skipping the full ones. So a full device of the top priority hands its share
-/// to the rest of that tier, and when the whole tier is full, to the best lower priority tier.
+/// to the rest of that tier, and when the whole tier is full, to the best lower priority tier
+/// that still has room.
 pub fn find_overflow(devices: &[SwapDevice]) -> Option<Overflow<'_>> {
     let active = || devices.iter().filter(|device| device.active);
     let top_priority = active().map(|device| device.priority).max()?;
@@ -36,11 +37,10 @@ pub fn find_overflow(devices: &[SwapDevice]) -> Option<Overflow<'_>> {
         return None;
     }
     let next = if with_room.is_empty() {
-        let lower_priority = active()
-            .filter(|device| device.priority < top_priority)
-            .map(|device| device.priority)
-            .max()?;
-        active()
+        let lower_with_room =
+            || active().filter(|device| device.priority < top_priority && !is_full(device));
+        let lower_priority = lower_with_room().map(|device| device.priority).max()?;
+        lower_with_room()
             .filter(|device| device.priority == lower_priority)
             .collect()
     } else {
@@ -179,6 +179,31 @@ mod tests {
             overflow_paths(&devices),
             Some((paths(&["/dev/zram0"]), paths(&["/fast", "/fast2"])))
         );
+    }
+
+    #[test]
+    fn a_full_lower_tier_is_skipped_for_the_next_one_with_room() {
+        let devices = [
+            device("/dev/zram0", 100, 100, true),
+            device("/full_swap", 100, 10, true),
+            device("/roomy", 0, 5, true),
+            device("/roomy_too", 100, 5, true),
+        ];
+
+        assert_eq!(
+            overflow_paths(&devices),
+            Some((paths(&["/dev/zram0"]), paths(&["/roomy"])))
+        );
+    }
+
+    #[test]
+    fn nothing_spills_when_every_lower_device_is_full_too() {
+        let devices = [
+            device("/dev/zram0", 100, 100, true),
+            device("/swapfile", 100, -2, true),
+        ];
+
+        assert_eq!(find_overflow(&devices), None);
     }
 
     #[test]
