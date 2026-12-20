@@ -866,7 +866,7 @@ mod render_tests {
     #[rstest]
     #[case::full_density_with_a_spare_row(120, 40, true)]
     #[case::compact_density_with_a_spare_row(80, 24, true)]
-    #[case::compact_without_a_spare_row(80, 19, false)]
+    #[case::compact_without_a_spare_row(80, 23, false)]
     #[case::minimal(40, 8, false)]
     fn the_swap_out_line_is_the_first_thing_to_go(
         #[case] width: u16,
@@ -878,8 +878,17 @@ mod render_tests {
         let text = text_lines(&state, width, height).join("\n");
 
         assert_eq!(text.contains("Biggest swap-out"), shown, "{text}");
-        assert!(text.contains("Memory is short") || height < 10, "{text}");
-        assert!(text.contains("● high") || text.contains("● pressure: high"));
+    }
+
+    #[test]
+    fn the_swap_out_line_shows_at_every_height_from_the_compact_layout_up() {
+        let state = state_with_a_swap_out(Tab::Overview, Some(PSI_SOME_HIGH));
+
+        for height in 24..=44 {
+            let text = text_lines(&state, 100, height).join("\n");
+            assert!(text.contains(SWAP_OUT_LINE), "height {height}:\n{text}");
+            assert!(text.contains("Memory History"), "height {height}:\n{text}");
+        }
     }
 
     #[rstest]

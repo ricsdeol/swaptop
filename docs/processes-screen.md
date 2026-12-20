@@ -27,7 +27,7 @@ The rate comes from the two latest samples of the per-process swap history (the 
 detail charts use), by a pure function (`app::process_groups::swap_rate`). It is
 `None`, shown as `-`, for a process seen once, and also when the two samples are more
 than 5 seconds apart, which is what happens right after coming back from another tab
-(process data is not collected while the tab is hidden). Positive rates are yellow,
+(process data is not collected while the tab is hidden, unless the verdict is watch or high). Positive rates are yellow,
 negative ones green. Sorting by Swap Δ puts the fastest swap-out first and always leaves
 the processes without a rate at the end.
 

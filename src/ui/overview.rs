@@ -53,11 +53,12 @@ impl Density {
         }
     }
 
-    /// Whether a row is left over for the swap-out line: only rows beyond what the density
-    /// needs count, so the line is the first thing to go when the terminal shrinks.
+    /// Whether the swap-out line fits. The compact density needs a row beyond its minimum;
+    /// the full one takes the row from the chart, so the line shows from the first height of
+    /// the full density and is the first thing to go as the terminal shrinks.
     fn has_room_for_swap_out(self, height: u16) -> bool {
         match self {
-            Self::Full => height > Self::FULL_MIN_HEIGHT,
+            Self::Full => true,
             Self::Compact => height > Self::COMPACT_MIN_HEIGHT,
             Self::Minimal => false,
         }
@@ -92,7 +93,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
                     Constraint::Length(Density::GAUGES_ROWS),
                     Constraint::Length(health::VERDICT_BLOCK_HEIGHT + swap_out_rows),
                     Constraint::Length(health::BOXES_HEIGHT),
-                    Constraint::Min(Density::FULL_CHART_MIN_ROWS),
+                    Constraint::Min(Density::FULL_CHART_MIN_ROWS - swap_out_rows),
                     Constraint::Length(Density::SUMMARY_ROWS),
                 ],
             );

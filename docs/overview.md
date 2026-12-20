@@ -83,7 +83,8 @@ fastest, so the verdict says who is causing the pressure and not only that it ex
   the verdict goes back to `ok` the collection stops, and the old samples are not turned
   into a rate if the pressure comes back later (samples more than 5 s apart are ignored).
 - **Small terminals:** the row is the first thing to go. It needs a row beyond the minimum
-  of each layout (so not at 80x19, and never in the minimal layout), and where the hints do not
+  of the compact layout (16 rows for the tab) and takes one from the chart in the full one,
+  so it is never shown in the minimal layout, and where the hints do not
   fit (under 77 columns, 79 inside the box) it drops the `Press 2 ...` hints and keeps the
   process and its rate.
 - **Explanation (`i`) on the Verdict panel:** names the process (with its pid, its rate and
@@ -140,7 +141,7 @@ cell and a full bar means the threshold was reached.
 
 | Rows available to the tab | What shows |
 |---------------------------|------------|
-| 24 or more | verdict box, the two boxes, chart, summary (one more row, in the box, for the biggest swap-out) |
+| 24 or more | verdict box, the two boxes, chart, summary (one more row, in the box, for the biggest swap-out, taken from the chart at 24) |
 | 15 to 23 | the verdict line and one line with the PSI and activity figures, chart, summary (one more row under the verdict for the biggest swap-out, from 16) |
 | fewer | the gauges and the verdict line |
 

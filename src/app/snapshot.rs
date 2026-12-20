@@ -44,7 +44,6 @@ impl AppState {
     }
 
     fn push_process_history(&mut self, sampled_at: Instant, processes: &[ProcessRow]) {
-        // The bridge skips process collection while the Processes tab is hidden.
         if processes.is_empty() {
             return;
         }

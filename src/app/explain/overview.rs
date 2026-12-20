@@ -277,8 +277,7 @@ pub(super) fn explain_verdict(state: &AppState) -> Explanation {
             "{pages_read_back} pages were read back from swap in the last {observed_secs} seconds."
         ));
     }
-    let culprit = state.biggest_swap_out();
-    if let Some((process, rate)) = culprit {
+    if let Some((process, rate)) = state.biggest_swap_out() {
         now.push(biggest_swap_out_now(process, rate));
         advice.push_str(&format!(
             " {} is the one filling swap fastest: press 2, find it in the Processes tab and press i on it to see its swap history.",
