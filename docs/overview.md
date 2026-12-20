@@ -91,7 +91,7 @@ cell and a full bar means the threshold was reached.
 | Rows available to the tab | What shows |
 |---------------------------|------------|
 | 24 or more | verdict box, the two boxes, chart, summary |
-| 15 to 24 | the verdict line and one line with the PSI and activity figures, chart, summary |
+| 15 to 23 | the verdict line and one line with the PSI and activity figures, chart, summary |
 | fewer | the gauges and the verdict line |
 
 ![Overview at 80x24](screenshots/issue-14/overview-80x24.png)

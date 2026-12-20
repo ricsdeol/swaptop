@@ -73,7 +73,8 @@ flowchart LR
         G["render_gauges<br/>RAM gauge · Swap gauge"]
         C["render_chart<br/>Memory History chart"]
         D["render_device_summary"]
-        HV["health.rs<br/>Verdict · boxes PSI/atividade · badge"]
+        HV["health.rs<br/>Verdict · boxes PSI/atividade"]
+        TB["render_tabbar<br/>badge de pressão, em todas as abas"]
     end
 
     subgraph State
@@ -82,7 +83,7 @@ flowchart LR
         SWAP["swap_history: UsageHistory<br/>pontos s · % prontos"]
         CUR["current: MemoryUsage<br/>ram.percent · swap.percent · available"]
         HLT["health: MemoryHealth<br/>PSI · taxas · séries"]
-        VRD["verdict: Verdict"]
+        VRD["verdict: Option&lt;Verdict&gt;<br/>None até o primeiro snapshot"]
         DEVS["devices: Vec&lt;SwapDevice&gt;"]
     end
 
@@ -98,6 +99,7 @@ flowchart LR
     OVER --> C
     OVER --> D
     OVER --> HV
+    TB --> VRD
     HV --> HLT
     HV --> VRD
     G --> CUR

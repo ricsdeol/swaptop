@@ -23,7 +23,8 @@ pub enum PressureLevel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerdictKind {
     NoSwapInUse,
-    /// No rate yet, right after start.
+    /// No usable rate yet: right after start, when the counters span less than a second, or
+    /// after a gap that left no sample inside the read-back window.
     Measuring {
         swap_used: u64,
     },
