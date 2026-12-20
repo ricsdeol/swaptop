@@ -2,10 +2,10 @@ use super::{
     Assessment, CONFUSING_TERMS, Explanation, HOW_IT_ADDS_UP, RIGHT_NOW, SOURCES, Section,
     WHAT_IT_IS, WHAT_TO_DO, format_bytes, percent,
 };
-use crate::app::AppState;
 use crate::app::overflow::{FULL_PERCENT, Overflow, find_overflow, is_full};
 use crate::app::verdict::PressureLevel;
-use crate::platform::{CompressedSwap, SwapDevice, SwapKind, ZswapStatus};
+use crate::app::{AppState, BootStatus};
+use crate::platform::{BootOrigin, CompressedSwap, SwapDevice, SwapKind, ZswapStatus};
 
 const GIB: u64 = 1024 * 1024 * 1024;
 
@@ -44,11 +44,59 @@ pub(super) fn explain_device(state: &AppState, device: &SwapDevice) -> Explanati
             disk_sections(device, overflow.as_ref()),
         ),
     };
+    let status = state.boot_status(device);
+    let mut sections = sections;
+    add_to_section(&mut sections, CONFUSING_TERMS, boot_term(status));
+    add_to_section(&mut sections, SOURCES, BOOT_SOURCE.to_string());
+    let assessment = match status {
+        BootStatus::Lost if assessment.level == PressureLevel::Ok && device.active => {
+            Assessment::new(
+                PressureLevel::Watch,
+                "Active now, but nothing lists it for boot: after a reboot it will not be there (see Boot below).",
+            )
+        }
+        _ => assessment,
+    };
     Explanation {
         title: device.path.display().to_string(),
         summary,
         assessment,
         sections,
+    }
+}
+
+pub(super) const BOOT_SOURCE: &str = "Boot column: /etc/fstab, the zram-generator configuration (zram-generator.conf and its .d directories under /etc, /run, /usr/lib and /usr/local/lib) and the enabled systemd .swap units, read by swaptop when it starts and after every change it makes.";
+
+/// Appends to a section, creating it in the usual order when the device had none.
+fn add_to_section(sections: &mut Vec<Section>, heading: &'static str, paragraph: String) {
+    match sections
+        .iter_mut()
+        .find(|section| section.heading == heading)
+    {
+        Some(section) => section.paragraphs.push(paragraph),
+        None => {
+            let position = sections
+                .iter()
+                .position(|section| section.heading == SOURCES)
+                .unwrap_or(sections.len());
+            sections.insert(position, Section::new(heading, vec![paragraph]));
+        }
+    }
+}
+
+fn boot_term(status: BootStatus<'_>) -> String {
+    match status {
+        BootStatus::From(BootOrigin::Fstab { line }) => format!(
+            "Boot \"fstab \u{2713}\": /etc/fstab has a line for it ({line}), so the system activates it at every boot. b removes the line (needs root)."
+        ),
+        BootStatus::From(BootOrigin::ZramGenerator) => "Boot \"zram-gen\": systemd's zram-generator creates this device at every boot from its own configuration, not from /etc/fstab. swaptop does not edit it.".to_string(),
+        BootStatus::From(BootOrigin::SystemdUnit { unit }) => format!(
+            "Boot \"systemd\": the unit {unit} activates it at boot. swaptop only edits /etc/fstab, so it leaves the unit alone."
+        ),
+        BootStatus::Lost => "Boot \"\u{2717} lost\": it is active now, but /etc/fstab, zram-generator and the systemd swap units do not list it, so after a reboot it will not be there. b adds a line to /etc/fstab (needs root).".to_string(),
+        BootStatus::Untraced => "Boot \"?\": an active zram that nothing swaptop knows creates at boot (not fstab, not zram-generator, not a systemd unit). Distros have their own ways to create zram, so swaptop does not call it lost; check how yours sets it up.".to_string(),
+        BootStatus::NotListed => "Boot \"-\": it is not active and nothing lists it, so nothing is expected to start it at boot.".to_string(),
+        BootStatus::Unknown => "Boot \"-\": the boot configuration has not been read yet.".to_string(),
     }
 }
 

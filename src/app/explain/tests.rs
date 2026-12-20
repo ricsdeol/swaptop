@@ -1,3 +1,4 @@
+use super::device::BOOT_SOURCE;
 use super::*;
 use crate::actions::Action;
 use crate::app::memory_health::{PageRates, SwapActivity};
@@ -5,6 +6,7 @@ use crate::app::test_helpers::*;
 use crate::app::verdict::{Verdict, VerdictKind};
 use crate::app::{MemoryHealth, MemoryUsage};
 use crate::platform::TunableId;
+use crate::platform::{BootOrigin, BootOrigins};
 use crate::platform::{
     CompressedSwap, MemoryPressure, PressureAverages, ProcessRow, SwapDevice, SwapInfo, SwapKind,
     ZswapStatus,
@@ -132,6 +134,7 @@ fn the_full_zram_undoes_the_confusing_terms() {
             "Priority 100: the kernel fills higher priorities first, so zram is used before a disk with a lower one.",
             "zstd is the compressor of this zram device, not the zswap one.",
             "zswap (off, compressor lzo, pool of at most 20% of RAM) is a different mechanism from zram: a compressed cache in front of disk swap. It is off here, so its compressor and pool limit have no effect.",
+            "Boot \"-\": the boot configuration has not been read yet.",
         ]
     );
 }
@@ -145,6 +148,7 @@ fn the_full_zram_names_the_file_and_field_of_every_number() {
             "Incompressible pages: field 8 (huge_pages) of mm_stat, times the page size.",
             "Max size: /sys/block/zram0/disksize. Compressor: /sys/block/zram0/comp_algorithm. Used, total and priority: /proc/swaps.",
             "zswap: /sys/module/zswap/parameters/enabled, compressor and max_pool_percent.",
+            BOOT_SOURCE,
         ]
     );
 }
@@ -282,7 +286,8 @@ fn the_disk_that_takes_the_overflow_is_explained_with_its_numbers() {
     assert_eq!(
         section(&explanation, SOURCES),
         [
-            "Size, used, priority and type: /proc/swaps, the line for /dev/nvme0n1p1. The percentage and the free space are computed by swaptop from them."
+            "Size, used, priority and type: /proc/swaps, the line for /dev/nvme0n1p1. The percentage and the free space are computed by swaptop from them.",
+            BOOT_SOURCE,
         ]
     );
 }
@@ -979,4 +984,78 @@ fn an_idle_swap_verdict_quotes_the_pages_read_back() {
             .contains(&"17 pages were read back from swap in the last 4 seconds.".to_string())
     );
     assert!(section(&explanation, WHAT_IT_IS)[0].starts_with("This is the line at the top"));
+}
+
+fn boot_term_of(origin: Option<BootOrigin>, mut device: SwapDevice) -> (PressureLevel, String) {
+    let mut state = AppState::new(make_caps(), false);
+    let mut snapshot = make_snapshot();
+    let path = device.path.clone();
+    device.active = device.active;
+    snapshot.devices = vec![device];
+    state.handle_action(Action::UpdateSnapshot(snapshot));
+    let origins: BootOrigins = origin
+        .into_iter()
+        .map(|origin| (path.clone(), origin))
+        .collect();
+    state.handle_action(Action::UpdateBootOrigins(Some(origins)));
+    let explanation = explain(&state, &ExplainTarget::Device { path });
+    let terms = section(&explanation, CONFUSING_TERMS);
+    (
+        explanation.assessment.level,
+        terms.last().cloned().unwrap_or_default(),
+    )
+}
+
+#[test]
+fn the_boot_column_is_explained_for_every_state() {
+    let swapfile = || device("/swapfile", SwapKind::File, 10, -2);
+    let zram = || device("/dev/zram0", SwapKind::Zram, 10, 100);
+    let inactive = SwapDevice {
+        active: false,
+        ..swapfile()
+    };
+    let fstab = BootOrigin::Fstab {
+        line: "/swapfile none swap sw 0 0".to_string(),
+    };
+
+    assert_eq!(
+        boot_term_of(Some(fstab), swapfile()),
+        (
+            PressureLevel::Ok,
+            "Boot \"fstab \u{2713}\": /etc/fstab has a line for it (/swapfile none swap sw 0 0), so the system activates it at every boot. b removes the line (needs root).".to_string()
+        )
+    );
+    assert_eq!(
+        boot_term_of(Some(BootOrigin::ZramGenerator), zram()).1,
+        "Boot \"zram-gen\": systemd's zram-generator creates this device at every boot from its own configuration, not from /etc/fstab. swaptop does not edit it."
+    );
+    assert_eq!(
+        boot_term_of(
+            Some(BootOrigin::SystemdUnit {
+                unit: "swapfile.swap".to_string()
+            }),
+            swapfile()
+        )
+        .1,
+        "Boot \"systemd\": the unit swapfile.swap activates it at boot. swaptop only edits /etc/fstab, so it leaves the unit alone."
+    );
+    assert_eq!(
+        boot_term_of(None, zram()).1,
+        "Boot \"?\": an active zram that nothing swaptop knows creates at boot (not fstab, not zram-generator, not a systemd unit). Distros have their own ways to create zram, so swaptop does not call it lost; check how yours sets it up."
+    );
+    assert_eq!(
+        boot_term_of(None, inactive).1,
+        "Boot \"-\": it is not active and nothing lists it, so nothing is expected to start it at boot."
+    );
+}
+
+#[test]
+fn an_active_swap_nothing_lists_is_flagged_as_lost() {
+    let (level, term) = boot_term_of(None, device("/swapfile", SwapKind::File, 10, -2));
+
+    assert_eq!(level, PressureLevel::Watch);
+    assert_eq!(
+        term,
+        "Boot \"\u{2717} lost\": it is active now, but /etc/fstab, zram-generator and the systemd swap units do not list it, so after a reboot it will not be there. b adds a line to /etc/fstab (needs root)."
+    );
 }
