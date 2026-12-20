@@ -65,32 +65,32 @@ impl CreateSwapField {
     }
 }
 
-/// Size unit selector.
+/// Size unit selector, in binary multiples (1 MiB = 1024 * 1024 bytes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SizeUnit {
-    Mb,
-    Gb,
+    Mib,
+    Gib,
 }
 
 impl SizeUnit {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Mb => "MB",
-            Self::Gb => "GB",
+            Self::Mib => "MiB",
+            Self::Gib => "GiB",
         }
     }
 
     pub fn multiplier(self) -> u64 {
         match self {
-            Self::Mb => 1024 * 1024,
-            Self::Gb => 1024 * 1024 * 1024,
+            Self::Mib => 1024 * 1024,
+            Self::Gib => 1024 * 1024 * 1024,
         }
     }
 
     pub fn toggled(self) -> Self {
         match self {
-            Self::Mb => Self::Gb,
-            Self::Gb => Self::Mb,
+            Self::Mib => Self::Gib,
+            Self::Gib => Self::Mib,
         }
     }
 }
@@ -193,7 +193,7 @@ impl Default for CreateSwapModal {
             path_input: tui_input::Input::default(),
             size_input: tui_input::Input::from("2"),
             priority_input: tui_input::Input::from("0"),
-            size_unit: SizeUnit::Gb,
+            size_unit: SizeUnit::Gib,
             activate_after: true,
             validation_error: None,
             completions: PathCompletions::default(),
@@ -267,7 +267,7 @@ mod tests {
             }
             _ => panic!("expected Form mode"),
         }
-        assert_eq!(modal.size_unit, SizeUnit::Gb);
+        assert_eq!(modal.size_unit, SizeUnit::Gib);
         assert!(modal.activate_after);
         assert!(modal.validation_error.is_none());
     }
@@ -361,20 +361,21 @@ mod tests {
     }
 
     #[test]
-    fn size_unit_toggled_flips_between_mb_and_gb() {
-        assert_eq!(SizeUnit::Mb.toggled(), SizeUnit::Gb);
-        assert_eq!(SizeUnit::Gb.toggled(), SizeUnit::Mb);
+    fn size_unit_toggled_flips_between_mib_and_gib() {
+        assert_eq!(SizeUnit::Mib.toggled(), SizeUnit::Gib);
+        assert_eq!(SizeUnit::Gib.toggled(), SizeUnit::Mib);
     }
 
     #[test]
     fn size_unit_label_matches_variant() {
-        assert_eq!(SizeUnit::Mb.label(), "MB");
-        assert_eq!(SizeUnit::Gb.label(), "GB");
+        assert_eq!(SizeUnit::Mib.label(), "MiB");
+        assert_eq!(SizeUnit::Gib.label(), "GiB");
     }
 
     #[test]
     fn size_unit_multiplier_matches_variant() {
-        assert_eq!(SizeUnit::Mb.multiplier(), 1024 * 1024);
-        assert_eq!(SizeUnit::Gb.multiplier(), 1024 * 1024 * 1024);
+        assert_eq!(SizeUnit::Mib.multiplier(), 1_048_576);
+        assert_eq!(SizeUnit::Gib.multiplier(), 1_073_741_824);
+        assert_eq!(2 * SizeUnit::Gib.multiplier(), 2_147_483_648);
     }
 }

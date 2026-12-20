@@ -400,13 +400,13 @@ mod tests {
     }
 
     #[test]
-    fn toggle_unit_flips_mb_gb() {
+    fn toggle_unit_flips_mib_gib() {
         let mut state = AppState::new(make_caps(), false);
         state.handle_action(Action::OpenCreateSwap);
         let before = state.create_swap_modal().unwrap().size_unit;
-        assert_eq!(before, SizeUnit::Gb);
+        assert_eq!(before, SizeUnit::Gib);
         state.handle_action(Action::CreateSwapToggleUnit);
-        assert_eq!(state.create_swap_modal().unwrap().size_unit, SizeUnit::Mb);
+        assert_eq!(state.create_swap_modal().unwrap().size_unit, SizeUnit::Mib);
     }
 
     #[test]
