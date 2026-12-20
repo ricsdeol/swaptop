@@ -59,8 +59,58 @@ Choices that go beyond the first draft of the rules:
   reads the 10-second average.
 - Swap is assumed to fill at the swap-out rate. Pages that are read back often stay in the
   swap cache and keep their slot, so swap-in is not subtracted.
-- A line saying which process swaps out the most (`Biggest swap-out: ...`) is not shown
-  yet, it needs the per-process rate of issue #16.
+
+### Biggest swap-out
+
+While the verdict is `watch` or `high`, a second row names the process whose swap grows
+fastest, so the verdict also says whose swap is growing and not only that memory is under
+pressure (the biggest growth is a lead, not proof of what causes the pressure):
+
+```
+│ ▲ Memory is short. Apps are waiting on swap.                                  │
+│   Biggest swap-out: insync (+12 MiB/s). Press 2 for processes, i to explain.  │
+```
+
+- **Where the rate comes from:** `VmSwap` in `/proc/<pid>/status`, the growth between the
+  last two collections of that process (about a second apart), the same figure as the
+  `Swap Δ` column of the Processes tab. Press `2`, clear the filter, use no grouping and sort
+  by `Swap Δ` to see the same process on top; `i` on it explains its swap.
+- **When it shows:** only with a process whose swap is growing. A process with a flat or
+  shrinking swap, or one seen once, is never named, and without any the row is absent.
+  It appears a couple of seconds after the verdict leaves `ok`, because the rate needs
+  two collections.
+- **Cost:** the processes are read only on the Processes tab, as before, and, on the other
+  tabs, only while the verdict is `watch` or `high`. In `ok` nothing extra is read. When
+  the verdict goes back to `ok` the collection stops (a collection still in flight at that
+  moment is discarded when it lands). The samples taken before are kept, but only count for
+  a rate when they are no more than 5 s before the next one, so a stale sample never becomes a
+  false rate if the pressure comes back later.
+- **Small terminals:** the row is the first thing to go. It needs a row beyond the minimum
+  of the compact layout (16 rows for the tab) and takes one from the chart in the full one,
+  so it is never shown in the minimal layout, and where the hints do not
+  fit (under 77 columns, 79 inside the box) it drops the `Press 2 ...` hints and keeps the
+  process and its rate.
+- **Explanation (`i`) on the Verdict panel:** names the process (with its pid, its rate and
+  how much of it is in swap), says to find it in the Processes tab and press `i` on it, and
+  lists `VmSwap` as the source.
+
+![Biggest swap-out in the verdict](screenshots/issue-29/overview-watch-120x40.png)
+
+The compact layout (80x24) keeps the row between the verdict and the metrics line:
+
+![Biggest swap-out at 80x24](screenshots/issue-29/overview-watch-80x24.png)
+
+The explanation of the Verdict panel (`i`), scrolled to the part that names the process
+and the source of the rate:
+
+![Verdict explanation naming the process](screenshots/issue-29/explain-verdict-12-120x40.png)
+
+On a calm machine nothing changes (and no process is read outside the Processes tab):
+
+![Overview in the ok state](screenshots/issue-29/overview-ok-120x40.png)
+
+These captures of the `watch` and `high` states come from the render tests, with a
+fixture, because provoking memory pressure on a real machine is not part of the check.
 
 ## Pressure (PSI)
 
@@ -94,8 +144,8 @@ cell and a full bar means the threshold was reached.
 
 | Rows available to the tab | What shows |
 |---------------------------|------------|
-| 24 or more | verdict box, the two boxes, chart, summary |
-| 15 to 23 | the verdict line and one line with the PSI and activity figures, chart, summary |
+| 24 or more | verdict box, the two boxes, chart, summary (one more row, in the box, for the biggest swap-out, taken from the chart at 24) |
+| 15 to 23 | the verdict line and one line with the PSI and activity figures, chart, summary (one more row under the verdict for the biggest swap-out, from 16) |
 | fewer | the gauges and the verdict line |
 
 ![Overview at 80x24](screenshots/issue-14/overview-80x24.png)

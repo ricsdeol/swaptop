@@ -8,8 +8,8 @@ use crate::app::verdict::{
     EXHAUSTION_MINUTES, PSI_FULL_HIGH_PERCENT, PSI_SOME_HIGH_PERCENT, PSI_SOME_WATCH_PERCENT,
     PressureLevel, SWAP_IN_WATCH_PAGES_PER_SEC, VerdictKind, is_swapping_in, psi_level,
 };
-use crate::format::format_bytes;
-use crate::platform::SwapKind;
+use crate::format::{format_bytes, format_signed_rate};
+use crate::platform::{ProcessRow, SwapKind};
 
 pub(super) fn explain_ram(state: &AppState) -> Explanation {
     let Some(usage) = &state.current else {
@@ -220,7 +220,7 @@ pub(super) fn explain_verdict(state: &AppState) -> Explanation {
     let Some(verdict) = state.verdict else {
         return waiting("Verdict");
     };
-    let (text, advice) = match verdict.kind {
+    let (text, mut advice) = match verdict.kind {
         VerdictKind::NoSwapInUse => (
             "No swap in use, so nothing has to come back. Memory is enough for now.".to_string(),
             "Nothing.".to_string(),
@@ -277,6 +277,13 @@ pub(super) fn explain_verdict(state: &AppState) -> Explanation {
             "{pages_read_back} pages were read back from swap in the last {observed_secs} seconds."
         ));
     }
+    if let Some((process, rate)) = state.biggest_swap_out() {
+        now.push(biggest_swap_out_now(process, rate));
+        advice.push_str(&format!(
+            " {} is the one filling swap fastest: press 2, find it in the Processes tab and press i on it to see how fast its swap grows.",
+            process.name
+        ));
+    }
     Explanation {
         title: "Verdict".to_string(),
         summary: vec!["A one-line summary of how memory is doing, from three signals: memory pressure, pages read back from swap and how fast swap fills.".to_string()],
@@ -308,10 +315,21 @@ pub(super) fn explain_verdict(state: &AppState) -> Explanation {
                 SOURCES,
                 vec![
                     "PSI: /proc/pressure/memory. Swap-in and swap-out: pswpin and pswpout in /proc/vmstat. Swap totals: /proc/meminfo. The thresholds are constants in the source, in src/app/verdict.rs.".to_string(),
+                    "The biggest swap-out: VmSwap in /proc/<pid>/status of each process. Its rate is how much that grew between the last two readings, about a second apart. Outside the Processes tab swaptop reads the processes only while the verdict is watch or high, so a calm machine pays nothing.".to_string(),
                 ],
             ),
         ],
     }
+}
+
+fn biggest_swap_out_now(process: &ProcessRow, rate: f64) -> String {
+    format!(
+        "{} (pid {}) is the process whose swap grows fastest: {} now, with {} of it in swap.",
+        process.name,
+        process.pid,
+        format_signed_rate(rate),
+        format_bytes(process.swap)
+    )
 }
 
 pub(super) fn explain_pressure(state: &AppState) -> Explanation {

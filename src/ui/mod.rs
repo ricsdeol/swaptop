@@ -635,6 +635,14 @@ mod render_tests {
 
     /// Four snapshots, one second apart, with 1.2k pages/s swapped in.
     fn state_with_health(tab: Tab, pressure: Option<(f64, f64)>) -> AppState {
+        state_with_health_and_processes(tab, pressure, |_| vec![])
+    }
+
+    fn state_with_health_and_processes(
+        tab: Tab,
+        pressure: Option<(f64, f64)>,
+        processes_at: impl Fn(u64) -> Vec<crate::platform::ProcessRow>,
+    ) -> AppState {
         let mut state = state_on(tab, Scenario::NoOverlay);
         let averages = |avg10| PressureAverages {
             avg10,
@@ -644,6 +652,7 @@ mod render_tests {
         for second in 0..4_u64 {
             let mut snapshot = make_snapshot();
             snapshot.timestamp = state.start_time + std::time::Duration::from_secs(second);
+            snapshot.processes = processes_at(second);
             snapshot.kernel = KernelMemoryStats {
                 available: Some(14 * 1024 * 1024 * 1024),
                 pressure: pressure.map(|(some, full)| MemoryPressure {
@@ -765,6 +774,161 @@ mod render_tests {
             !text.contains("Pressure (PSI)") && text.contains("Memory History"),
             "{text}"
         );
+    }
+
+    const MIB: u64 = 1024 * 1024;
+
+    fn state_with_a_swap_out(tab: Tab, pressure: Option<(f64, f64)>) -> AppState {
+        state_with_health_and_processes(tab, pressure, |second| {
+            vec![
+                make_process(11, "insync", 100 * MIB + 12 * MIB * second),
+                make_process(12, "chrome", 400 * MIB + MIB * second),
+                make_process(13, "bash", 0),
+            ]
+        })
+    }
+
+    const SWAP_OUT_LINE: &str = "Biggest swap-out: insync (+12 MiB/s).";
+
+    #[test]
+    fn the_verdict_box_names_the_biggest_swap_out_under_the_verdict() {
+        let state = state_with_a_swap_out(Tab::Overview, Some(PSI_SOME_HIGH));
+
+        let lines = text_lines(&state, 120, 40);
+
+        let (verdict_row, verdict) = line_with(&lines, "Memory is short");
+        let swap_out = &lines[verdict_row + 1];
+        assert!(
+            swap_out.contains(
+                "Biggest swap-out: insync (+12 MiB/s). Press 2 for processes, i to explain."
+            ),
+            "{}",
+            lines.join("\n")
+        );
+        let column_of = |line: &str, word: &str| line[..line.find(word).unwrap()].chars().count();
+        assert_eq!(
+            column_of(swap_out, "Biggest"),
+            column_of(verdict, "Memory"),
+            "the line lines up with the verdict text"
+        );
+        assert!(
+            lines[verdict_row + 2].starts_with('└'),
+            "{}",
+            lines.join("\n")
+        );
+    }
+
+    #[test]
+    fn the_collapsed_overview_keeps_the_swap_out_between_the_verdict_and_the_metrics() {
+        let state = state_with_a_swap_out(Tab::Overview, Some(PSI_SOME_HIGH));
+
+        let lines = text_lines(&state, 80, 24);
+
+        let (verdict_row, _) = line_with(&lines, "Memory is short");
+        assert!(
+            lines[verdict_row + 1].contains(SWAP_OUT_LINE),
+            "{}",
+            lines.join("\n")
+        );
+        assert!(
+            lines[verdict_row + 2].contains("PSI some"),
+            "{}",
+            lines.join("\n")
+        );
+    }
+
+    #[rstest]
+    #[case::no_pressure_and_flat_swap(None)]
+    #[case::pressure(Some(PSI_SOME_HIGH))]
+    fn no_line_without_a_growing_swap(#[case] pressure: Option<(f64, f64)>) {
+        let state = state_with_health_and_processes(Tab::Overview, pressure, |_| {
+            vec![make_process(11, "insync", 100 * MIB)]
+        });
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(!text.contains("Biggest swap-out"), "{text}");
+    }
+
+    #[test]
+    fn no_line_while_memory_is_calm_even_with_processes_growing() {
+        let mut state = state_with_a_swap_out(Tab::Overview, Some(PSI_SOME_HIGH));
+        state.verdict = Some(crate::app::Verdict {
+            level: crate::app::verdict::PressureLevel::Ok,
+            kind: crate::app::verdict::VerdictKind::NoSwapInUse,
+        });
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(!text.contains("Biggest swap-out"), "{text}");
+    }
+
+    #[rstest]
+    #[case::full_density_with_a_spare_row(120, 40, true)]
+    #[case::compact_density_with_a_spare_row(80, 24, true)]
+    #[case::compact_without_a_spare_row(80, 23, false)]
+    #[case::minimal(40, 8, false)]
+    fn the_swap_out_line_is_the_first_thing_to_go(
+        #[case] width: u16,
+        #[case] height: u16,
+        #[case] shown: bool,
+    ) {
+        let state = state_with_a_swap_out(Tab::Overview, Some(PSI_SOME_HIGH));
+
+        let text = text_lines(&state, width, height).join("\n");
+
+        assert_eq!(text.contains("Biggest swap-out"), shown, "{text}");
+    }
+
+    #[test]
+    fn the_swap_out_line_shows_at_every_height_from_the_compact_layout_up() {
+        let state = state_with_a_swap_out(Tab::Overview, Some(PSI_SOME_HIGH));
+
+        for height in 24..=44 {
+            let text = text_lines(&state, 100, height).join("\n");
+            assert!(text.contains(SWAP_OUT_LINE), "height {height}:\n{text}");
+            assert!(text.contains("Memory History"), "height {height}:\n{text}");
+        }
+    }
+
+    #[rstest]
+    #[case::box_fits_the_hints(79, true)]
+    #[case::box_one_column_short(78, false)]
+    fn the_box_counts_its_border_when_fitting_the_swap_out_hints(
+        #[case] width: u16,
+        #[case] hints_shown: bool,
+    ) {
+        let state = state_with_a_swap_out(Tab::Overview, Some(PSI_SOME_HIGH));
+
+        let text = text_lines(&state, width, 40).join("\n");
+
+        assert!(text.contains(SWAP_OUT_LINE), "{text}");
+        assert_eq!(
+            text.contains("Press 2 for processes"),
+            hints_shown,
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_swap_out_line_loses_its_hints_on_a_narrow_overview() {
+        let state = state_with_a_swap_out(Tab::Overview, Some(PSI_SOME_HIGH));
+
+        let text = text_lines(&state, 60, 24).join("\n");
+
+        assert!(text.contains(SWAP_OUT_LINE), "{text}");
+        assert!(!text.contains("Press 2"), "{text}");
+    }
+
+    #[rstest]
+    fn render_does_not_panic_with_a_swap_out_line(
+        #[values((120, 40), (80, 24), (80, 19), (60, 17), (40, 8), (20, 3), (1, 1))] size: (
+            u16,
+            u16,
+        ),
+    ) {
+        let state = state_with_a_swap_out(Tab::Overview, Some(PSI_SOME_HIGH));
+        draw(&state, size.0, size.1);
     }
 
     #[test]

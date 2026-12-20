@@ -17,6 +17,7 @@ pub use usage_history::UsageHistory;
 pub use verdict::Verdict;
 
 use process_groups::{RowLayout, VisibleRow};
+use verdict::PressureLevel;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -126,6 +127,8 @@ pub struct AppState {
     /// Bytes per second of swap growth of each process with two recent samples, recomputed
     /// with every snapshot.
     swap_rates: HashMap<u32, f64>,
+    /// Whether the collection in flight reads processes only for the verdict to name one.
+    collecting_processes_for_verdict: bool,
     group_by: GroupBy,
     /// Keys of the groups the user opened; kept across refreshes, dropped when the grouping
     /// changes because keys of different modes can collide.
@@ -172,6 +175,7 @@ impl AppState {
             boot_origins: None,
             processes: Vec::new(),
             swap_rates: HashMap::new(),
+            collecting_processes_for_verdict: false,
             group_by: GroupBy::None,
             expanded_groups: HashSet::new(),
             groups: Vec::new(),
@@ -253,10 +257,18 @@ impl AppState {
     fn start_collect(&mut self) -> PlatformCommand {
         self.collect_in_progress = true;
         let on_processes_tab = self.active_tab == Tab::Processes;
+        self.collecting_processes_for_verdict = !on_processes_tab && self.memory_is_stressed();
         PlatformCommand::Collect {
-            include_processes: on_processes_tab,
+            include_processes: on_processes_tab || self.collecting_processes_for_verdict,
             include_cgroups: on_processes_tab && self.group_by == GroupBy::Cgroup,
         }
+    }
+
+    /// Whether the verdict is watch or high, the only states in which it names a process and
+    /// so needs the processes collected on every tab.
+    fn memory_is_stressed(&self) -> bool {
+        self.verdict
+            .is_some_and(|verdict| verdict.level != PressureLevel::Ok)
     }
 
     pub fn processes(&self) -> &[ProcessRow] {
@@ -321,6 +333,15 @@ impl AppState {
         growing.sort_by(|(_, left_rate), (_, right_rate)| right_rate.total_cmp(left_rate));
         growing.truncate(limit);
         growing
+    }
+
+    /// The process whose swap grows fastest, with its rate in bytes per second, for the verdict
+    /// to name; `None` while memory is calm, even on the Processes tab, which collects them.
+    pub fn biggest_swap_out(&self) -> Option<(&ProcessRow, f64)> {
+        if !self.memory_is_stressed() {
+            return None;
+        }
+        self.top_swap_out(1).into_iter().next()
     }
 
     fn swapping_out_names(&self) -> Vec<String> {
@@ -799,6 +820,54 @@ mod tests {
             state.handle_action(Action::Tick),
             Some(PlatformCommand::Collect {
                 include_processes,
+                include_cgroups: false
+            })
+        );
+    }
+
+    fn verdict_at(level: PressureLevel) -> Verdict {
+        Verdict {
+            level,
+            kind: verdict::VerdictKind::SwapActive,
+        }
+    }
+
+    #[rstest::rstest]
+    #[case::calm_overview(Tab::Overview, Some(PressureLevel::Ok), false)]
+    #[case::no_verdict_yet(Tab::Overview, None, false)]
+    #[case::watch_overview(Tab::Overview, Some(PressureLevel::Watch), true)]
+    #[case::high_overview(Tab::Overview, Some(PressureLevel::High), true)]
+    #[case::watch_devices(Tab::Devices, Some(PressureLevel::Watch), true)]
+    #[case::high_tuning(Tab::Tuning, Some(PressureLevel::High), true)]
+    #[case::calm_processes(Tab::Processes, Some(PressureLevel::Ok), true)]
+    fn tick_collects_processes_off_the_processes_tab_only_while_memory_is_stressed(
+        #[case] tab: Tab,
+        #[case] level: Option<PressureLevel>,
+        #[case] include_processes: bool,
+    ) {
+        let mut state = AppState::new(make_caps(), false);
+        state.active_tab = tab;
+        state.verdict = level.map(verdict_at);
+
+        assert_eq!(
+            state.handle_action(Action::Tick),
+            Some(PlatformCommand::Collect {
+                include_processes,
+                include_cgroups: false
+            })
+        );
+    }
+
+    #[test]
+    fn cgroups_are_still_read_only_on_the_processes_tab() {
+        let mut state = AppState::new(make_caps(), false);
+        state.group_by = GroupBy::Cgroup;
+        state.verdict = Some(verdict_at(PressureLevel::High));
+
+        assert_eq!(
+            state.handle_action(Action::Tick),
+            Some(PlatformCommand::Collect {
+                include_processes: true,
                 include_cgroups: false
             })
         );
