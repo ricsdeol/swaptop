@@ -72,7 +72,7 @@ impl Probes {
 fn probes(scope: Scope) -> Probes {
     match scope {
         Scope::Global => Probes::only(
-            [Tab::Overview, Tab::Processes, Tab::Devices]
+            [Tab::Overview, Tab::Processes, Tab::Devices, Tab::Tuning]
                 .into_iter()
                 .map(|tab| screen(tab, None, false))
                 .collect(),
@@ -96,6 +96,11 @@ fn probes(scope: Scope) -> Probes {
             }
             Probes::only(contexts)
         }
+        Scope::Tuning => Probes::only(vec![
+            screen(Tab::Tuning, None, false),
+            screen(Tab::Tuning, None, true),
+        ]),
+        Scope::TuningEdit => Probes::only(vec![with_overlay(OverlayContext::TuningEdit)]),
         Scope::Filter => Probes::only(vec![with_overlay(OverlayContext::Filter)]),
         Scope::ProcessDetail => Probes::only(vec![
             with_overlay(OverlayContext::ProcessDetail {
@@ -141,13 +146,15 @@ fn probes(scope: Scope) -> Probes {
     }
 }
 
-const SCOPES: [Scope; 10] = [
+const SCOPES: [Scope; 12] = [
     Scope::Global,
     Scope::Overview,
     Scope::Processes,
     Scope::Filter,
     Scope::ProcessDetail,
     Scope::Devices,
+    Scope::Tuning,
+    Scope::TuningEdit,
     Scope::DeviceConfirm,
     Scope::NewSwap,
     Scope::Help,
@@ -156,7 +163,10 @@ const SCOPES: [Scope; 10] = [
 
 /// Scopes whose keys are read on a screen, next to the global ones.
 fn is_screen_scope(scope: Scope) -> bool {
-    matches!(scope, Scope::Overview | Scope::Processes | Scope::Devices)
+    matches!(
+        scope,
+        Scope::Overview | Scope::Processes | Scope::Devices | Scope::Tuning
+    )
 }
 
 fn pressable_keys() -> Vec<KeyEvent> {

@@ -1,0 +1,130 @@
+use super::{
+    Assessment, CONFUSING_TERMS, Explanation, HOW_IT_ADDS_UP, RIGHT_NOW, SOURCES, Section,
+    WHAT_IT_IS, WHAT_TO_DO,
+};
+use crate::app::AppState;
+use crate::app::verdict::PressureLevel;
+use crate::platform::{SwapKind, TunableId, tuning::TunableSource};
+
+const SWAPTOP_CONF: &str = "/etc/sysctl.d/90-swaptop.conf";
+
+pub(super) fn explain_tunable(state: &AppState, id: TunableId) -> Explanation {
+    let tunable = id.tunable();
+    let has_zram = state
+        .devices
+        .iter()
+        .any(|device| device.active && device.kind == SwapKind::Zram);
+    let (summary, note) = tunable.explanation(has_zram);
+    let reading = state
+        .tuning
+        .snapshot()
+        .and_then(|snapshot| snapshot.reading(id));
+    let current = reading.and_then(|reading| reading.current.as_deref());
+    let persisted = reading.and_then(|reading| reading.persisted.as_ref());
+    let is_sysctl = tunable.source == TunableSource::Sysctl;
+
+    let differs = is_sysctl
+        && current
+            .zip(persisted)
+            .is_some_and(|(current, persisted)| current != persisted.value);
+    let assessment = match (current, persisted) {
+        (None, _) => Assessment::ok(format!(
+            "{} is not available on this kernel, so there is nothing to judge.",
+            tunable.name
+        )),
+        (Some(current), Some(persisted)) if differs => Assessment::new(
+            PressureLevel::Watch,
+            format!(
+                "The live value is {current} but {} sets {} for the next boot: after a reboot it becomes {}.",
+                persisted.origin_label(),
+                persisted.value,
+                persisted.value
+            ),
+        ),
+        (Some(current), _) if current == tunable.default => Assessment::ok(format!(
+            "At the kernel default ({current}). There is no right value in general: it depends on the workload."
+        )),
+        (Some(current), _) => Assessment::ok(format!(
+            "{current}, not the default {}. That is a choice, not a fault: nothing here says which value is best for your workload.",
+            tunable.default
+        )),
+    };
+
+    let mut numbers = vec![format!(
+        "Current {}. Default {}.{}",
+        current.unwrap_or("-"),
+        tunable.default,
+        tunable
+            .range
+            .map_or(String::new(), |range| format!(" swaptop accepts {range}."))
+    )];
+    numbers.push(match persisted {
+        Some(persisted) => format!(
+            "Persisted {} in {}: the value the next boot sets.",
+            persisted.value,
+            persisted.origin_label()
+        ),
+        None => {
+            "Persisted -: nothing sets it at boot, so a reboot goes back to the kernel default."
+                .to_string()
+        }
+    });
+
+    let mut terms = Vec::new();
+    if is_sysctl {
+        terms.push(format!(
+            "Changing it here applies at once and is lost at reboot. s saves the live value to {SWAPTOP_CONF}, which systemd-sysctl reads at boot, unless a later file in sysctl.d overrides it."
+        ));
+    } else {
+        terms.push("zswap settings are module parameters. They persist only on the kernel command line, so swaptop shows them read-only.".to_string());
+    }
+    terms.push("Default is what the kernel uses when nothing sets the value; \"config\" means it depends on how the kernel was built.".to_string());
+
+    let actions = if is_sysctl {
+        vec![if state.is_root {
+            "Enter changes it, s saves the live value for boot, u restores what it was when swaptop started.".to_string()
+        } else {
+            "Run swaptop as root (sudo swaptop) to change it. Enter then changes it, s saves it for boot and u restores the old values.".to_string()
+        }]
+    } else {
+        vec![format!(
+            "Add {}=<value> to the kernel command line in the bootloader configuration and reboot.",
+            tunable.name
+        )]
+    };
+
+    let location = match tunable.source {
+        TunableSource::Sysctl => format!("/proc/sys/{}", tunable.relative_path()),
+        TunableSource::Zswap => format!("/sys/module/zswap/parameters/{}", tunable.relative_path()),
+    };
+    Explanation {
+        title: tunable.name.to_string(),
+        summary: vec![summary.to_string()],
+        assessment,
+        sections: vec![
+            Section::new(
+                WHAT_IT_IS,
+                if note.is_empty() {
+                    vec![]
+                } else {
+                    vec![note.to_string()]
+                },
+            ),
+            Section::new(HOW_IT_ADDS_UP, numbers),
+            Section::new(RIGHT_NOW, vec![]),
+            Section::new(CONFUSING_TERMS, terms),
+            Section::new(WHAT_TO_DO, actions),
+            Section::new(
+                SOURCES,
+                vec![
+                    format!("Current: {location}."),
+                    if is_sysctl {
+                        "Persisted: the .conf files of /etc/sysctl.d, /run/sysctl.d, /usr/lib/sysctl.d and /etc/sysctl.conf, resolved the way systemd-sysctl does.".to_string()
+                    } else {
+                        "Persisted: the kernel command line in /proc/cmdline.".to_string()
+                    },
+                ],
+            ),
+        ],
+    }
+}

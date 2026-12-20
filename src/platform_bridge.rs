@@ -85,6 +85,24 @@ impl PlatformBridge {
                             let _ = action_tx.send(Action::CreateSwapSetCompletions(completions));
                         }
                     }
+                    PlatformCommand::LoadTuning => Self::send_tuning(&*backend, &action_tx),
+                    PlatformCommand::ApplyTunables { changes } => {
+                        let failures: Vec<String> = changes
+                            .into_iter()
+                            .filter_map(|change| backend.write_tunable(change).err())
+                            .map(|error| error.to_string())
+                            .collect();
+                        if !failures.is_empty() {
+                            let _ = action_tx.send(Action::SetError(failures.join("; ")));
+                        }
+                        Self::send_tuning(&*backend, &action_tx);
+                    }
+                    PlatformCommand::PersistTunable(change) => {
+                        if let Err(error) = backend.persist_tunable(change) {
+                            let _ = action_tx.send(Action::SetError(error.to_string()));
+                        }
+                        Self::send_tuning(&*backend, &action_tx);
+                    }
                     PlatformCommand::Shutdown => break,
                 }
             }
@@ -155,6 +173,16 @@ impl PlatformBridge {
                 let _ = action_tx.send(Action::SetError(error.to_string()));
             }
         }
+    }
+
+    /// Reads the settings again after every change, so the screen shows what the kernel
+    /// holds rather than what was asked for.
+    fn send_tuning(backend: &dyn PlatformProvider, action_tx: &UnboundedSender<Action>) {
+        let action = match backend.read_tuning() {
+            Ok(snapshot) => Action::TuningLoaded(snapshot),
+            Err(error) => Action::SetError(error.to_string()),
+        };
+        let _ = action_tx.send(action);
     }
 
     fn handle_device_op(
@@ -260,7 +288,7 @@ mod tests {
     use crate::platform::{
         Capabilities, CreateSwapJob, CreateSwapPlan, CreateSwapProgress, CreateSwapRequest,
         KernelMemoryStats, PlatformProvider, ProcessRow, StepId, StepStatus, SwapDevice, SwapInfo,
-        SwapPriority, VmCounters,
+        SwapPriority, TunableChange, TunableId, TuningSnapshot, VmCounters,
     };
     use crate::test_support::TempDir;
     use rstest::rstest;
@@ -289,6 +317,9 @@ mod tests {
         create_swap_requests: Arc<Mutex<Vec<CreateSwapRequest>>>,
         refuse_deletion: bool,
         delete_calls: Arc<Mutex<Vec<PathBuf>>>,
+        tunable_writes: Arc<Mutex<Vec<TunableChange>>>,
+        persisted_tunables: Arc<Mutex<Vec<TunableChange>>>,
+        refused_tunable: Option<TunableId>,
     }
 
     type SwapOnCall = (PathBuf, Option<i16>);
@@ -326,6 +357,17 @@ mod tests {
                 create_swap_requests: Arc::default(),
                 refuse_deletion: false,
                 delete_calls: Arc::default(),
+                tunable_writes: Arc::default(),
+                persisted_tunables: Arc::default(),
+                refused_tunable: None,
+            }
+        }
+
+        /// Refuses writes and saves of one setting, as a kernel without it would.
+        fn refusing_tunable(id: TunableId) -> Self {
+            Self {
+                refused_tunable: Some(id),
+                ..Self::healthy()
             }
         }
 
@@ -442,6 +484,23 @@ mod tests {
                 can_swap_on: true,
                 has_per_process: true,
             }
+        }
+        fn read_tuning(&self) -> crate::platform::Result<TuningSnapshot> {
+            Ok(TuningSnapshot::default())
+        }
+        fn write_tunable(&self, change: TunableChange) -> crate::platform::Result<()> {
+            if self.refused_tunable == Some(change.id) {
+                return Err(io::Error::other("mock tunable error").into());
+            }
+            self.tunable_writes.lock().unwrap().push(change);
+            Ok(())
+        }
+        fn persist_tunable(&self, change: TunableChange) -> crate::platform::Result<()> {
+            if self.refused_tunable == Some(change.id) {
+                return Err(io::Error::other("mock save error").into());
+            }
+            self.persisted_tunables.lock().unwrap().push(change);
+            Ok(())
         }
         fn invalidate_device_cache(&self) {
             self.cache_invalidations.fetch_add(1, Ordering::SeqCst);
@@ -1312,5 +1371,140 @@ mod tests {
         run_device_op(backend, Path::new("/dev/sda2"), DeviceOpKind::Off);
 
         assert_eq!(invalidations.load(Ordering::SeqCst), 1);
+    }
+
+    fn change(id: TunableId, value: i64) -> TunableChange {
+        TunableChange { id, value }
+    }
+
+    fn drain(
+        bridge: PlatformBridge,
+        action_rx: &mut tokio::sync::mpsc::UnboundedReceiver<Action>,
+    ) -> Vec<Action> {
+        bridge.shutdown();
+        std::iter::from_fn(|| action_rx.try_recv().ok()).collect()
+    }
+
+    #[test]
+    fn load_tuning_sends_the_snapshot() {
+        let (action_tx, mut action_rx) = tokio::sync::mpsc::unbounded_channel();
+        let bridge =
+            PlatformBridge::spawn_with_backend(Box::new(MockBackend::healthy()), action_tx);
+        bridge.send(PlatformCommand::LoadTuning).unwrap();
+
+        let actions = drain(bridge, &mut action_rx);
+
+        assert!(
+            matches!(actions.as_slice(), [Action::TuningLoaded(_)]),
+            "{actions:?}"
+        );
+    }
+
+    #[test]
+    fn unsupported_platforms_report_why_tuning_is_empty() {
+        let (action_tx, mut action_rx) = tokio::sync::mpsc::unbounded_channel();
+        let backend = crate::platform::unsupported::UnsupportedBackend::new("no", true);
+        let bridge = PlatformBridge::spawn_with_backend(Box::new(backend), action_tx);
+        bridge.send(PlatformCommand::LoadTuning).unwrap();
+
+        let actions = drain(bridge, &mut action_rx);
+
+        assert!(
+            matches!(actions.as_slice(), [Action::SetError(message)] if message == "kernel tuning is not supported on this platform"),
+            "{actions:?}"
+        );
+    }
+
+    #[test]
+    fn applying_changes_writes_each_one_then_reloads() {
+        let (action_tx, mut action_rx) = tokio::sync::mpsc::unbounded_channel();
+        let backend = MockBackend::healthy();
+        let writes = backend.tunable_writes.clone();
+        let bridge = PlatformBridge::spawn_with_backend(Box::new(backend), action_tx);
+        let changes = vec![
+            change(TunableId::Swappiness, 10),
+            change(TunableId::PageCluster, 0),
+        ];
+        bridge
+            .send(PlatformCommand::ApplyTunables {
+                changes: changes.clone(),
+            })
+            .unwrap();
+
+        let actions = drain(bridge, &mut action_rx);
+
+        assert_eq!(*writes.lock().unwrap(), changes);
+        assert!(
+            matches!(actions.as_slice(), [Action::TuningLoaded(_)]),
+            "{actions:?}"
+        );
+    }
+
+    #[test]
+    fn a_refused_change_reports_the_error_and_still_applies_the_others() {
+        let (action_tx, mut action_rx) = tokio::sync::mpsc::unbounded_channel();
+        let backend = MockBackend::refusing_tunable(TunableId::Swappiness);
+        let writes = backend.tunable_writes.clone();
+        let bridge = PlatformBridge::spawn_with_backend(Box::new(backend), action_tx);
+        bridge
+            .send(PlatformCommand::ApplyTunables {
+                changes: vec![
+                    change(TunableId::Swappiness, 10),
+                    change(TunableId::PageCluster, 0),
+                ],
+            })
+            .unwrap();
+
+        let actions = drain(bridge, &mut action_rx);
+
+        assert_eq!(*writes.lock().unwrap(), [change(TunableId::PageCluster, 0)]);
+        assert!(
+            matches!(actions.as_slice(), [Action::SetError(message), Action::TuningLoaded(_)] if message.contains("mock tunable error")),
+            "{actions:?}"
+        );
+    }
+
+    #[test]
+    fn persisting_saves_the_change_without_applying_it_and_reloads() {
+        let (action_tx, mut action_rx) = tokio::sync::mpsc::unbounded_channel();
+        let backend = MockBackend::healthy();
+        let writes = backend.tunable_writes.clone();
+        let saved = backend.persisted_tunables.clone();
+        let bridge = PlatformBridge::spawn_with_backend(Box::new(backend), action_tx);
+        bridge
+            .send(PlatformCommand::PersistTunable(change(
+                TunableId::Swappiness,
+                10,
+            )))
+            .unwrap();
+
+        let actions = drain(bridge, &mut action_rx);
+
+        assert_eq!(*saved.lock().unwrap(), [change(TunableId::Swappiness, 10)]);
+        assert!(writes.lock().unwrap().is_empty());
+        assert!(
+            matches!(actions.as_slice(), [Action::TuningLoaded(_)]),
+            "{actions:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_save_reports_the_error_before_the_reload() {
+        let (action_tx, mut action_rx) = tokio::sync::mpsc::unbounded_channel();
+        let backend = MockBackend::refusing_tunable(TunableId::Swappiness);
+        let bridge = PlatformBridge::spawn_with_backend(Box::new(backend), action_tx);
+        bridge
+            .send(PlatformCommand::PersistTunable(change(
+                TunableId::Swappiness,
+                10,
+            )))
+            .unwrap();
+
+        let actions = drain(bridge, &mut action_rx);
+
+        assert!(
+            matches!(actions.as_slice(), [Action::SetError(message), Action::TuningLoaded(_)] if message.contains("mock save error")),
+            "{actions:?}"
+        );
     }
 }

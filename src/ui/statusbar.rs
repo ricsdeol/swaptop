@@ -10,7 +10,7 @@ use ratatui::{
 
 use crate::actions::OpStatus;
 use crate::app::{AppState, Overlay, Tab};
-use crate::ui::{design, devices, overview, processes};
+use crate::ui::{design, devices, overview, processes, tuning};
 
 pub type Hint = (&'static str, &'static str);
 
@@ -18,7 +18,7 @@ pub type Hint = (&'static str, &'static str);
 /// shortcuts, `Tab` and the tab digits included, are in the help.
 const CLOSING_HINTS: &[Hint] = &[("q", "quit"), ("?", "help")];
 const HELP_HINTS: &[Hint] = &[("j/k", "scroll"), ("Esc/?", "close")];
-const EXPLAIN_HINTS: &[Hint] = &[("Esc/i", "close")];
+const EXPLAIN_HINTS: &[Hint] = &[("j/k", "scroll"), ("Esc/i", "close")];
 
 const MAX_HINT_ROWS: u16 = 2;
 const HINT_SEPARATOR: &str = "  ";
@@ -105,12 +105,14 @@ fn hint_sets(state: &AppState) -> (&'static [Hint], &'static [Hint]) {
                 Tab::Overview => overview::hints(),
                 Tab::Processes => processes::hints(state),
                 Tab::Devices => devices::hints(),
+                Tab::Tuning => tuning::hints(state),
             };
             (tab_hints, CLOSING_HINTS)
         }
         Overlay::Filter => (&[], processes::filter_hints()),
+        Overlay::TuningEdit(_) => (&[], tuning::hints(state)),
         Overlay::Help { .. } => (&[], HELP_HINTS),
-        Overlay::Explain(_) => (&[], EXPLAIN_HINTS),
+        Overlay::Explain { .. } => (&[], EXPLAIN_HINTS),
         _ => (&[], &[]),
     }
 }
@@ -187,7 +189,7 @@ mod tests {
 
     fn tokens(label: &str) -> Vec<&str> {
         label
-            .split(|character: char| character == ' ' || character == '/')
+            .split([' ', '/'])
             .filter(|token| !token.is_empty())
             .collect()
     }
@@ -226,10 +228,21 @@ mod tests {
             ),
             (
                 Tab::Overview,
-                Overlay::Explain(crate::app::ExplainTarget::Panel(
-                    crate::app::OverviewPanel::Ram,
-                )),
+                Overlay::Explain {
+                    target: crate::app::ExplainTarget::Panel(crate::app::OverviewPanel::Ram),
+                    scroll: 0,
+                },
                 vec![Scope::Explain],
+            ),
+            (
+                Tab::Tuning,
+                Overlay::None,
+                vec![Scope::Global, Scope::Tuning],
+            ),
+            (
+                Tab::Tuning,
+                Overlay::TuningEdit(String::new()),
+                vec![Scope::TuningEdit],
             ),
         ];
         for (tab, overlay, scopes) in cases {
@@ -254,7 +267,7 @@ mod tests {
 
     #[test]
     fn the_plain_screen_footer_has_at_most_five_hints_and_ends_with_help() {
-        for tab in [Tab::Overview, Tab::Processes, Tab::Devices] {
+        for tab in [Tab::Overview, Tab::Processes, Tab::Devices, Tab::Tuning] {
             let mut state = AppState::new(make_caps(), false);
             state.active_tab = tab;
             let (tab_hints, closing_hints) = hint_sets(&state);

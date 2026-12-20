@@ -1,0 +1,386 @@
+use super::{
+    Assessment, CONFUSING_TERMS, Explanation, HOW_IT_ADDS_UP, RIGHT_NOW, SOURCES, Section,
+    WHAT_IT_IS, WHAT_TO_DO, format_bytes, percent,
+};
+use crate::app::AppState;
+use crate::app::overflow::{FULL_PERCENT, Overflow, find_overflow, is_full};
+use crate::app::verdict::PressureLevel;
+use crate::platform::{CompressedSwap, SwapDevice, SwapKind, ZswapStatus};
+
+const GIB: u64 = 1024 * 1024 * 1024;
+
+pub(super) fn explain_device(state: &AppState, device: &SwapDevice) -> Explanation {
+    let overflow = find_overflow(&state.devices);
+    let assessment = assess(device, overflow.as_ref());
+    let (summary, sections) = match (&device.compressed, device.kind) {
+        _ if !device.active => (inactive_summary(device), inactive_sections(device)),
+        (Some(compressed), _) => (
+            vec![format!(
+                "zram is a swap disk that lives in RAM and stores pages compressed. {} of pages use {} of RAM here{}.",
+                format_bytes(compressed.original),
+                format_bytes(compressed.ram_used),
+                compressed
+                    .ratio()
+                    .map_or(String::new(), |ratio| format!(" ({ratio:.1}x)")),
+            )],
+            zram_sections(state, device, compressed, overflow.as_ref()),
+        ),
+        (None, SwapKind::Zram) => (
+            vec!["zram is a swap disk that lives in RAM. Its figures could not be read.".to_string()],
+            vec![Section::new(
+                SOURCES,
+                vec!["/sys/block/<zram>/mm_stat could not be read, so the RAM cost and the ratio are unknown. Size, usage and priority come from /proc/swaps.".to_string()],
+            )],
+        ),
+        (None, kind) => (
+            vec![format!(
+                "A swap {} on disk: {} of {} used, priority {}.",
+                kind.to_string().to_lowercase(),
+                format_bytes(device.used),
+                format_bytes(device.total),
+                device.priority
+            )],
+            disk_sections(device, overflow.as_ref()),
+        ),
+    };
+    Explanation {
+        title: device.path.display().to_string(),
+        summary,
+        assessment,
+        sections,
+    }
+}
+
+fn assess(device: &SwapDevice, overflow: Option<&Overflow<'_>>) -> Assessment {
+    let compressed = device.kind == SwapKind::Zram;
+    if !device.active {
+        return Assessment::ok("Nothing to worry about: it is off.");
+    }
+    if let Some(overflow) = overflow.filter(|overflow| overflow.is_full(device)) {
+        let slower = if overflow.next.iter().any(|next| next.kind != SwapKind::Zram) {
+            ", which is slower"
+        } else {
+            ""
+        };
+        let tail = if compressed {
+            " A bigger zram or less memory use would keep swap off the disk."
+        } else {
+            ""
+        };
+        return Assessment::new(
+            PressureLevel::Watch,
+            format!(
+                "It is full, so the kernel now swaps to {}{slower}.{tail}",
+                path_list(&overflow.next)
+            ),
+        );
+    }
+    if let Some(overflow) =
+        overflow.filter(|overflow| overflow.takes_overflow(device) && !compressed)
+    {
+        return Assessment::new(
+            PressureLevel::Watch,
+            format!(
+                "It takes the overflow of {}, so some pages now sit on disk, which is slower.",
+                path_list(&overflow.full)
+            ),
+        );
+    }
+    if is_full(device) {
+        return Assessment::new(
+            PressureLevel::High,
+            format!(
+                "It is over {FULL_PERCENT}% full and there is no other swap to spill into: new pages cannot be swapped out."
+            ),
+        );
+    }
+    match device.compressed.as_ref() {
+        Some(compressed) => Assessment::ok(format!(
+            "Plenty of room, and compression saves {} of RAM.",
+            format_bytes(compressed.saved())
+        )),
+        None => Assessment::ok("Plenty of room."),
+    }
+}
+
+fn path_list(devices: &[&SwapDevice]) -> String {
+    devices
+        .iter()
+        .map(|device| device.path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn inactive_summary(device: &SwapDevice) -> Vec<String> {
+    vec![format!(
+        "A swap {} that is not active: the kernel is not swapping to it.",
+        device.kind.to_string().to_lowercase()
+    )]
+}
+
+fn inactive_sections(device: &SwapDevice) -> Vec<Section> {
+    vec![
+        Section::new(
+            WHAT_IT_IS,
+            vec![format!(
+                "{} has a swap signature, so it can be used as swap, but it is not in the kernel's list of active swap areas. Its size is {}.",
+                device.path.display(),
+                format_bytes(device.total)
+            )],
+        ),
+        Section::new(
+            WHAT_TO_DO,
+            vec!["Activating it (a, needs root) makes the kernel start using it, at the priority it gets by default.".to_string()],
+        ),
+        Section::new(
+            SOURCES,
+            vec!["Found by reading the swap signature in the first page of the file or partition, rescanned every 15 seconds. Active devices come from /proc/swaps.".to_string()],
+        ),
+    ]
+}
+
+fn disk_sections(device: &SwapDevice, overflow: Option<&Overflow<'_>>) -> Vec<Section> {
+    let free = device.total.saturating_sub(device.used);
+    let used_percent = percent(device.used, device.total);
+    let is_file = device.kind == SwapKind::File;
+    let mut now = vec![format!(
+        "It is {used_percent}% used, with {} free.",
+        format_bytes(free)
+    )];
+    if let Some(overflow) = overflow {
+        if overflow.is_full(device) {
+            now.push(format!(
+                "It is the top priority device and it is full, so new pages go to {}.",
+                path_list(&overflow.next)
+            ));
+        } else if overflow.takes_overflow(device) {
+            now.push(format!(
+                "{} is full, so its share of the new pages lands here, on disk.",
+                path_list(&overflow.full)
+            ));
+        }
+    }
+    vec![
+        Section::new(
+            WHAT_IT_IS,
+            vec![
+                "Swap on disk is storage the kernel uses as overflow for memory: pages nothing has touched for a while are written here to free RAM. A page costs nothing while it stays parked, and a real disk read when it is needed again, far slower than RAM or zram.".to_string(),
+            ],
+        ),
+        Section::new(
+            HOW_IT_ADDS_UP,
+            vec![
+                format!(
+                    "Used {} of {} = {used_percent}%. Free {} = {} \u{2212} {}.",
+                    format_bytes(device.used),
+                    format_bytes(device.total),
+                    format_bytes(free),
+                    format_bytes(device.total),
+                    format_bytes(device.used)
+                ),
+                format!(
+                    "Priority {}: the kernel fills higher priorities first and moves to the next only when one is full. Devices with the same priority take turns.",
+                    device.priority
+                ),
+            ],
+        ),
+        Section::new(RIGHT_NOW, now),
+        Section::new(
+            CONFUSING_TERMS,
+            vec![
+                "Used here is disk space, not RAM: swapping out to this device frees RAM, it does not take any.".to_string(),
+                if is_file {
+                    "A swap file is an ordinary file that the kernel treats as a device. swaptop can create and delete one (n, d); a partition cannot be deleted from here.".to_string()
+                } else {
+                    "A swap partition is a block device set aside for swap; it cannot be deleted from here.".to_string()
+                },
+            ],
+        ),
+        Section::new(
+            WHAT_TO_DO,
+            vec![
+                "Nothing is needed while it has room. If pages keep coming back from it (Swap in in the Overview), faster swap such as zram or less memory use are the ways to avoid the disk.".to_string(),
+            ],
+        ),
+        Section::new(
+            SOURCES,
+            vec![format!(
+                "Size, used, priority and type: /proc/swaps, the line for {}. The percentage and the free space are computed by swaptop from them.",
+                device.path.display()
+            )],
+        ),
+    ]
+}
+
+fn zram_sections(
+    state: &AppState,
+    device: &SwapDevice,
+    compressed: &CompressedSwap,
+    overflow: Option<&Overflow<'_>>,
+) -> Vec<Section> {
+    let name = device.path.file_name().map_or_else(
+        || "zramN".to_string(),
+        |name| name.to_string_lossy().to_string(),
+    );
+    let used_percent = percent(device.used, device.total);
+    let full = overflow.is_some_and(|overflow| overflow.is_full(device)) || is_full(device);
+    let cost_per_gib = cost_of_extra_gib(compressed);
+
+    let mut numbers = vec![
+        format!(
+            "Used {} of {} in the table is the uncompressed size of the pages zram holds. It is not what zram costs in RAM.",
+            format_bytes(device.used),
+            format_bytes(device.total)
+        ),
+        match compressed.ratio() {
+            Some(ratio) => format!(
+                "{} is what the processes sent to zram, before compression. {} (In RAM) is the memory those pages really take, allocator overhead included. {ratio:.1}x = {} \u{f7} {}, and the saving of {} = {} \u{2212} {}.",
+                format_bytes(compressed.original),
+                format_bytes(compressed.ram_used),
+                format_bytes(compressed.original),
+                format_bytes(compressed.ram_used),
+                format_bytes(compressed.saved()),
+                format_bytes(compressed.original),
+                format_bytes(compressed.ram_used),
+            ),
+            None => format!(
+                "{} is what the processes sent to zram, before compression; {} is the RAM it takes.",
+                format_bytes(compressed.original),
+                format_bytes(compressed.ram_used)
+            ),
+        },
+    ];
+    if let Some(disksize) = compressed.disksize {
+        numbers.push(format!(
+            "Max size {} (disksize) limits the uncompressed size: zram is full at {} of pages, however little RAM they take ({} here).",
+            format_bytes(disksize),
+            format_bytes(disksize),
+            format_bytes(compressed.ram_used)
+        ));
+    }
+    if let Some(incompressible) = compressed.incompressible {
+        numbers.push(format!(
+            "Incompressible pages {}: pages that did not shrink at all and are stored as they are. They cost their full size in RAM and pull the ratio down.",
+            format_bytes(incompressible)
+        ));
+    }
+
+    let now = if full {
+        let destination = overflow
+            .filter(|overflow| overflow.is_full(device))
+            .map_or_else(
+                || "nowhere else".to_string(),
+                |overflow| path_list(&overflow.next),
+            );
+        vec![
+            format!(
+                "zram is {used_percent}% full ({} of {}), so new swap goes to {destination}. A page there costs a real disk read and write instead of a decompression in RAM.",
+                format_bytes(device.used),
+                format_bytes(device.total)
+            ),
+            "Pages already in zram stay there and stay fast.".to_string(),
+        ]
+    } else {
+        vec![format!(
+            "zram is {used_percent}% full, with room for {} more of uncompressed pages.",
+            format_bytes(device.total.saturating_sub(device.used))
+        )]
+    };
+
+    let extra_gib = match cost_per_gib {
+        Some(cost) => format!(
+            "At {:.1}x, each extra GiB of zram costs about {} of RAM once it is full.",
+            compressed.ratio().unwrap_or_default(),
+            format_bytes(cost)
+        ),
+        None => {
+            "Each extra GiB of zram costs RAM in proportion to the compression ratio.".to_string()
+        }
+    };
+    let actions = if full {
+        vec![
+            format!(
+                "Make zram bigger: with systemd's zram-generator that is zram-size in /etc/systemd/zram-generator.conf. {extra_gib}"
+            ),
+            "Or use less memory: the Processes tab, sorted by Swap, shows what is parked in swap."
+                .to_string(),
+        ]
+    } else {
+        vec![format!(
+            "Nothing is needed while it has room. If it fills up, a bigger zram is the usual answer. {extra_gib}"
+        )]
+    };
+
+    let mut terms = vec![format!(
+        "Priority {}: the kernel fills higher priorities first, so zram is used before a disk with a lower one.",
+        device.priority
+    )];
+    if let Some(algorithm) = &compressed.algorithm {
+        terms.push(format!(
+            "{algorithm} is the compressor of this zram device, not the zswap one."
+        ));
+    }
+    terms.extend(zswap_term(state.zswap.as_ref()));
+
+    let mut sources = vec![format!(
+        "{}: field 1 (orig_data_size) of /sys/block/{name}/mm_stat. {}: field 3 (mem_used_total) of the same file. The ratio and the saving are computed by swaptop from these two.",
+        format_bytes(compressed.original),
+        format_bytes(compressed.ram_used)
+    )];
+    if compressed.incompressible.is_some() {
+        sources.push(
+            "Incompressible pages: field 8 (huge_pages) of mm_stat, times the page size."
+                .to_string(),
+        );
+    }
+    sources.push(format!(
+        "Max size: /sys/block/{name}/disksize. Compressor: /sys/block/{name}/comp_algorithm. Used, total and priority: /proc/swaps."
+    ));
+    if state.zswap.is_some() {
+        sources.push(
+            "zswap: /sys/module/zswap/parameters/enabled, compressor and max_pool_percent."
+                .to_string(),
+        );
+    }
+
+    vec![
+        Section::new(
+            WHAT_IT_IS,
+            vec!["zram is a swap disk that lives in RAM. The kernel swaps pages to it like to any disk, but they are compressed on the way, so they take a fraction of their size in RAM. Reading one back is a decompression, far faster than a disk read.".to_string()],
+        ),
+        Section::new(HOW_IT_ADDS_UP, numbers),
+        Section::new(RIGHT_NOW, now),
+        Section::new(CONFUSING_TERMS, terms),
+        Section::new(WHAT_TO_DO, actions),
+        Section::new(SOURCES, sources),
+    ]
+}
+
+/// RAM that one more GiB of uncompressed pages takes at the current ratio.
+fn cost_of_extra_gib(compressed: &CompressedSwap) -> Option<u64> {
+    if compressed.original == 0 {
+        return None;
+    }
+    let cost = u128::from(GIB) * u128::from(compressed.ram_used) / u128::from(compressed.original);
+    u64::try_from(cost).ok()
+}
+
+fn zswap_term(zswap: Option<&ZswapStatus>) -> Option<String> {
+    let zswap = zswap?;
+    let compressor = zswap
+        .compressor
+        .as_deref()
+        .map_or(String::new(), |name| format!(", compressor {name}"));
+    let pool = zswap.max_pool_percent.map_or(String::new(), |percent| {
+        format!(", pool of at most {percent}% of RAM")
+    });
+    Some(if zswap.enabled {
+        format!(
+            "zswap is on{compressor}{pool}. It is a different mechanism from zram: a compressed cache in front of disk swap. It does not change the figures above."
+        )
+    } else {
+        format!(
+            "zswap (off{compressor}{pool}) is a different mechanism from zram: a compressed cache in front of disk swap. It is off here, so its compressor and pool limit have no effect."
+        )
+    })
+}

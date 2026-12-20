@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
-use crate::app::{AppState, Overlay, Tab, TableRow};
+use crate::app::{AppState, Overlay, Tab, TableRow, explain};
 use crate::help;
+use crate::platform::TunableId;
 
 /// The Overview panels `i` can explain, in the order `j`/`k` walk them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -49,6 +50,7 @@ pub enum ExplainTarget {
     Process { pid: u32 },
     Device { path: PathBuf },
     Panel(OverviewPanel),
+    Tunable(TunableId),
 }
 
 const NOTHING_TO_EXPLAIN: &str = "Nothing is selected to explain";
@@ -88,6 +90,9 @@ impl AppState {
                 }
                 None => None,
             },
+            Tab::Tuning => Some(ExplainTarget::Tunable(
+                TunableId::ALL[self.tuning.selected.min(TunableId::ALL.len() - 1)],
+            )),
             Tab::Devices => {
                 self.devices
                     .get(self.selected_device)
@@ -97,13 +102,27 @@ impl AppState {
             }
         };
         match target {
-            Some(target) => self.open_overlay(Overlay::Explain(target)),
+            Some(target) => self.open_overlay(Overlay::Explain { target, scroll: 0 }),
             None => self.set_error(NOTHING_TO_EXPLAIN.to_string()),
         }
     }
 
     pub(crate) fn handle_close_explain(&mut self) {
-        self.close_overlay_if(|overlay| matches!(overlay, Overlay::Explain(_)));
+        self.close_overlay_if(|overlay| matches!(overlay, Overlay::Explain { .. }));
+    }
+
+    /// Like the help, the last row can scroll up to the top and no further.
+    pub(crate) fn handle_explain_scroll(&mut self, delta: i16) {
+        let Overlay::Explain { target, scroll } = &self.overlay else {
+            return;
+        };
+        let last_row = explain::row_count(self, target).saturating_sub(1);
+        let moved = scroll
+            .saturating_add_signed(isize::from(delta))
+            .min(last_row);
+        if let Overlay::Explain { scroll, .. } = &mut self.overlay {
+            *scroll = moved;
+        }
     }
 
     pub(crate) fn handle_move_overview_panel(&mut self, delta: i8) {
@@ -207,7 +226,7 @@ mod tests {
 
     fn target_of(state: &AppState) -> Option<&ExplainTarget> {
         match &state.overlay {
-            Overlay::Explain(target) => Some(target),
+            Overlay::Explain { target, .. } => Some(target),
             _ => None,
         }
     }
@@ -248,6 +267,43 @@ mod tests {
                 path: "/swapfile".into()
             })
         );
+    }
+
+    #[test]
+    fn explaining_on_the_tuning_tab_targets_the_selected_setting() {
+        let mut state = state_on(Tab::Tuning);
+        state.handle_action(Action::TuningDown);
+
+        state.handle_action(Action::ExplainSelected);
+
+        assert_eq!(
+            target_of(&state),
+            Some(&ExplainTarget::Tunable(TunableId::VfsCachePressure))
+        );
+    }
+
+    #[test]
+    fn the_explanation_scrolls_to_its_last_row_and_no_further() {
+        let mut state = state_on(Tab::Overview);
+        state.handle_action(Action::ExplainSelected);
+        let target = target_of(&state).cloned().unwrap();
+        let last_row = explain::row_count(&state, &target) - 1;
+
+        state.handle_action(Action::ExplainScroll(-1));
+        assert!(matches!(state.overlay, Overlay::Explain { scroll: 0, .. }));
+
+        state.handle_action(Action::ExplainScroll(i16::MAX));
+        assert!(matches!(state.overlay, Overlay::Explain { scroll, .. } if scroll == last_row));
+
+        state.handle_action(Action::ExplainScroll(-1));
+        assert!(matches!(state.overlay, Overlay::Explain { scroll, .. } if scroll == last_row - 1));
+    }
+
+    #[test]
+    fn scrolling_an_explanation_does_nothing_without_one_open() {
+        let mut state = state_on(Tab::Overview);
+        state.handle_action(Action::ExplainScroll(3));
+        assert!(matches!(state.overlay, Overlay::None));
     }
 
     #[test]

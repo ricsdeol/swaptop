@@ -5,11 +5,13 @@ pub mod linux;
 pub mod path_completions;
 #[cfg(target_os = "linux")]
 pub(crate) mod swap_discovery;
+pub mod tuning;
 pub mod types;
 #[cfg(any(not(target_os = "linux"), test))]
 pub mod unsupported;
 
 pub use error::{PlatformError, Result};
+pub use tuning::{TunableChange, TunableId, TuningSnapshot};
 pub use types::*;
 
 use std::path::Path;
@@ -27,6 +29,8 @@ pub fn running_as_root() -> bool {
 /// Checks `cancel` between steps and stops, removing what it created, once it is set.
 pub type CreateSwapJob =
     Box<dyn FnOnce(&CancellationToken, &mut dyn FnMut(CreateSwapProgress)) + Send>;
+
+const TUNING_UNSUPPORTED: &str = "kernel tuning is not supported on this platform";
 
 pub trait PlatformProvider: Send + Sync {
     fn system_swap(&mut self) -> Result<SwapInfo>;
@@ -64,6 +68,18 @@ pub trait PlatformProvider: Send + Sync {
         ))
     }
     fn capabilities(&self) -> Capabilities;
+    /// The live value and the boot-time source of every tunable memory setting.
+    fn read_tuning(&self) -> Result<TuningSnapshot> {
+        Err(PlatformError::Unsupported(TUNING_UNSUPPORTED))
+    }
+    /// Applies a change to the running kernel; the value is checked against the setting's range.
+    fn write_tunable(&self, _change: TunableChange) -> Result<()> {
+        Err(PlatformError::Unsupported(TUNING_UNSUPPORTED))
+    }
+    /// Saves a change where the next boot picks it up, without touching the running kernel.
+    fn persist_tunable(&self, _change: TunableChange) -> Result<()> {
+        Err(PlatformError::Unsupported(TUNING_UNSUPPORTED))
+    }
     /// Drops any cached device discovery so the next `swap_devices` sees the current system.
     fn invalidate_device_cache(&self) {}
     /// Builds the self-contained work of one swap-file creation. The bridge runs it on its own

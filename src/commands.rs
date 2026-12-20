@@ -1,5 +1,5 @@
 use crate::actions::DeviceOpRequest;
-use crate::platform::CreateSwapRequest;
+use crate::platform::{CreateSwapRequest, TunableChange};
 
 /// Work the reducer asks the platform bridge to do. Pure data: deciding to send one is
 /// the reducer's job, running it is the bridge's.
@@ -17,5 +17,10 @@ pub enum PlatformCommand {
     ListPathCompletions {
         partial: String,
     },
+    LoadTuning,
+    ApplyTunables {
+        changes: Vec<TunableChange>,
+    },
+    PersistTunable(TunableChange),
     Shutdown,
 }

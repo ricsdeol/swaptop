@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use crate::app::Tab;
 use crate::create_swap::CreateSwapField;
-use crate::platform::{CreateSwapProgress, MemSnapshot};
+use crate::platform::{CreateSwapProgress, MemSnapshot, TuningSnapshot};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceOpKind {
@@ -149,8 +149,20 @@ pub enum Action {
     /// Opens the explanation of what is selected on the active tab.
     ExplainSelected,
     CloseExplain,
+    /// Rows to scroll the explanation by; negative scrolls up.
+    ExplainScroll(i16),
     OverviewPanelUp,
     OverviewPanelDown,
+    TuningLoaded(TuningSnapshot),
+    TuningUp,
+    TuningDown,
+    TuningStartEdit,
+    TuningEditChar(char),
+    TuningEditBackspace,
+    TuningEditCancel,
+    TuningEditSubmit,
+    TuningPersist,
+    TuningUndo,
 }
 
 #[cfg(test)]

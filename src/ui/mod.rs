@@ -8,6 +8,7 @@ mod overview;
 pub(crate) mod process_detail;
 mod processes;
 mod statusbar;
+mod tuning;
 
 use std::rc::Rc;
 
@@ -34,6 +35,7 @@ pub fn render(frame: &mut Frame, state: &AppState) {
         Tab::Overview => overview::render(frame, layout[1], state),
         Tab::Processes => processes::render(frame, layout[1], state),
         Tab::Devices => devices::render(frame, layout[1], state),
+        Tab::Tuning => tuning::render(frame, layout[1], state),
     }
 
     statusbar::render(frame, layout[2], state);
@@ -45,7 +47,7 @@ pub fn render(frame: &mut Frame, state: &AppState) {
 /// the explanations on the frame.
 fn render_overlay(frame: &mut Frame, content_area: Rect, state: &AppState) {
     match &state.overlay {
-        Overlay::None | Overlay::Filter => {}
+        Overlay::None | Overlay::Filter | Overlay::TuningEdit(_) => {}
         Overlay::ConfirmDeviceOp(pending) => devices::render_confirm(frame, content_area, pending),
         Overlay::ConfirmOffDelete(confirm) => {
             devices::render_off_delete_confirm(frame, content_area, confirm);
@@ -55,7 +57,7 @@ fn render_overlay(frame: &mut Frame, content_area: Rect, state: &AppState) {
             process_detail::render(frame, state, *pid, *confirm_kill);
         }
         Overlay::Help { scroll } => help_overlay::render(frame, state.active_tab, *scroll),
-        Overlay::Explain(target) => explain::render(frame, state, target),
+        Overlay::Explain { target, scroll } => explain::render(frame, state, target, *scroll),
     }
 }
 
@@ -87,12 +89,17 @@ fn render_tabbar(frame: &mut Frame, area: Rect, state: &AppState) {
             Span::styled("3", design::tab_index()),
             Span::styled(":Devices", design::body()),
         ]),
+        Line::from(vec![
+            Span::styled("4", design::tab_index()),
+            Span::styled(":Tuning", design::body()),
+        ]),
     ];
 
     let selected = match state.active_tab {
         Tab::Overview => 0,
         Tab::Processes => 1,
         Tab::Devices => 2,
+        Tab::Tuning => 3,
     };
 
     let mut block = Block::default()
@@ -118,7 +125,9 @@ mod render_tests {
     use super::*;
     use crate::actions::Action;
     use crate::actions::{DeviceOpKind, DeviceOpRequest};
-    use crate::app::test_helpers::{make_caps, make_device, make_process, make_snapshot};
+    use crate::app::test_helpers::{
+        make_caps, make_device, make_process, make_snapshot, make_tuning_snapshot,
+    };
     use crate::app::{ConfirmOffDelete, ExplainTarget, OverviewPanel};
     use crate::create_swap::{
         CreateSwapField, CreateSwapModal, CreateSwapMode, CreateSwapStep, PathCompletions,
@@ -144,6 +153,7 @@ mod render_tests {
         CreateSwapActivateOnly,
         ProcessDetail,
         ProcessDetailConfirmingKill,
+        TuningEdit,
         Help,
         HelpScrolledToTheEnd,
         ExplainProcess,
@@ -155,6 +165,7 @@ mod render_tests {
         ExplainVerdict,
         ExplainPressure,
         ExplainActivity,
+        ExplainTunable,
     }
 
     fn request() -> CreateSwapRequest {
@@ -223,29 +234,55 @@ mod render_tests {
                 pid: 42,
                 confirm_kill: true,
             },
+            Scenario::TuningEdit => Overlay::TuningEdit("60".to_string()),
             Scenario::Help => Overlay::Help { scroll: 0 },
             Scenario::HelpScrolledToTheEnd => Overlay::Help {
                 scroll: crate::help::line_count(Tab::Overview) - 1,
             },
-            Scenario::ExplainProcess => Overlay::Explain(ExplainTarget::Process { pid: 42 }),
-            Scenario::ExplainEndedProcess => Overlay::Explain(ExplainTarget::Process { pid: 9999 }),
-            Scenario::ExplainDevice => Overlay::Explain(ExplainTarget::Device {
-                path: "/dev/sda2".into(),
-            }),
-            Scenario::ExplainGoneDevice => Overlay::Explain(ExplainTarget::Device {
-                path: "/dev/gone".into(),
-            }),
-            Scenario::ExplainRam => Overlay::Explain(ExplainTarget::Panel(OverviewPanel::Ram)),
-            Scenario::ExplainSwap => Overlay::Explain(ExplainTarget::Panel(OverviewPanel::Swap)),
-            Scenario::ExplainVerdict => {
-                Overlay::Explain(ExplainTarget::Panel(OverviewPanel::Verdict))
-            }
-            Scenario::ExplainPressure => {
-                Overlay::Explain(ExplainTarget::Panel(OverviewPanel::Pressure))
-            }
-            Scenario::ExplainActivity => {
-                Overlay::Explain(ExplainTarget::Panel(OverviewPanel::Activity))
-            }
+            Scenario::ExplainProcess => Overlay::Explain {
+                target: ExplainTarget::Process { pid: 42 },
+                scroll: 0,
+            },
+            Scenario::ExplainEndedProcess => Overlay::Explain {
+                target: ExplainTarget::Process { pid: 9999 },
+                scroll: 0,
+            },
+            Scenario::ExplainDevice => Overlay::Explain {
+                target: ExplainTarget::Device {
+                    path: "/dev/sda2".into(),
+                },
+                scroll: 0,
+            },
+            Scenario::ExplainGoneDevice => Overlay::Explain {
+                target: ExplainTarget::Device {
+                    path: "/dev/gone".into(),
+                },
+                scroll: 0,
+            },
+            Scenario::ExplainRam => Overlay::Explain {
+                target: ExplainTarget::Panel(OverviewPanel::Ram),
+                scroll: 0,
+            },
+            Scenario::ExplainSwap => Overlay::Explain {
+                target: ExplainTarget::Panel(OverviewPanel::Swap),
+                scroll: 0,
+            },
+            Scenario::ExplainVerdict => Overlay::Explain {
+                target: ExplainTarget::Panel(OverviewPanel::Verdict),
+                scroll: 0,
+            },
+            Scenario::ExplainPressure => Overlay::Explain {
+                target: ExplainTarget::Panel(OverviewPanel::Pressure),
+                scroll: 0,
+            },
+            Scenario::ExplainTunable => Overlay::Explain {
+                target: ExplainTarget::Tunable(crate::platform::TunableId::Swappiness),
+                scroll: 0,
+            },
+            Scenario::ExplainActivity => Overlay::Explain {
+                target: ExplainTarget::Panel(OverviewPanel::Activity),
+                scroll: 0,
+            },
         }
     }
 
@@ -259,6 +296,7 @@ mod render_tests {
         ];
         state.handle_action(Action::UpdateSnapshot(snapshot.clone()));
         state.handle_action(Action::UpdateSnapshot(snapshot));
+        state.handle_action(Action::TuningLoaded(make_tuning_snapshot()));
         state.active_tab = tab;
         state.overlay = overlay_for(scenario);
         state
@@ -284,7 +322,7 @@ mod render_tests {
 
     #[rstest]
     fn render_does_not_panic(
-        #[values(Tab::Overview, Tab::Processes, Tab::Devices)] tab: Tab,
+        #[values(Tab::Overview, Tab::Processes, Tab::Devices, Tab::Tuning)] tab: Tab,
         #[values(
             Scenario::NoOverlay,
             Scenario::Filter,
@@ -296,6 +334,7 @@ mod render_tests {
             Scenario::CreateSwapActivateOnly,
             Scenario::ProcessDetail,
             Scenario::ProcessDetailConfirmingKill,
+            Scenario::TuningEdit,
             Scenario::Help,
             Scenario::HelpScrolledToTheEnd,
             Scenario::ExplainProcess,
@@ -306,7 +345,8 @@ mod render_tests {
             Scenario::ExplainSwap,
             Scenario::ExplainVerdict,
             Scenario::ExplainPressure,
-            Scenario::ExplainActivity
+            Scenario::ExplainActivity,
+            Scenario::ExplainTunable
         )]
         scenario: Scenario,
         #[values((120, 40), (40, 8), (1, 1))] size: (u16, u16),
@@ -455,6 +495,18 @@ mod render_tests {
     #[case::tab_number(Tab::Overview, Scenario::NoOverlay, "2:", (Color::Yellow, Color::Reset, Modifier::BOLD))]
     #[case::create_swap_title(Tab::Devices, Scenario::CreateSwapForm, " New Swap File ", (Color::Cyan, Color::Reset, Modifier::BOLD))]
     #[case::device_confirm_key(Tab::Devices, Scenario::ConfirmDeviceOp, " c ", KEY_HINT)]
+    #[case::tuning_key(Tab::Tuning, Scenario::NoOverlay, " Enter ", KEY_HINT)]
+    #[case::tuning_header(Tab::Tuning, Scenario::NoOverlay, "Setting", (Color::DarkGray, Color::Reset, Modifier::BOLD))]
+    #[case::tuning_selected_row(Tab::Tuning, Scenario::NoOverlay, "vm.swappiness", (Color::Reset, Color::DarkGray, Modifier::BOLD | Modifier::REVERSED))]
+    #[case::tuning_current_value(Tab::Tuning, Scenario::NoOverlay, "125", STRONG)]
+    #[case::tuning_default_that_depends_on_the_machine(
+        Tab::Tuning,
+        Scenario::NoOverlay,
+        "auto",
+        DIM
+    )]
+    #[case::tuning_title(Tab::Tuning, Scenario::NoOverlay, " Kernel memory settings ", STRONG)]
+    #[case::tuning_tab_number(Tab::Overview, Scenario::NoOverlay, "4:", (Color::Yellow, Color::Reset, Modifier::BOLD))]
     fn key_cells_keep_their_style(
         #[case] tab: Tab,
         #[case] scenario: Scenario,
@@ -750,6 +802,7 @@ mod render_tests {
     #[case::overview(Tab::Overview, "j/k  panel   i  explain")]
     #[case::processes(Tab::Processes, "j/k  navigate   Enter  details   i  explain")]
     #[case::devices(Tab::Devices, "j/k  navigate   a/d  on/off   i  explain")]
+    #[case::tuning(Tab::Tuning, "j/k  navigate   Enter  change   s  save on boot")]
     fn footers_keep_a_few_hints_and_end_with_help(#[case] tab: Tab, #[case] tab_hints: &str) {
         for (width, height) in [(120, 40), (80, 24)] {
             let state = state_on(tab, Scenario::NoOverlay);
@@ -1172,6 +1225,214 @@ mod render_tests {
         assert_eq!(cursor, Position::new(bracket_column + 1 + 2, path_row));
     }
 
+    fn zram_state(tab: Tab, scenario: Scenario) -> AppState {
+        let mut state = state_on(tab, scenario);
+        let mut snapshot = make_snapshot();
+        let mut zram = make_device("/dev/zram0");
+        zram.kind = crate::platform::SwapKind::Zram;
+        snapshot.devices = vec![zram];
+        state.handle_action(Action::UpdateSnapshot(snapshot));
+        state
+    }
+
+    #[test]
+    fn tuning_table_lists_every_setting_with_current_default_and_persisted() {
+        let state = state_on(Tab::Tuning, Scenario::NoOverlay);
+
+        let lines = text_lines(&state, 120, 40);
+
+        let (header_row, header) = line_with(&lines, "Setting");
+        for title in ["Current", "Default", "Persisted"] {
+            assert!(header.contains(title), "{header}");
+        }
+        let expected_rows = [
+            ("vm.swappiness", ["60", "60", "-"]),
+            ("vm.vfs_cache_pressure", ["100", "100", "-"]),
+            (
+                "vm.watermark_scale_factor",
+                ["125", "10", "/etc/sysctl.d/99-zram.conf"],
+            ),
+            ("vm.page-cluster", ["0", "3", "/etc/sysctl.d/99-zram.conf"]),
+            ("vm.min_free_kbytes", ["-", "auto", "-"]),
+            ("zswap.enabled", ["N", "config", "kernel cmdline"]),
+            ("zswap.compressor", ["zstd", "config", "-"]),
+            ("zswap.max_pool_percent", ["20", "20", "-"]),
+        ];
+        for (offset, (name, cells)) in expected_rows.iter().enumerate() {
+            let line = &lines[header_row + 1 + offset];
+            let columns: Vec<&str> = line
+                .trim_matches(|character: char| character == '│' || character.is_whitespace())
+                .trim_start_matches('▶')
+                .split_whitespace()
+                .collect();
+            assert_eq!(columns[0], *name, "{line}");
+            assert_eq!(columns[1..].join(" "), cells.join(" "), "{line}");
+        }
+    }
+
+    #[test]
+    fn tuning_marks_the_selected_setting_and_titles_its_explanation_with_the_range() {
+        let mut state = state_on(Tab::Tuning, Scenario::NoOverlay);
+
+        let first = text_lines(&state, 120, 40);
+        assert!(line_with(&first, "▶ vm.swappiness").1.contains("60"));
+        assert!(
+            line_with(&first, " vm.swappiness (0 to 200) ")
+                .1
+                .starts_with('┌'),
+            "{}",
+            first.join("\n")
+        );
+
+        state.tuning.selected = 4;
+        let fifth = text_lines(&state, 120, 40).join("\n");
+        assert!(
+            fifth.contains(" vm.min_free_kbytes (1024 to 1048576) "),
+            "{fifth}"
+        );
+        assert!(fifth.contains("Memory the kernel keeps free"), "{fifth}");
+    }
+
+    #[test]
+    fn tuning_explanation_adapts_to_zram() {
+        let without = text_lines(&state_on(Tab::Tuning, Scenario::NoOverlay), 120, 40).join("\n");
+        let with = text_lines(&zram_state(Tab::Tuning, Scenario::NoOverlay), 120, 40).join("\n");
+
+        assert!(without.contains("Swap on disk is random IO"), "{without}");
+        assert!(!without.contains("You use zram"), "{without}");
+        assert!(with.contains("You use zram"), "{with}");
+        assert!(!with.contains("Swap on disk is random IO"), "{with}");
+    }
+
+    #[test]
+    fn tuning_ignores_a_zram_device_that_is_not_active() {
+        let mut state = zram_state(Tab::Tuning, Scenario::NoOverlay);
+        state.devices[0].active = false;
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(!text.contains("You use zram"), "{text}");
+    }
+
+    #[test]
+    fn tuning_without_root_says_it_is_read_only() {
+        let mut state = state_on(Tab::Tuning, Scenario::NoOverlay);
+        state.is_root = false;
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(
+            text.contains("Read-only: run as root (sudo swaptop) to change settings"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn tuning_zswap_rows_say_to_use_the_kernel_command_line() {
+        let mut state = state_on(Tab::Tuning, Scenario::NoOverlay);
+        state.tuning.selected = 5;
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(text.contains(" zswap.enabled (read-only) "), "{text}");
+        assert!(
+            text.contains("Read-only: set zswap.enabled=<value> on the kernel command line"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn tuning_editor_shows_the_typed_value_and_where_s_saves_it() {
+        let state = state_on(Tab::Tuning, Scenario::TuningEdit);
+
+        let lines = text_lines(&state, 120, 40);
+
+        let (_, line) = line_with(&lines, "Change: [60_]");
+        assert!(
+            line.contains("applies now; s then saves it to /etc/sysctl.d/90-swaptop.conf"),
+            "{line}"
+        );
+        let text = lines.join("\n");
+        assert!(
+            text.contains("Enter  apply") && text.contains("Esc  cancel"),
+            "{text}"
+        );
+        assert!(!text.contains("save on boot"), "{text}");
+    }
+
+    #[test]
+    fn tuning_warns_when_the_boot_value_differs_from_the_live_one() {
+        let mut state = state_on(Tab::Tuning, Scenario::NoOverlay);
+        state.handle_action(Action::TuningLoaded(
+            crate::app::test_helpers::make_tuning_snapshot_with(
+                crate::platform::TunableId::PageCluster,
+                "3",
+            ),
+        ));
+        state.tuning.selected = 3;
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(
+            text.contains("At the next boot this becomes 0 (/etc/sysctl.d/99-zram.conf)."),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn tuning_keeps_the_explanation_visible_at_80_by_24() {
+        let mut state = state_on(Tab::Tuning, Scenario::NoOverlay);
+        state.is_root = false;
+
+        let lines = text_lines(&state, 80, 24);
+
+        let text = lines.join("\n");
+        assert!(text.contains(" vm.swappiness (0 to 200) "), "{text}");
+        assert!(text.contains("How willing the kernel is to swap"), "{text}");
+        assert!(
+            text.contains("Read-only") || text.contains("changed"),
+            "{text}"
+        );
+        assert!(
+            lines.iter().all(|line| line.chars().count() <= 80),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn tuning_scrolls_to_keep_the_selected_setting_visible_when_short_on_rows() {
+        let mut state = state_on(Tab::Tuning, Scenario::NoOverlay);
+        state.tuning.selected = 7;
+
+        let text = text_lines(&state, 80, 24).join("\n");
+
+        assert!(text.contains("▶ zswap.max_pool_percent"), "{text}");
+    }
+
+    #[test]
+    fn tuning_keeps_every_explanation_line_at_80_by_24_in_the_worst_case() {
+        let mut state = zram_state(Tab::Tuning, Scenario::NoOverlay);
+        state.is_root = false;
+        state.handle_action(Action::TuningLoaded(
+            crate::app::test_helpers::make_tuning_snapshot_with(
+                crate::platform::TunableId::PageCluster,
+                "3",
+            ),
+        ));
+        state.tuning.selected = 3;
+
+        let text = text_lines(&state, 80, 24).join("\n");
+
+        for expected in [
+            "Swap readahead as a power of two",
+            "zram has no seek cost",
+            "At the next boot this becomes 0",
+            "Read-only: run as root",
+        ] {
+            assert!(text.contains(expected), "{expected:?} missing:\n{text}");
+        }
+    }
+
     #[rstest]
     #[case::overview(Tab::Overview, "Help \u{b7} Overview", "i  explain the selected panel")]
     #[case::processes(
@@ -1236,42 +1497,110 @@ mod render_tests {
     }
 
     fn state_with_zram_overflow() -> AppState {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        const MIB: u64 = 1024 * 1024;
         let mut state = state_on(Tab::Devices, Scenario::NoOverlay);
         let mut snapshot = make_snapshot();
         let mut zram = make_device("/dev/zram0");
         zram.kind = SwapKind::Zram;
         zram.priority = 100;
-        zram.used = zram.total;
+        zram.total = 6 * GIB;
+        zram.used = 6 * GIB;
         zram.compressed = Some(CompressedSwap {
-            original: 6 * 1024 * 1024 * 1024,
-            ram_used: 1_900 * 1024 * 1024,
-            disksize: None,
-            algorithm: None,
-            incompressible: None,
+            original: 5735 * MIB,
+            ram_used: 1510 * MIB,
+            disksize: Some(6 * GIB),
+            algorithm: Some("zstd".to_string()),
+            incompressible: Some(175_500_000),
         });
         snapshot.devices = vec![zram, make_device("/dev/nvme0n1p1")];
-        state.handle_action(Action::UpdateSnapshot(snapshot));
-        state.overlay = Overlay::Explain(ExplainTarget::Device {
-            path: "/dev/zram0".into(),
+        snapshot.zswap = Some(ZswapStatus {
+            enabled: false,
+            compressor: Some("lzo".to_string()),
+            max_pool_percent: Some(20),
+            pool: None,
+            stored: None,
         });
+        state.handle_action(Action::UpdateSnapshot(snapshot));
+        state.overlay = Overlay::Explain {
+            target: ExplainTarget::Device {
+                path: "/dev/zram0".into(),
+            },
+            scroll: 0,
+        };
         state
     }
 
+    fn scrolled_to(mut state: AppState, scroll: usize) -> AppState {
+        if let Overlay::Explain { target, .. } = state.overlay {
+            state.overlay = Overlay::Explain { target, scroll };
+        }
+        state
+    }
+
+    /// Every page of the popover, top to bottom, as one text with the box edges removed.
+    fn whole_explanation(state: AppState, width: u16, height: u16) -> String {
+        let Overlay::Explain { target, .. } = &state.overlay else {
+            panic!("no explanation is open");
+        };
+        let last_row = crate::app::explain::row_count(&state, target) - 1;
+        let mut pages = Vec::new();
+        let mut state = state;
+        for scroll in (0..=last_row).step_by(3) {
+            state = scrolled_to(state, scroll);
+            pages.push(text_lines(&state, width, height).join("\n"));
+        }
+        pages
+            .join("\n")
+            .replace('\u{2502}', " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
     #[test]
-    fn explaining_a_full_zram_shows_the_meaning_the_concern_and_the_source() {
+    fn explaining_a_full_zram_shows_the_summary_and_the_verdict_before_the_detail() {
         let state = state_with_zram_overflow();
 
         for (width, height) in [(120, 40), (80, 24)] {
             let text = text_lines(&state, width, height).join("\n");
 
             assert!(text.contains("/dev/zram0"), "{text}");
-            assert!(text.contains("Compressed swap in RAM"), "{text}");
+            assert!(
+                text.contains("zram is a swap disk that lives in RAM"),
+                "{text}"
+            );
             assert!(
                 text.contains("It is full, so the kernel now swaps to"),
                 "{text}"
             );
-            assert!(text.contains("Source: /sys/block/zram0/mm_stat"), "{text}");
+            assert!(text.contains("What it is"), "{text}");
         }
+    }
+
+    #[test]
+    fn scrolling_the_zram_explanation_reaches_every_part_of_it() {
+        let text = whole_explanation(state_with_zram_overflow(), 80, 24);
+
+        for expected in [
+            "3.8x = 5.6 GiB \u{f7} 1.5 GiB",
+            "Max size 6 GiB (disksize) limits the uncompressed size",
+            "Incompressible pages 167.4 MiB",
+            "zswap (off, compressor lzo, pool of at most 20% of RAM) is a different mechanism",
+            "zram-size in /etc/systemd/zram-generator.conf",
+            "field 1 (orig_data_size) of /sys/block/zram0/mm_stat",
+        ] {
+            assert!(text.contains(expected), "{expected:?} missing:\n{text}");
+        }
+    }
+
+    #[test]
+    fn the_popover_grows_to_the_text_on_a_tall_terminal_and_stops_short_of_the_edges() {
+        let lines = text_lines(&state_with_zram_overflow(), 120, 60);
+
+        let (top, _) = line_with(&lines, "\u{250c} /dev/zram0");
+        let (bottom, _) = line_with(&lines, "scroll");
+        assert!(bottom - top > 30, "{}", lines.join("\n"));
     }
 
     #[test]
@@ -1282,6 +1611,25 @@ mod render_tests {
 
         let (foreground, _, _) = style_of(terminal.backend().buffer(), "\u{25b2} It is full");
         assert_eq!(foreground, Color::Yellow);
+    }
+
+    #[test]
+    fn scrolling_moves_the_text_and_the_footer_names_the_keys() {
+        let top = text_lines(&state_with_zram_overflow(), 120, 40).join("\n");
+        let scrolled = text_lines(&scrolled_to(state_with_zram_overflow(), 20), 120, 40).join("\n");
+
+        assert!(
+            top.contains("zram is a swap disk that lives in RAM and stores"),
+            "{top}"
+        );
+        assert!(
+            !scrolled.contains("zram is a swap disk that lives in RAM and stores"),
+            "{scrolled}"
+        );
+        assert!(
+            scrolled.contains("j/k") && scrolled.contains("Esc"),
+            "{scrolled}"
+        );
     }
 
     #[rstest]
@@ -1297,18 +1645,12 @@ mod render_tests {
     ) {
         let state = state_on(Tab::Overview, scenario);
 
-        let text = text_lines(&state, 120, 40).join("\n");
+        let top = text_lines(&state, 120, 40).join("\n");
+        let whole = whole_explanation(state, 120, 40);
 
-        assert!(text.contains(title), "{text}");
-        assert!(text.contains("Source:"), "{text}");
-        assert!(
-            text.replace(['\n', '\u{2502}'], " ")
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .contains(source),
-            "{text}"
-        );
+        assert!(top.contains(title), "{top}");
+        assert!(whole.contains("Where the numbers come from"), "{whole}");
+        assert!(whole.contains(source), "{whole}");
     }
 
     #[test]
@@ -1355,5 +1697,38 @@ mod render_tests {
             "{ram_text:?}"
         );
         assert!(!ram_text.join("\n").contains(&format!("{marker} Verdict")));
+    }
+
+    #[test]
+    fn explaining_a_tuning_setting_gives_its_values_and_how_to_change_it() {
+        let state = state_on(Tab::Tuning, Scenario::ExplainTunable);
+
+        let whole = whole_explanation(state, 120, 40);
+
+        for expected in [
+            "vm.swappiness",
+            "Current 60. Default 60. swaptop accepts 0 to 200.",
+            "Current: /proc/sys/vm/swappiness.",
+            "Enter changes it",
+        ] {
+            assert!(whole.contains(expected), "{expected:?} missing:\n{whole}");
+        }
+    }
+
+    #[rstest]
+    #[case::tuning(
+        Tab::Tuning,
+        "Help \u{b7} Tuning",
+        "Enter change the value, needs root"
+    )]
+    fn help_covers_the_tuning_tab(#[case] tab: Tab, #[case] title: &str, #[case] key_row: &str) {
+        let state = state_on(tab, Scenario::Help);
+
+        let text = text_lines(&state, 120, 40).join("\n");
+        let squeezed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+
+        assert!(text.contains(title), "{text}");
+        assert!(squeezed.contains(key_row), "{text}");
+        assert!(text.contains("Glossary"), "{text}");
     }
 }

@@ -21,6 +21,8 @@ pub enum Scope {
     Filter,
     ProcessDetail,
     Devices,
+    Tuning,
+    TuningEdit,
     DeviceConfirm,
     NewSwap,
     Help,
@@ -120,7 +122,7 @@ const MOVE: &[KeyEvent] = &[plain('j'), plain('k'), UP, DOWN];
 pub const KEY_BINDINGS: &[Binding] = &[
     Binding::listed(Scope::Global, &[plain('q'), plain('Q'), CTRL_C], "q  Ctrl+C", "quit"),
     Binding::listed(Scope::Global, &[TAB, BACK_TAB], "Tab  Shift+Tab", "next / previous tab"),
-    Binding::listed(Scope::Global, &[plain('1'), plain('2'), plain('3')], "1  2  3", "go to a tab"),
+    Binding::listed(Scope::Global, &[plain('1'), plain('2'), plain('3'), plain('4')], "1  2  3  4", "go to a tab"),
     Binding::listed(Scope::Global, &[plain('?')], "?", "this help"),
 
     Binding::listed(Scope::Overview, MOVE, "j/k  \u{2191}/\u{2193}", "select a panel"),
@@ -149,6 +151,17 @@ pub const KEY_BINDINGS: &[Binding] = &[
     Binding::listed(Scope::Devices, &[plain('n')], "n", "new swap file, needs root"),
     Binding::listed(Scope::Devices, &[plain('i')], "i", "explain the selected device"),
 
+    Binding::listed(Scope::Tuning, MOVE, "j/k  \u{2191}/\u{2193}", "move the selection"),
+    Binding::listed(Scope::Tuning, &[ENTER], "Enter", "change the value, needs root"),
+    Binding::listed(Scope::Tuning, &[plain('s')], "s", "save it for boot, needs root"),
+    Binding::listed(Scope::Tuning, &[plain('u')], "u", "undo this session's changes, needs root"),
+    Binding::listed(Scope::Tuning, &[plain('i')], "i", "explain the selected setting"),
+
+    Binding::listed(Scope::TuningEdit, &[plain('0'), plain('1'), plain('2'), plain('3'), plain('4'), plain('5'), plain('6'), plain('7'), plain('8'), plain('9'), plain('-')], "0-9  -", "type the new value"),
+    Binding::listed(Scope::TuningEdit, &[BACKSPACE], "Backspace", "delete a character"),
+    Binding::listed(Scope::TuningEdit, &[ENTER], "Enter", "apply it now"),
+    Binding::listed(Scope::TuningEdit, &[ESC], "Esc", "cancel"),
+
     Binding::listed(Scope::DeviceConfirm, &[plain('c'), ENTER], "c  Enter", "confirm"),
     Binding::listed(Scope::DeviceConfirm, &[SPACE], "Space", "also delete the swap file"),
     Binding::listed(Scope::DeviceConfirm, &[ESC], "Esc", "cancel"),
@@ -164,6 +177,8 @@ pub const KEY_BINDINGS: &[Binding] = &[
     Binding::listed(Scope::Help, &[PAGE_UP, PAGE_DOWN], "PgUp  PgDn", "scroll a page"),
     Binding::listed(Scope::Help, &[ESC, plain('?'), plain('q')], "Esc  ?  q", "close"),
 
+    Binding::listed(Scope::Explain, MOVE, "j/k  \u{2191}/\u{2193}", "scroll"),
+    Binding::listed(Scope::Explain, &[PAGE_UP, PAGE_DOWN], "PgUp  PgDn", "scroll a page"),
     Binding::listed(Scope::Explain, &[ESC, plain('i'), plain('q')], "Esc  i  q", "close"),
 ];
 
@@ -208,6 +223,11 @@ fn sections(tab: Tab) -> &'static [(&'static str, Scope)] {
             ("Process detail (Enter)", Scope::ProcessDetail),
             ("Everywhere", Scope::Global),
         ],
+        Tab::Tuning => &[
+            ("Tuning", Scope::Tuning),
+            ("Editing a value (Enter)", Scope::TuningEdit),
+            ("Everywhere", Scope::Global),
+        ],
         Tab::Devices => &[
             ("Devices", Scope::Devices),
             ("Confirmation", Scope::DeviceConfirm),
@@ -222,6 +242,7 @@ pub fn title(tab: Tab) -> &'static str {
         Tab::Overview => "Overview",
         Tab::Processes => "Processes",
         Tab::Devices => "Devices",
+        Tab::Tuning => "Tuning",
     }
 }
 
@@ -279,6 +300,8 @@ mod tests {
     use super::*;
     use rstest::rstest;
 
+    const ALL_TABS: [Tab; 4] = [Tab::Overview, Tab::Processes, Tab::Devices, Tab::Tuning];
+
     #[rstest]
     #[case::fits("one two", 10, &["one two"])]
     #[case::breaks_between_words("one two three", 7, &["one two", "three"])]
@@ -295,7 +318,7 @@ mod tests {
 
     #[test]
     fn every_row_of_the_help_fits_its_columns() {
-        for tab in [Tab::Overview, Tab::Processes, Tab::Devices] {
+        for tab in ALL_TABS {
             for line in lines(tab) {
                 match line {
                     HelpLine::Heading(text) => assert!(text.chars().count() <= CONTENT_WIDTH),
@@ -324,7 +347,7 @@ mod tests {
 
     #[test]
     fn every_tab_lists_its_keys_before_the_glossary() {
-        for tab in [Tab::Overview, Tab::Processes, Tab::Devices] {
+        for tab in ALL_TABS {
             let rows = lines(tab);
             let glossary_start = rows
                 .iter()

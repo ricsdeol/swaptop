@@ -37,10 +37,22 @@ const DEVICES: &[Entry] = &[
     ("Swap file", "A file can be created and deleted from here (n, d). A partition cannot."),
 ];
 
+#[rustfmt::skip]
+const TUNING: &[Entry] = &[
+    ("Current", "The value the kernel uses now, read from /proc/sys or /sys/module/zswap/parameters."),
+    ("Default", "What the kernel uses when nothing sets the value. config means it depends on how the kernel was built."),
+    ("Persisted", "Where the next boot gets the value: a sysctl.d file or the kernel command line. A dash means nothing sets it."),
+    ("Apply", "Enter changes the live value at once. It is lost at reboot unless it is saved."),
+    ("Save on boot", "s writes the live value to /etc/sysctl.d/90-swaptop.conf, which systemd-sysctl reads at boot."),
+    ("Undo", "u restores the values the settings had when swaptop started."),
+    ("Read-only", "zswap settings persist only on the kernel command line, so swaptop shows them but does not change them."),
+];
+
 pub fn entries(tab: Tab) -> &'static [Entry] {
     match tab {
         Tab::Overview => OVERVIEW,
         Tab::Processes => PROCESSES,
         Tab::Devices => DEVICES,
+        Tab::Tuning => TUNING,
     }
 }

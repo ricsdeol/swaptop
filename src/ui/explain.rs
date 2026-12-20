@@ -4,67 +4,52 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Padding, Paragraph},
 };
 
-use crate::app::explain::{Explanation, explain};
+use crate::app::explain::{ExplainRow, TEXT_WIDTH, explain};
 use crate::app::{AppState, ExplainTarget};
-use crate::help::wrap;
 use crate::ui::{design, health};
 
-const POPOVER_WIDTH: u16 = 66;
 /// Borders and one column of padding on each side.
 const FRAME_WIDTH: u16 = 4;
 const FRAME_HEIGHT: u16 = 2;
+/// Rows left free above and below, so the tab bar and the footer stay visible when they fit.
+const MARGIN_ROWS: u16 = 2;
 
-fn paragraph_rows(text: &str, width: usize, style: ratatui::style::Style) -> Vec<Line<'static>> {
-    wrap(text, width)
-        .into_iter()
-        .map(|row| Line::styled(row, style))
-        .collect()
+fn styled_row(row: &ExplainRow) -> Line<'static> {
+    match row {
+        ExplainRow::Text(text) => Line::styled(text.clone(), design::body()),
+        ExplainRow::Source(text) => Line::styled(text.clone(), design::dim()),
+        ExplainRow::Heading(text) => Line::styled((*text).to_string(), design::accent()),
+        ExplainRow::Blank => Line::default(),
+        ExplainRow::Verdict { level, lead, text } => {
+            let marker = if *lead {
+                format!("{} ", health::symbol(*level))
+            } else {
+                "  ".to_string()
+            };
+            Line::from(vec![
+                Span::styled(marker, design::pressure_level(*level)),
+                Span::styled(text.clone(), design::body()),
+            ])
+        }
+    }
 }
 
-fn explanation_rows(explanation: &Explanation, width: usize) -> Vec<Line<'static>> {
-    let mut rows: Vec<Line<'static>> = explanation
-        .meaning
-        .iter()
-        .flat_map(|paragraph| paragraph_rows(paragraph, width, design::body()))
-        .collect();
-    if !rows.is_empty() {
-        rows.push(Line::default());
-    }
-
-    let level_style = design::pressure_level(explanation.assessment.level);
-    let marker = format!("{} ", health::symbol(explanation.assessment.level));
-    let indent = marker.chars().count();
-    let assessment = wrap(
-        &explanation.assessment.text,
-        width.saturating_sub(indent).max(1),
-    );
-    for (position, row) in assessment.into_iter().enumerate() {
-        let lead = if position == 0 {
-            marker.clone()
-        } else {
-            " ".repeat(indent)
-        };
-        rows.push(Line::from(vec![
-            Span::styled(lead, level_style),
-            Span::styled(row, design::body()),
-        ]));
-    }
-
-    rows.push(Line::default());
-    let source = format!("Source: {}", explanation.source);
-    rows.extend(paragraph_rows(&source, width, design::dim()));
-    rows
-}
-
-/// Drawn on the whole frame: the content area is empty on a small terminal.
-pub fn render(frame: &mut Frame, state: &AppState, target: &ExplainTarget) {
+/// Drawn on the whole frame: the content area is empty on a small terminal. It grows to the
+/// height of the text and scrolls when the terminal is shorter than that.
+pub fn render(frame: &mut Frame, state: &AppState, target: &ExplainTarget, scroll: usize) {
     let explanation = explain(state, target);
-    let width = POPOVER_WIDTH.min(frame.area().width);
-    let text_width = usize::from(width.saturating_sub(FRAME_WIDTH)).max(1);
-    let rows = explanation_rows(&explanation, text_width);
-    let height = u16::try_from(rows.len())
+    let rows = explanation.rows(TEXT_WIDTH);
+    let width = u16::try_from(TEXT_WIDTH).unwrap_or(u16::MAX) + FRAME_WIDTH;
+    let wanted = u16::try_from(rows.len())
         .unwrap_or(u16::MAX)
         .saturating_add(FRAME_HEIGHT);
+    let height = wanted.min(
+        frame
+            .area()
+            .height
+            .saturating_sub(MARGIN_ROWS)
+            .max(FRAME_HEIGHT),
+    );
     let area = design::centered_rect(frame.area(), design::ModalSize::Fixed { width, height });
     frame.render_widget(Clear, area);
 
@@ -75,6 +60,8 @@ pub fn render(frame: &mut Frame, state: &AppState, target: &ExplainTarget) {
         ))
         .title_bottom(
             Line::from(vec![
+                design::key_span("j/k"),
+                design::description_span(" scroll  "),
                 design::key_span("Esc"),
                 design::description_span(" close "),
             ])
@@ -83,5 +70,8 @@ pub fn render(frame: &mut Frame, state: &AppState, target: &ExplainTarget) {
         .borders(Borders::ALL)
         .border_style(design::border_focus())
         .padding(Padding::horizontal(1));
-    frame.render_widget(Paragraph::new(rows).block(block), area);
+    let paragraph = Paragraph::new(rows.iter().map(styled_row).collect::<Vec<_>>())
+        .scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0))
+        .block(block);
+    frame.render_widget(paragraph, area);
 }

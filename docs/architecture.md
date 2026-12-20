@@ -7,8 +7,8 @@ flowchart TD
     TERM["Terminal<br/>teclas · resize · sinais"]
     MAIN["main.rs · loop tokio::select!<br/>cli.rs · shutdown.rs · tui.rs"]
     INPUT["input.rs<br/>resolve_key → Action"]
-    APP["app/ · reducer puro<br/>mod · snapshot · devices<br/>processes · create_swap"]
-    UI["ui/ · render somente leitura<br/>overview · processes · process_detail<br/>devices · create_swap · statusbar"]
+    APP["app/ · reducer puro<br/>mod · snapshot · devices<br/>processes · create_swap · tuning"]
+    UI["ui/ · render somente leitura<br/>overview · processes · process_detail<br/>devices · tuning · create_swap · statusbar"]
     BRIDGE["platform_bridge.rs<br/>thread dedicada"]
     PLATFORM["platform/<br/>PlatformProvider · types · error<br/>swap_discovery · path_completions"]
     LINUX["platform/linux/<br/>proc_reader · create_swap<br/>swap_syscalls · inactive_cache"]
@@ -256,6 +256,21 @@ flowchart LR
 | `c` / `Enter` (confirmation) | `ExecuteDeviceOp` → `PlatformCommand::DeviceOp` | `app/devices.rs` → bridge |
 | `Esc` (confirmation) | `CancelConfirm` / `CancelConfirmOffDelete` | `app/devices.rs` |
 | `Space` (swap file confirmation) | `ToggleConfirmDeleteFile` | `app/devices.rs` |
+
+---
+
+### 3.3b Tuning
+
+A aba `4` lê os sysctls de memória pelo bridge ao entrar (`PlatformCommand::LoadTuning`) e depois de cada mudança, nunca a cada tick. A tabela estática, a validação de faixa e a resolução da coluna Persisted são puras (`platform/tuning/`), e a E/S de `/proc/sys`, `/sys/module/zswap` e `/etc/sysctl.d` fica em `platform/linux/tuning.rs`. Detalhes em [tuning.md](tuning.md).
+
+| Tecla | Action | Handler |
+|-------|--------|---------|
+| `j` `k` / `↑` `↓` | `TuningDown/Up` | `app/tuning.rs` |
+| `Enter` (root) | `TuningStartEdit` → `Overlay::TuningEdit` | `app/tuning.rs` |
+| `Enter` (editor) | `TuningEditSubmit` → `PlatformCommand::ApplyTunables` | `app/tuning.rs` → bridge |
+| `s` (root) | `TuningPersist` → `PlatformCommand::PersistTunable` | `app/tuning.rs` → bridge |
+| `u` (root) | `TuningUndo` → `PlatformCommand::ApplyTunables` com os valores originais | `app/tuning.rs` → bridge |
+| qualquer escrita | o bridge relê e envia `Action::TuningLoaded` | `platform_bridge.rs` |
 
 ---
 
