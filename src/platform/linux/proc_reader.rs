@@ -34,7 +34,9 @@ impl ProcReader {
         }
     }
 
-    pub fn collect(&mut self) -> Vec<ProcessRow> {
+    /// `include_cgroups` adds one `/proc/<pid>/cgroup` read per process, so it stays off
+    /// unless the cgroup grouping is showing.
+    pub fn collect(&mut self, include_cgroups: bool) -> Vec<ProcessRow> {
         let now = Instant::now();
         let elapsed_secs = now.duration_since(self.prev_time).as_secs_f64();
 
@@ -45,7 +47,7 @@ impl ProcReader {
         let mut rows = Vec::new();
         let mut sampled_ticks: HashMap<u32, u64> = HashMap::new();
         for pid in entries.flatten().filter_map(|entry| pid_of(&entry)) {
-            if let Some((row, ticks)) = self.read_process(pid, elapsed_secs) {
+            if let Some((row, ticks)) = self.read_process(pid, elapsed_secs, include_cgroups) {
                 sampled_ticks.insert(pid, ticks);
                 rows.push(row);
             }
@@ -59,7 +61,12 @@ impl ProcReader {
 
     /// The row of one process and its cumulative CPU ticks, or `None` when it vanished
     /// mid-read, is a kernel thread or has an unreadable `/proc` entry.
-    fn read_process(&mut self, pid: u32, elapsed_secs: f64) -> Option<(ProcessRow, u64)> {
+    fn read_process(
+        &mut self,
+        pid: u32,
+        elapsed_secs: f64,
+        include_cgroups: bool,
+    ) -> Option<(ProcessRow, u64)> {
         let status = parse_status(&read_proc_file(pid, "status")?)?;
         if is_kernel_thread(pid, status.parent_pid) {
             return None;
@@ -79,6 +86,12 @@ impl ProcReader {
             cpu_percent: self.cpu_percent(pid, ticks, elapsed_secs),
             threads: u32::try_from(threads).unwrap_or(u32::MAX),
             status: state,
+            start_time: parse_stat_start_time(&stat_content).unwrap_or(0),
+            cgroup: include_cgroups
+                .then(|| read_proc_file(pid, "cgroup").and_then(|content| parse_cgroup(&content)))
+                .flatten(),
+            oom_score: read_proc_file(pid, "oom_score")
+                .and_then(|content| content.trim().parse().ok()),
         };
         Some((row, ticks))
     }
@@ -132,6 +145,24 @@ fn read_exe_path(pid: u32) -> Option<String> {
     std::fs::read_link(format!("/proc/{pid}/exe"))
         .ok()
         .map(|exe| exe.to_string_lossy().to_string())
+}
+
+/// The path of the process's cgroup: the unified (v2) `0::` entry, else the systemd
+/// named hierarchy of a v1 or hybrid host.
+fn parse_cgroup(content: &str) -> Option<String> {
+    let path_of = |prefix: &str| {
+        content
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix))
+            .map(str::to_string)
+    };
+    path_of("0::").or_else(|| {
+        content
+            .lines()
+            .filter_map(|line| line.splitn(3, ':').nth(2).zip(line.split(':').nth(1)))
+            .find(|(_, controllers)| *controllers == "name=systemd")
+            .map(|(path, _)| path.to_string())
+    })
 }
 
 const KTHREADD_PID: u32 = 2;
@@ -188,6 +219,17 @@ fn parse_stat_cpu_ticks(content: &str) -> Option<u64> {
     Some(user_ticks + system_ticks)
 }
 
+/// Clock ticks after boot at which the process started (field 22): with the pid it
+/// tells a process from a later one that reused the pid.
+fn parse_stat_start_time(content: &str) -> Option<u64> {
+    let after_comm = content.rfind(')')? + 1;
+    content[after_comm..]
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()
+}
+
 fn parse_stat_threads(content: &str) -> Option<(char, u64)> {
     let after_comm = content.rfind(')')? + 1;
     let fields: Vec<&str> = content[after_comm..].split_whitespace().collect();
@@ -240,11 +282,48 @@ mod tests {
     fn collect_lists_the_running_test_process_and_remembers_its_ticks() {
         let mut reader = ProcReader::new();
 
-        let rows = reader.collect();
+        let rows = reader.collect(false);
 
         let own_pid = std::process::id();
         assert!(rows.iter().any(|row| row.pid == own_pid));
         assert!(reader.prev_ticks.contains_key(&own_pid));
+    }
+
+    #[test]
+    fn collect_reads_cgroups_only_when_asked() {
+        let own_pid = std::process::id();
+        let mut reader = ProcReader::new();
+
+        let without = reader.collect(false);
+        let with = reader.collect(true);
+
+        let find = |rows: &[ProcessRow]| rows.iter().find(|row| row.pid == own_pid).cloned();
+        let own_cgroup = std::fs::read_to_string("/proc/self/cgroup")
+            .ok()
+            .and_then(|content| parse_cgroup(&content));
+        assert!(find(&without).unwrap().cgroup.is_none());
+        assert_eq!(find(&with).unwrap().cgroup, own_cgroup);
+        assert!(find(&with).unwrap().oom_score.is_some());
+    }
+
+    #[rstest]
+    #[case::unified(
+        "0::/user.slice/user-1000.slice/app-gnome-insync-123.scope\n",
+        Some("/user.slice/user-1000.slice/app-gnome-insync-123.scope")
+    )]
+    #[case::root("0::/\n", Some("/"))]
+    #[case::hybrid_prefers_unified(
+        "12:cpu:/foo\n1:name=systemd:/user.slice/session-2.scope\n0::/user.slice/unified.scope\n",
+        Some("/user.slice/unified.scope")
+    )]
+    #[case::v1_uses_the_systemd_hierarchy(
+        "12:cpu:/foo\n1:name=systemd:/system.slice/cron.service\n",
+        Some("/system.slice/cron.service")
+    )]
+    #[case::v1_without_systemd("12:cpu:/foo\n", None)]
+    #[case::empty("", None)]
+    fn parse_cgroup_picks_the_process_path(#[case] content: &str, #[case] expected: Option<&str>) {
+        assert_eq!(parse_cgroup(content).as_deref(), expected);
     }
 
     #[test]
@@ -395,6 +474,14 @@ VmSwap:\t       0 kB
         let (state, threads) = parse_stat_threads(content).unwrap();
         assert_eq!(state, 'S');
         assert_eq!(threads, 4);
+    }
+
+    #[test]
+    fn parse_stat_start_time_reads_field_twenty_two() {
+        let content = "1234 (fire fox) S 1000 1234 1234 0 -1 4194304 \
+                       1000 0 100 0 54321 12345 0 0 20 0 4 0 987654 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0";
+        assert_eq!(parse_stat_start_time(content), Some(987654));
+        assert_eq!(parse_stat_start_time("garbage"), None);
     }
 
     #[test]
