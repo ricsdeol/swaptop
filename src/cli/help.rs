@@ -55,6 +55,8 @@ FOR AI AGENTS AND SCRIPTS: swaptop report
   and the verdict; then one every --interval seconds, duration/interval samples
   in all (rounded down, at least 1). A run takes about {warm_up_seconds}s plus
   (samples - 1) x --interval: --interval 5 --duration 60 ends after ~60s.
+  A failed collection gives no sample and its slot is skipped, not caught up:
+  the run still prints every planned sample, so failures make it longer.
 
   Examples:
     swaptop report                                  one sample, after ~{warm_up_seconds}s

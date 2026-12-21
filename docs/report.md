@@ -21,7 +21,7 @@ As opções aceitam `--opcao valor` e `--opcao=valor`. Valor fora da faixa sai c
 
 ## Tempo
 
-A coleta acontece a cada segundo, qualquer que seja o `--interval`. Assim as taxas, a média de 10s e os picos do summary veem todos os segundos, como na TUI. A primeira amostra sai cerca de 5s depois do início, quando as coletas já cobrem tempo suficiente para as taxas, o veredito e o Swap Δ por processo. Por isso o `--duration` mínimo é 5. Depois sai uma a cada `--interval`, num total de `duration / interval` amostras, arredondado para baixo e no mínimo uma. A execução leva cerca de 5s mais `(amostras - 1) × --interval`, então `--interval 5 --duration 60` termina em cerca de 60s.
+A coleta acontece a cada segundo, qualquer que seja o `--interval`. Assim as taxas, a média de 10s e os picos do summary veem todos os segundos, como na TUI. A primeira amostra sai cerca de 5s depois do início, quando as coletas já cobrem tempo suficiente para as taxas, o veredito e o Swap Δ por processo. Por isso o `--duration` mínimo é 5. Depois sai uma a cada `--interval`, num total de `duration / interval` amostras, arredondado para baixo e no mínimo uma. A execução leva cerca de 5s mais `(amostras - 1) × --interval`, então `--interval 5 --duration 60` termina em cerca de 60s. Uma coleta que falha não gera amostra e o slot dela é pulado, sem amostras seguidas para compensar; a execução continua até imprimir todas as amostras previstas, então falhas a deixam mais longa.
 
 ## Linhas
 
