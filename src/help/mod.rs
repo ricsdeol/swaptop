@@ -218,7 +218,19 @@ pub enum HelpLine {
         term: Option<&'static str>,
         text: String,
     },
+    /// A row of a paragraph that spans the whole width.
+    Text(String),
 }
+
+/// Closes the help of every tab: the same numbers are there for an agent, without the UI.
+const AGENTS_HEADING: &str = "AI agents and scripts";
+const AGENTS_TEXT: &str = "An AI agent such as Claude Code, Codex or Gemini CLI can help \
+    diagnose memory and swap with the numbers shown here. Ask it to run `swaptop report`: \
+    without a terminal and without root, it prints these figures, the verdict, the devices, \
+    the processes and the kernel settings as JSON Lines, then exits. `swaptop report \
+    --interval 5 --duration 60` samples a minute. `swaptop --help` explains every field, so \
+    tell the agent to read it first. The report only reads: changes stay here, where you \
+    confirm each one.";
 
 /// The scopes the help of a tab lists, each under its own heading.
 fn sections(tab: Tab) -> &'static [(&'static str, Scope)] {
@@ -277,6 +289,13 @@ pub fn lines(tab: Tab) -> Vec<HelpLine> {
                 .map(|text| HelpLine::Definition { term: None, text }),
         );
     }
+    lines.push(HelpLine::Blank);
+    lines.push(HelpLine::Heading(AGENTS_HEADING));
+    lines.extend(
+        wrap(AGENTS_TEXT, CONTENT_WIDTH)
+            .into_iter()
+            .map(HelpLine::Text),
+    );
     lines
 }
 
@@ -336,6 +355,28 @@ mod tests {
     }
 
     #[test]
+    fn every_tab_help_ends_by_pointing_agents_to_swaptop_report() {
+        for tab in ALL_TABS {
+            let rows = lines(tab);
+            let heading = rows
+                .iter()
+                .rposition(|row| matches!(row, HelpLine::Heading(AGENTS_HEADING)))
+                .expect("agents section");
+            let text: Vec<&str> = rows[heading + 1..]
+                .iter()
+                .map(|row| match row {
+                    HelpLine::Text(text) => text.as_str(),
+                    other => panic!("{tab:?}: unexpected row {other:?} after the agents heading"),
+                })
+                .collect();
+            let paragraph = text.join(" ");
+            for expected in ["`swaptop report`", "`swaptop --help`", "JSON Lines"] {
+                assert!(paragraph.contains(expected), "{tab:?} misses {expected}");
+            }
+        }
+    }
+
+    #[test]
     fn every_row_of_the_help_fits_its_columns() {
         for tab in ALL_TABS {
             for line in lines(tab) {
@@ -358,6 +399,9 @@ mod tests {
                             TERM_COLUMN + text.chars().count() <= CONTENT_WIDTH,
                             "{text:?}"
                         );
+                    }
+                    HelpLine::Text(text) => {
+                        assert!(text.chars().count() <= CONTENT_WIDTH, "{text:?}");
                     }
                 }
             }

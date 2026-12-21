@@ -28,6 +28,7 @@ fn styled_row(line: &HelpLine) -> Line<'static> {
             ),
             Span::styled(text.clone(), design::body()),
         ]),
+        HelpLine::Text(text) => Line::styled(text.clone(), design::body()),
     }
 }
 

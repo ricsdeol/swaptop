@@ -2023,7 +2023,7 @@ mod render_tests {
     }
 
     #[test]
-    fn help_scrolls_to_the_glossary_and_stops_on_the_last_row() {
+    fn help_scrolls_to_the_agents_section_and_stops_on_the_last_row() {
         let top = text_lines(&state_on(Tab::Overview, Scenario::Help), 120, 40).join("\n");
         let end = text_lines(
             &state_on(Tab::Overview, Scenario::HelpScrolledToTheEnd),
@@ -2037,7 +2037,11 @@ mod render_tests {
             "{top}"
         );
         assert!(!end.contains("select a panel"), "{end}");
-        assert!(end.contains("holds still cost some RAM."), "{end}");
+        let Some(crate::help::HelpLine::Text(last_row)) = crate::help::lines(Tab::Overview).pop()
+        else {
+            panic!("the help ends with the agents paragraph");
+        };
+        assert!(end.contains(last_row.as_str()), "{end}");
     }
 
     #[test]
@@ -2046,8 +2050,14 @@ mod render_tests {
         let small = text_lines(&state, 80, 24).join("\n");
         assert!(!small.contains("OOM score"), "{small}");
 
+        let oom_row = crate::help::lines(Tab::Processes)
+            .iter()
+            .position(|row| {
+                matches!(row, crate::help::HelpLine::Definition { term: Some(term), .. } if term.contains("OOM"))
+            })
+            .unwrap();
         state.overlay = Overlay::Help {
-            scroll: crate::help::line_count(Tab::Processes) - 8,
+            scroll: oom_row - 2,
         };
         let scrolled = text_lines(&state, 80, 24).join("\n");
         assert!(scrolled.contains("OOM score"), "{scrolled}");

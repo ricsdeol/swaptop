@@ -6,7 +6,7 @@ Dois atalhos funcionam nas quatro abas. `?` abre a ajuda da aba atual: os atalho
 
 ## Ajuda (`?`)
 
-A ajuda lista os atalhos do contexto atual e termina com o glossário da aba. Rola com `j`/`k` (ou as setas) e `PgUp`/`PgDn`, e fecha com `Esc`, `?` ou `q`. Na aba Processes ela inclui também as teclas do filtro e do detalhe do processo, na aba Devices as da confirmação e do assistente de swap file, na aba Tuning as da edição de um valor.
+A ajuda lista os atalhos do contexto atual, depois o glossário da aba, e fecha com a seção "AI agents and scripts", igual em todas as abas, que aponta o `swaptop report` e o `swaptop --help` para quem quer pedir o diagnóstico a um agente (ver [report.md](report.md)). Rola com `j`/`k` (ou as setas) e `PgUp`/`PgDn`, e fecha com `Esc`, `?` ou `q`. Na aba Processes ela inclui também as teclas do filtro e do detalhe do processo, na aba Devices as da confirmação e do assistente de swap file, na aba Tuning as da edição de um valor.
 
 O texto é quebrado em 72 colunas já na montagem, não na hora de desenhar. É assim que o reducer sabe quantas linhas existem e limita a rolagem à última linha sem precisar do tamanho do terminal. Abaixo de 76 colunas as linhas são cortadas à direita.
 
