@@ -20,7 +20,7 @@ Overview can name the process with the biggest swap-out; see [overview.md](overv
 The sort column is marked `▾`. Narrow terminals drop columns in this order: User, PID,
 CPU%, RSS, Procs. Name, Swap and Swap Δ always stay.
 
-![Processes tab](screenshots/issue-16/processes-ungrouped-120x40.png)
+![Processes tab](screenshots/processes.png)
 
 ### Swap Δ
 
@@ -58,9 +58,7 @@ start time changed) starts a fresh swap history instead of inheriting the old ra
 The filter keeps the groups that have at least one matching member, and a group shows
 the sums of the matching members only.
 
-![Grouped by app, one group expanded](screenshots/issue-16/grouped-app-expanded-120x40.png)
-
-![Grouped by cgroup](screenshots/issue-16/grouped-cgroup-120x40.png)
+![Grouped by app](screenshots/processes-grouped.png)
 
 The cgroup of each process is read in the bridge thread, one `/proc/<pid>/cgroup` read
 per process, and **only while the cgroup grouping is showing** (`Collect` carries
@@ -89,10 +87,6 @@ digits) are in the help (`?`, see [help.md](help.md)). While the filter is open 
 footer becomes `Enter/Esc exit filter` and `Backspace delete char`, because `q` and `?`
 are typed there.
 
-![Processes tab at 80x24](screenshots/issue-16/grouped-app-80x24.png)
-
-![Narrow, 40 columns](screenshots/issue-16/grouped-app-40x14.png)
-
 At 40x8 the content area of every tab is empty because the tab bar, the gaps and the
 status bar take all the rows.
 
@@ -116,8 +110,6 @@ executable path contains the text, ignoring case. `Enter` or `Esc` closes the
 bar and keeps the filter, shown at the right of the block title; open it again and use
 `Backspace` to change or clear it.
 
-![Grouped and filtered](screenshots/issue-16/grouped-app-filter-120x40.png)
-
 ## Detail view
 
 Shows PID, name, user, threads, state, executable path and the kernel's OOM score
@@ -128,7 +120,7 @@ is open and dropped when the process exits.
 
 The footer and the kill prompt show the shortcuts as key badges, like the status bar.
 
-![Process detail](screenshots/issue-16/process-detail-oom-120x40.png)
+![Process detail](screenshots/process-detail.png)
 
 | Key | Action |
 |-----|--------|

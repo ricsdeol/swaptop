@@ -48,7 +48,7 @@ The column header is the first row inside the `Swap Devices` block, so it keeps
 the same border as the list. The block is as tall as its rows, and the space under
 it holds the details of the selected device.
 
-![Devices tab](screenshots/issue-15/devices-zram-120x40.png)
+![Devices tab](screenshots/devices.png)
 
 ## Details of the selected device
 
@@ -68,17 +68,9 @@ For any other device: its type, size and priority, how much is used and free (or
 that it is inactive). On the device that takes the overflow it also says
 `Takes the overflow from /dev/zram0.`
 
-![Partition selected](screenshots/issue-15/devices-partition-120x40.png)
-
-On a real machine, read without root: zram0 comes from zram-generator and the NVMe
-partition from the `/dev/disk/by-uuid/...` line of `/etc/fstab` (checked against
-`swapon --show` and `/etc/fstab` at the same moment):
-
-![Boot column and the fstab line of the selected device](screenshots/issue-17/devices-partition-120x40.png)
-
-At 80 columns the Boot column gives way and the details keep the fact:
-
-![Devices at 80x24](screenshots/issue-17/devices-80x24.png)
+The capture at the top is a real machine read without root: the NVMe partition comes from
+the `/dev/disk/by-uuid/...` line of `/etc/fstab`, and the details also show the zswap line.
+At 80 columns the Boot column gives way and the details keep the fact.
 
 A swap that is active but listed nowhere, which will not be there after a reboot,
 gets a warning as the first lines of the block:
@@ -112,10 +104,6 @@ The block needs at least 3 rows of room under the table and is cut to what fits
 before that, so it never pushes the table. On 80x24 it is shown, on 40x8 the whole
 content area is too short for it.
 
-![Devices at 80x24](screenshots/issue-15/devices-zram-80x24.png)
-
-![Devices at 40x8](screenshots/issue-15/devices-zram-40x8.png)
-
 ## Overflow
 
 A device is full at 95% used or more. The kernel fills the highest priority first,
@@ -125,9 +113,7 @@ that priority take its share, and when the whole tier is full the best lower pri
 tier does (every device tied there is listed). A full device with nowhere to go, or a
 full lower priority device, is not reported. The Overview swap gauge puts `zram full`
 right after `Swap` while a full device of the top priority is a zram. It sits before
-the figures, so on a narrow terminal the percentage is cut first and the warning stays:
-
-![Overview swap gauge](screenshots/issue-15/overview-120x40.png)
+the figures, so on a narrow terminal the percentage is cut first and the warning stays.
 
 ## Where the figures come from
 
@@ -153,8 +139,6 @@ The tab hints (`j/k navigate`, `a/d on/off`, `i explain`) and the closing ones
 (`q quit`, `? help`) share the status bar; `r`, `b`, `n` and the other keys are in the help
 (`?`, see [help.md](help.md)). They sit on one line when they fit (120 columns) and wrap to the next line only
 when the width requires it, with no blank line between them.
-
-![Devices tab at 40x8](screenshots/issue-20/devices-40x8.png)
 
 ## Keys
 

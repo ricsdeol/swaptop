@@ -2,7 +2,7 @@
 
 A aba Tuning (`4`) lista os ajustes de memória e swap do kernel, mostra o valor atual, o padrão do kernel e onde cada valor fica salvo para o próximo boot, explica o item selecionado em linguagem natural e, para root, permite mudar o valor.
 
-![Tuning com vm.swappiness selecionado](screenshots/issue-19/tuning-swappiness-120x40.png)
+![Tuning com vm.swappiness selecionado](screenshots/tuning.png)
 
 ## O que cada ajuste faz
 
@@ -56,8 +56,6 @@ Nas linhas de sysctl, quando o valor persistido difere do valor atual, a coluna 
 
 Sem root a aba é só leitura. `Enter`, `s` e `u` respondem com a mesma mensagem dos outros atalhos que exigem root (`Requires root — run: sudo swaptop`).
 
-![Recusa ao apertar Enter sem root](screenshots/issue-19/tuning-refusal-120x40.png)
-
 ## Regras de escrita e segurança
 
 - **Aplicar** escreve o valor em `/proc/sys`, depois de validar a faixa. Um valor fora da faixa ou que não é um número inteiro mantém o campo aberto e mostra o motivo na barra de status, sem tocar no kernel. A escrita abre o arquivo sem criar, então um ajuste que o kernel não tem falha em vez de virar um arquivo comum.
@@ -67,8 +65,6 @@ Sem root a aba é só leitura. `Enter`, `s` e `u` respondem com a mesma mensagem
 - **zswap é só leitura.** O `systemd-sysctl` só aplica `/proc/sys`, então gravar `zswap.*` em `sysctl.d` não teria efeito. `Enter` e `s` num item do zswap explicam que o ajuste persiste na linha de comando do kernel.
 - A leitura roda na thread do bridge ao entrar na aba e depois de cada mudança, não a cada tick. Cada escrita é seguida de uma releitura, então a tela mostra o que o kernel guarda e não o que foi pedido. O valor aparece como aplicado assim que você confirma, e a releitura corrige a tela se o kernel recusou a escrita.
 - O swaptop nunca muda nada sozinho: toda escrita parte de uma tecla do usuário rodando como root.
-
-![Tuning em 80x24](screenshots/issue-19/tuning-80x24.png)
 
 Em terminais baixos a tabela cede linhas (e rola para manter o item selecionado visível) para que a explicação continue legível, e em colunas estreitas o caminho do Persisted perde o começo e mantém o nome do arquivo.
 

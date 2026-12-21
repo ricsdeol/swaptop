@@ -6,15 +6,29 @@
 processes are swapped out, and manage swap devices: activate, deactivate, reset,
 delete and create swap files.
 
-![swaptop overview](docs/overview.jpg)
+![swaptop overview](docs/screenshots/overview.png)
 
 ## Features
 
-- RAM and swap gauges with a 120-second history chart (see [docs/overview.md](docs/overview.md))
-- Per-process table (RSS, swap, CPU%) with sorting, filtering and a detail view
-  with 15-minute history and `SIGTERM`
-- Swap device list (active and inactive) with `swapon`, `swapoff`, reset and delete
-- Swap file wizard: exclusive `0600` create, allocate, `mkswap`, `swapon`
+- A verdict on memory (`ok`, `watch`, `high`) from PSI, swap-in and how fast swap fills,
+  with RAM and swap gauges and a 120-second history chart (see [docs/overview.md](docs/overview.md))
+- Per-process table (RSS, swap, swap growth, CPU%) with sorting, filtering, grouping by
+  app, user or cgroup, and a detail view with 15-minute history and `SIGTERM`
+- Swap devices (active and inactive, zram with its compression ratio) with `swapon`,
+  `swapoff`, reset, delete and the `/etc/fstab` line that brings each one back at boot
+- Swap file wizard: exclusive `0600` create, allocate, `mkswap`, `swapon`, optional fstab entry
+- Kernel memory settings (`vm.swappiness` and friends, zswap) with their boot source
+- `?` help and `i` explanations of every panel, device, process and setting
+- `swaptop report`: the same data as JSON Lines for AI agents and scripts
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Processes grouped by app](docs/screenshots/processes-grouped.png) | ![Swap devices](docs/screenshots/devices.png) |
+| Processes grouped by app | Swap devices and their boot origin |
+| ![Kernel memory settings](docs/screenshots/tuning.png) | ![Explanation of the verdict](docs/screenshots/explain-verdict.png) |
+| Kernel memory settings | `i` explains what a number means |
 
 ## Requirements
 
@@ -77,6 +91,8 @@ swaptop report --interval 5 --duration 60   # a sample every 5s for a minute, th
 Each line has a `type`: `meta` first (version, kernel, tuning settings), one `sample`
 per interval (memory, verdict, PSI, swap rates, devices, zswap, top processes),
 `error` for a failed collection and `summary` last. Details in [docs/report.md](docs/report.md).
+
+![swaptop report piped to jq](docs/screenshots/report.png)
 
 ## Keys
 

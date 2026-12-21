@@ -11,6 +11,8 @@ swaptop report --duration 30 --top 3 | tail -1  # só o summary
 swaptop report | jq 'select(.type=="sample") | .verdict'
 ```
 
+![swaptop report filtrado com jq](screenshots/report.png)
+
 | Opção | Faixa | Padrão | O que faz |
 |-------|-------|--------|-----------|
 | `--interval` | 1 a 60 | 1 | Segundos entre amostras |

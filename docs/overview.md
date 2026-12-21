@@ -4,7 +4,7 @@ The Overview tab (`1`) is the landing screen: two usage gauges, a verdict on whe
 is hurting the machine, the memory pressure and swap activity boxes, a memory history
 chart and a one-line device summary.
 
-![Overview tab](screenshots/issue-14/overview-120x40.png)
+![Overview tab](screenshots/overview.png)
 
 ## Gauges
 
@@ -25,11 +25,10 @@ swap-in, PSI and the swap-out rate to tell the two apart. The same level shows a
 badge in the top right corner of the tab bar, on every tab:
 `● pressure: ok`, `watch` or `high`.
 
-A calm machine with 25 GiB parked in swap (`ok`), next to the `watch` state shown above:
+The Overview above shows a calm machine with gigabytes parked in swap (`ok`). The badge
+follows on every tab, here at `watch` on the Processes tab:
 
-![Overview in the ok state](screenshots/issue-14/overview-ok-120x40.png)
-
-![Pressure badge on the Processes tab](screenshots/issue-14/processes-badge-120x40.png)
+![Pressure badge on the Processes tab](screenshots/processes.png)
 
 The first rule that matches wins, worst first. All thresholds are `pub` constants in
 `src/app/verdict.rs` and are a first version to calibrate with real data.
@@ -93,24 +92,12 @@ pressure (the biggest growth is a lead, not proof of what causes the pressure):
 - **Explanation (`i`) on the Verdict panel:** names the process (with its pid, its rate and
   how much of it is in swap), says to find it in the Processes tab and press `i` on it, and
   lists `VmSwap` as the source.
+- **Calm machine:** nothing changes, and no process is read outside the Processes tab.
 
-![Biggest swap-out in the verdict](screenshots/issue-29/overview-watch-120x40.png)
+The explanation of the Verdict panel (`i`) on a calm machine, with the thresholds it
+compares against:
 
-The compact layout (80x24) keeps the row between the verdict and the metrics line:
-
-![Biggest swap-out at 80x24](screenshots/issue-29/overview-watch-80x24.png)
-
-The explanation of the Verdict panel (`i`), scrolled to the part that names the process
-and the source of the rate:
-
-![Verdict explanation naming the process](screenshots/issue-29/explain-verdict-12-120x40.png)
-
-On a calm machine nothing changes (and no process is read outside the Processes tab):
-
-![Overview in the ok state](screenshots/issue-29/overview-ok-120x40.png)
-
-These captures of the `watch` and `high` states come from the render tests, with a
-fixture, because provoking memory pressure on a real machine is not part of the check.
+![Verdict explanation](screenshots/explain-verdict.png)
 
 ## Pressure (PSI)
 
@@ -148,11 +135,9 @@ cell and a full bar means the threshold was reached.
 | 15 to 23 | the verdict line and one line with the PSI and activity figures, chart, summary (one more row under the verdict for the biggest swap-out, from 16) |
 | fewer | the gauges and the verdict line |
 
-![Overview at 80x24](screenshots/issue-14/overview-80x24.png)
+![Overview at 80x24](screenshots/overview-80x24.png)
 
 In a terminal too short for any tab content (40x8) only the badge in the tab bar remains.
-
-![Overview at 40x8](screenshots/issue-14/overview-40x8.png)
 
 ## Memory history
 
@@ -164,8 +149,6 @@ line hides the other.
 Right after start the chart only holds a few seconds of data. A dim note in the
 chart, `collecting… (Ns of 120s)`, says so until the window is full, and the x axis
 label on the left (`-Ns`) grows with it.
-
-![Overview right after start](screenshots/issue-20/overview-collecting-120x40.png)
 
 History, including the pressure and activity series (same capacity), is in memory only and
 is lost when swaptop exits.

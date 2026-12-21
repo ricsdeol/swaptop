@@ -2,7 +2,7 @@
 
 Dois atalhos funcionam nas quatro abas. `?` abre a ajuda da aba atual: os atalhos reais e um glossário curto. `i` abre uma explicação do elemento em foco, número por número, para quem não conhece o kernel.
 
-![Ajuda do Overview](screenshots/issue-18/help-overview-120x40.png)
+![Ajuda do Overview](screenshots/help.png)
 
 ## Ajuda (`?`)
 
@@ -10,7 +10,7 @@ A ajuda lista os atalhos do contexto atual, depois o glossário da aba, e fecha 
 
 O texto é quebrado em 72 colunas já na montagem, não na hora de desenhar. É assim que o reducer sabe quantas linhas existem e limita a rolagem à última linha sem precisar do tamanho do terminal. Abaixo de 76 colunas as linhas são cortadas à direita.
 
-![Ajuda da aba Tuning em 80x24](screenshots/issue-18/help-tuning-80x24.png)
+![Fim da ajuda, com a seção para agentes](screenshots/help-agents.png)
 
 ### A tabela de atalhos é a fonte única
 
@@ -46,7 +46,7 @@ Dentro de um overlay o rodapé muda: no filtro e na edição de um valor só apa
 
 ## Explicação (`i`)
 
-![Explicação do zram cheio](screenshots/issue-18/explain-zram-120x40.png)
+![Explicação do veredito](screenshots/explain-verdict.png)
 
 O popover começa por um resumo curto e pelo veredito (`✓`, `▲` ou `▲` vermelho), e o detalhe vem logo abaixo, nesta ordem:
 
@@ -59,8 +59,6 @@ O popover começa por um resumo curto e pelo veredito (`✓`, `▲` ou `▲` ver
 
 Seções sem conteúdo para aquele elemento são omitidas. O popover cresce até a altura do texto e para a duas linhas das bordas do terminal. Quando o texto é maior, rola com `j`/`k`, `PgUp`/`PgDn`, e `Esc`, `i` ou `q` fecham.
 
-![Mesma explicação rolada até as fontes](screenshots/issue-18/explain-zram-scrolled-120x40.png)
-
 ### O que o `i` explica
 
 | Onde | Alvo |
@@ -72,11 +70,9 @@ Seções sem conteúdo para aquele elemento são omitidas. O popover cresce até
 
 O alvo é guardado como identidade (`ExplainTarget`: pid, caminho do device, painel, ajuste), nunca como cópia dos valores. O popover lê o estado a cada quadro, então os números andam enquanto ele está aberto, e um processo que terminou ou um device que sumiu aparece como "no longer in the process table".
 
-![Explicação de um painel do Overview](screenshots/issue-18/explain-pressure-120x40.png)
+![Explicação de um processo](screenshots/explain-process.png)
 
-![Explicação de um processo](screenshots/issue-18/explain-process-120x40.png)
-
-![Explicação de um ajuste da aba Tuning](screenshots/issue-18/explain-tuning-120x40.png)
+![Explicação de um ajuste da aba Tuning](screenshots/explain-tuning.png)
 
 ### Quando um valor é preocupante
 
