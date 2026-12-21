@@ -63,6 +63,21 @@ cargo build --release
 sudo ./target/release/swaptop   # unlocks device control and swap file creation
 ```
 
+## For AI agents and scripts
+
+`swaptop report` prints the same data as the UI as JSON Lines, without a terminal:
+read-only, no root needed, and it always exits on its own. Agents such as Claude
+Code, Codex or Gemini CLI can learn it from `swaptop --help`.
+
+```bash
+swaptop report                              # one sample after ~5s
+swaptop report --interval 5 --duration 60   # a sample every 5s for a minute, then a summary
+```
+
+Each line has a `type`: `meta` first (version, kernel, tuning settings), one `sample`
+per interval (memory, verdict, PSI, swap rates, devices, zswap, top processes),
+`error` for a failed collection and `summary` last. Details in [docs/report.md](docs/report.md).
+
 ## Keys
 
 | Key | Action |
@@ -90,6 +105,7 @@ Tab-specific keys are in [Processes](docs/processes-screen.md) and
 | [docs/devices.md](docs/devices.md) | Device table, swapon/swapoff/reset/delete, create swap wizard |
 | [docs/help.md](docs/help.md) | The `?` help, the key table that feeds it and the `i` explanations |
 | [docs/tuning.md](docs/tuning.md) | Kernel memory settings: current value, persisted source, range-checked edit, save to `sysctl.d` |
+| [docs/report.md](docs/report.md) | `swaptop report`: JSON Lines output for agents and scripts |
 | [docs/architecture.md](docs/architecture.md) | Layers, data flow, per-screen state and platform backends |
 | [CLAUDE.md](CLAUDE.md) | Contributor rules: layer boundaries, naming, required checks |
 
