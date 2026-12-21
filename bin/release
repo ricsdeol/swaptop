@@ -31,11 +31,15 @@ for arg in "$@"; do
 Usage: bin/release [VERSION] [--dry-run]
 
   bin/release              Release version from Cargo.toml
-  bin/release 0.2.0        Override version
+  bin/release 0.2.0        Override the tag spelling (must match Cargo.toml,
+                           '-' may be written as '.')
   bin/release --dry-run    Validate everything without publishing
 
 Options:
-  --dry-run    Run all checks but skip tag creation and release publishing
+  --dry-run    Run all checks but skip creating and pushing the tag
+
+Pushing the tag starts .github/workflows/release.yml, which builds every
+asset and creates the GitHub release.
   -h, --help   Show this help message
 USAGE
             exit 0
@@ -67,6 +71,12 @@ if [[ -n "$VERSION_OVERRIDE" ]]; then
 else
     VERSION="$CARGO_VERSION"
     info "Version from Cargo.toml: ${VERSION}"
+fi
+
+if [[ "$VERSION" != "$CARGO_VERSION" && "$VERSION" != "${CARGO_VERSION//-/.}" ]]; then
+    err "Version ${VERSION} does not match ${CARGO_VERSION} in Cargo.toml"
+    err "Bump Cargo.toml first: the packages and 'swaptop --version' read it"
+    exit 1
 fi
 
 TAG="v${VERSION}"
@@ -197,64 +207,15 @@ ok "Tag ${TAG} pushed"
 
 echo ""
 
-# ─── Build release notes ─────────────────────────────────────────────────────
+# ─── Hand over to CI ─────────────────────────────────────────────────────────
 
-build_release_notes() {
-    local notes_file="$1"
-    local tag="$2"
-    local version="$3"
-
-    echo "## swaptop ${tag}" >> "$notes_file"
-    echo "" >> "$notes_file"
-    echo "TUI swap/memory manager for Linux." >> "$notes_file"
-    echo "" >> "$notes_file"
-    echo "### Installation" >> "$notes_file"
-    echo "" >> "$notes_file"
-    echo "#### From release binary" >> "$notes_file"
-    echo "" >> "$notes_file"
-    echo '```bash' >> "$notes_file"
-    echo "# Download the binary for your platform from the assets below" >> "$notes_file"
-    echo "curl -LO https://github.com/ricsdeol/swaptop/releases/download/${tag}/swaptop-x86_64-unknown-linux-gnu.tar.gz" >> "$notes_file"
-    echo "tar xzf swaptop-x86_64-unknown-linux-gnu.tar.gz" >> "$notes_file"
-    echo "sudo mv swaptop /usr/local/bin/" >> "$notes_file"
-    echo '```' >> "$notes_file"
-    echo "" >> "$notes_file"
-    echo "#### From source" >> "$notes_file"
-    echo "" >> "$notes_file"
-    echo '```bash' >> "$notes_file"
-    echo "cargo install --git https://github.com/ricsdeol/swaptop --tag ${tag}" >> "$notes_file"
-    echo '```' >> "$notes_file"
-    echo "" >> "$notes_file"
-    echo "### Notes" >> "$notes_file"
-    echo "" >> "$notes_file"
-    echo "> **⏳ Binaries are being built by CI.** Pre-built binaries will appear in the" >> "$notes_file"
-    echo "> assets section shortly. If you don't see them yet, check back in a few minutes" >> "$notes_file"
-    echo "> or build from source using the instructions above." >> "$notes_file"
-    echo "" >> "$notes_file"
-    echo "---" >> "$notes_file"
-    echo "" >> "$notes_file"
-    echo "**Full Changelog**: https://github.com/ricsdeol/swaptop/compare/...${tag}" >> "$notes_file"
-}
-
-# ─── Create GitHub release ───────────────────────────────────────────────────
-
-info "Creating GitHub release for ${TAG}..."
-
-NOTES_FILE=$(mktemp)
-trap 'rm -f "$NOTES_FILE"' EXIT
-
-build_release_notes "$NOTES_FILE" "$TAG" "$VERSION"
-
-gh release create "$TAG" \
-    --title "swaptop ${TAG}" \
-    --notes-file "$NOTES_FILE" \
-    --latest
-
-ok "GitHub release created for ${TAG}"
+REPOSITORY=$(gh repo view --json nameWithOwner -q .nameWithOwner)
 
 echo ""
 bold "══════════════════════════════════════════"
-ok "Release ${TAG} published successfully! 🚀"
-info "CI will build and attach binaries shortly."
-info "View release: $(gh release view "$TAG" --json url -q .url)"
+ok "Tag ${TAG} pushed"
+info "CI builds the tarballs, .deb and .rpm (x86_64 and aarch64), tests the"
+info "packages and creates the release with every asset attached. Releases are"
+info "immutable, so nothing is uploaded after it is published."
+info "Follow it: https://github.com/${REPOSITORY}/actions/workflows/release.yml"
 bold "══════════════════════════════════════════"

@@ -15,6 +15,8 @@ rtk cargo fmt                     # format
 bin/release --dry-run             # simulate the release flow (needs a clean git tree)
 ```
 
+`bin/release` only pushes the tag; `.github/workflows/release.yml` builds the musl tarballs, `.deb` and `.rpm` for x86_64 and aarch64, smoke-tests them and creates the release (releases are immutable, so assets cannot be added later). See `docs/release.md`.
+
 ## Project: swaptop
 
 TUI swap/memory manager for Linux (primary target), inspired by `htop`/`btop`. Built with Ratatui + crossterm + tokio.

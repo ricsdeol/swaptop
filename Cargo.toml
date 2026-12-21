@@ -4,6 +4,12 @@ version = "0.1.0-alpha4"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
+description = "A terminal swap and memory manager for Linux, inspired by htop and btop"
+authors = ["Ricardo S O Leite <ricardooliveira88@gmail.com>"]
+repository = "https://github.com/ricsdeol/swaptop"
+readme = "README.md"
+keywords = ["swap", "memory", "tui", "linux", "zram"]
+categories = ["command-line-utilities"]
 
 [dependencies]
 ratatui     = "0.30.2"
@@ -29,3 +35,23 @@ unwrap_used = "warn"
 expect_used = "warn"
 cast_possible_truncation = "warn"
 redundant_clone = "warn"
+
+[package.metadata.deb]
+section = "admin"
+priority = "optional"
+extended-description = """\
+Single-binary TUI to watch RAM and swap in real time, see which processes are \
+swapped out, and manage swap devices: activate, deactivate, reset, delete and \
+create swap files. Statically linked against musl."""
+assets = [
+    ["target/release/swaptop", "usr/bin/", "755"],
+    ["README.md", "usr/share/doc/swaptop/", "644"],
+    ["LICENSE", "usr/share/doc/swaptop/", "644"],
+]
+
+[package.metadata.generate-rpm]
+assets = [
+    { source = "target/release/swaptop", dest = "/usr/bin/swaptop", mode = "755" },
+    { source = "README.md", dest = "/usr/share/doc/swaptop/README.md", mode = "644", doc = true },
+    { source = "LICENSE", dest = "/usr/share/licenses/swaptop/LICENSE", mode = "644" },
+]
