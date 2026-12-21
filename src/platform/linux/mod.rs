@@ -135,6 +135,10 @@ impl PlatformProvider for LinuxBackend {
         }
     }
 
+    fn kernel_release(&self) -> Option<String> {
+        System::kernel_version().ok()
+    }
+
     fn zswap_status(&mut self) -> Option<ZswapStatus> {
         compressed_swap::read_zswap(
             Path::new(compressed_swap::ZSWAP_PARAMETERS),
