@@ -2,19 +2,24 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const SECONDS_PER_DAY: u64 = 86_400;
 
-/// `2026-12-20T14:03:05Z`, to the second. A clock set before 1970 reads as the epoch.
-pub fn rfc3339_utc(time: SystemTime) -> String {
-    let seconds = time
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since_epoch| since_epoch.as_secs());
+/// RFC 3339 has four-digit years.
+const LAST_YEAR: u64 = 9999;
+
+/// `2026-12-20T14:03:05Z`, to the second; `None` for a clock before 1970 or past year 9999,
+/// which RFC 3339 cannot write and would be a made-up time anyway.
+pub fn rfc3339_utc(time: SystemTime) -> Option<String> {
+    let seconds = time.duration_since(UNIX_EPOCH).ok()?.as_secs();
     let (year, month, day) = civil_from_days(seconds / SECONDS_PER_DAY);
+    if year > LAST_YEAR {
+        return None;
+    }
     let second_of_day = seconds % SECONDS_PER_DAY;
-    format!(
+    Some(format!(
         "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
         second_of_day / 3600,
         second_of_day % 3600 / 60,
         second_of_day % 60
-    )
+    ))
 }
 
 /// The proleptic Gregorian date `days_since_epoch` days after 1970-01-01, from Howard Hinnant's
@@ -53,18 +58,28 @@ mod tests {
     #[case::arbitrary_afternoon(1_797_689_585, "2026-12-19T14:13:05Z")]
     fn formats_utc_to_the_second(#[case] seconds: u64, #[case] expected: &str) {
         let time = UNIX_EPOCH + Duration::from_secs(seconds);
-        assert_eq!(rfc3339_utc(time), expected);
+        assert_eq!(rfc3339_utc(time).as_deref(), Some(expected));
     }
 
     #[test]
     fn drops_the_fraction_of_a_second() {
         let time = UNIX_EPOCH + Duration::from_millis(1_999);
-        assert_eq!(rfc3339_utc(time), "1970-01-01T00:00:01Z");
+        assert_eq!(rfc3339_utc(time).as_deref(), Some("1970-01-01T00:00:01Z"));
     }
 
     #[test]
-    fn a_clock_before_the_epoch_reads_as_the_epoch() {
+    fn a_clock_before_the_epoch_has_no_timestamp() {
         let time = UNIX_EPOCH - Duration::from_secs(10);
-        assert_eq!(rfc3339_utc(time), "1970-01-01T00:00:00Z");
+        assert_eq!(rfc3339_utc(time), None);
+    }
+
+    #[test]
+    fn the_last_second_of_year_9999_is_the_latest_timestamp() {
+        let last_second = UNIX_EPOCH + Duration::from_secs(253_402_300_799);
+        assert_eq!(
+            rfc3339_utc(last_second).as_deref(),
+            Some("9999-12-31T23:59:59Z")
+        );
+        assert_eq!(rfc3339_utc(last_second + Duration::from_secs(1)), None);
     }
 }

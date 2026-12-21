@@ -28,7 +28,8 @@ pub enum ReportLine {
 pub struct Meta {
     pub schema_version: u32,
     pub swaptop_version: &'static str,
-    pub started_at: String,
+    /// `null` when the system clock is outside the years 1970 to 9999.
+    pub started_at: Option<String>,
     pub kernel_release: Option<String>,
     pub is_root: bool,
     pub interval_seconds: u32,
@@ -110,6 +111,7 @@ pub struct PressureLine {
 pub struct SwapActivityLine {
     pub page_size_bytes: u64,
     pub last_interval: RatesLine,
+    /// Over the last 10s, or over the seconds observed so far when the run is younger.
     pub average_10s: RatesLine,
     /// Pages swapped back in during the last `read_back_window_seconds` (up to 60).
     pub pages_read_back: u64,
@@ -179,10 +181,11 @@ pub struct ZswapLine {
 pub struct ProcessLine {
     pub pid: u32,
     pub name: String,
-    pub user: String,
+    /// `null` when the uid has no name on this system.
+    pub user: Option<String>,
     pub swap_bytes: u64,
     pub rss_bytes: u64,
-    /// Positive while the process's swap grows; `null` before two samples a second apart.
+    /// Positive while the process's swap grows; `null` without two samples no more than 5s apart.
     pub swap_growth_bytes_per_sec: Option<f64>,
     pub cpu_percent: f64,
     pub oom_score: Option<u32>,
@@ -199,7 +202,7 @@ pub fn meta_line(
     state: &AppState,
     options: &ReportOptions,
     kernel_release: Option<String>,
-    started_at: String,
+    started_at: Option<String>,
 ) -> ReportLine {
     ReportLine::Meta(Meta {
         schema_version: SCHEMA_VERSION,
@@ -407,7 +410,7 @@ fn top_processes(state: &AppState, top: u32) -> Vec<ProcessLine> {
         .map(|process| ProcessLine {
             pid: process.pid,
             name: process.name.clone(),
-            user: process.user.clone(),
+            user: super::summary::known_user(&process.user),
             swap_bytes: process.swap,
             rss_bytes: process.rss,
             swap_growth_bytes_per_sec: state

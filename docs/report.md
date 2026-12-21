@@ -14,7 +14,7 @@ swaptop report | jq 'select(.type=="sample") | .verdict'
 | Opção | Faixa | Padrão | O que faz |
 |-------|-------|--------|-----------|
 | `--interval` | 1 a 60 | 1 | Segundos entre amostras |
-| `--duration` | 5 a 3600, e pelo menos `--interval` | nenhum (uma amostra) | Por quanto tempo coletar |
+| `--duration` | 5 a 3600, e pelo menos `--interval` | nenhum (uma amostra) | Segundos de amostragem: gera `duration / interval` amostras. A execução dura mais, veja Tempo |
 | `--top` | 0 a 100 | 10 | Processos por amostra, do maior swap para o menor |
 
 As opções aceitam `--opcao valor` e `--opcao=valor`. Valor fora da faixa sai com exit 2 e a mensagem no stderr.
@@ -31,13 +31,14 @@ Cada linha é um objeto JSON com o campo `type`, nesta ordem:
 |--------|--------|----------|
 | `meta` | primeira linha | `schema_version`, versão do swaptop, `started_at` (RFC 3339, UTC), `kernel_release`, `is_root`, as opções e `tuning` (lido uma vez) |
 | `sample` | uma por intervalo | `index`, `elapsed_seconds`, `memory`, `verdict`, `pressure`, `swap_activity`, `biggest_swap_out`, `devices`, `zswap`, `processes` |
-| `error` | coleta que falhou | `elapsed_seconds`, `message`; a coleta segue |
+| `error` | falha recuperável de uma coleta ou da leitura do tuning | `elapsed_seconds`, `message`; a execução segue, e uma coleta que falhou não gera amostra |
 | `summary` | última linha | `samples`, `collections`, `interrupted`, mínimo, máximo e média de RAM e swap, `worst_verdict`, `max_pressure`, taxas máximas e `top_swap_growth` |
 
 Os campos de cada linha, com unidade e significado, estão no `swaptop --help`. As regras do contrato:
 
-- a unidade está no nome do campo: `_bytes`, `_percent` (0 a 100), `_per_sec`, `_seconds`;
-- valor que o kernel não expõe sai `null`, e o campo nunca some;
+- a unidade está no nome do campo: `_bytes`, `_pages` (e `pages_read_back`), `_percent` (0 a 100), `_per_sec`, `_seconds`, `_minutes`;
+- valor que o sistema não dá sai `null`, e o campo nunca some: um usuário sem nome para o uid, um relógio fora de 1970 a 9999 no `started_at`;
+- a `average_10s` cobre os 10s mais recentes, ou só os segundos vistos até ali quando a execução é mais nova;
 - campo novo pode aparecer sem mudar o `schema_version`; campo que muda de significado ou sai sobe a versão.
 
 O `worst_verdict` do summary é o pior nível visto na execução e guarda quando ele apareceu pela primeira vez. Um `measuring` só fica ali se nada além dele apareceu.
@@ -66,4 +67,4 @@ Uma amostra (`swaptop report --top 2`) numa máquina com zram cheio na frente de
 - `src/report/mod.rs`: `ReportOptions` e `ReportSession`, que decide quando emitir e o que cada linha tem, além de `write_lines`.
 - `src/report/lines.rs`: os structs serde e a conversão de `&AppState` para eles.
 - `src/report/summary.rs`: a agregação do summary, feita a cada coleta.
-- `src/main.rs`: `run_report` e `report_loop`, só o `select!` entre o sinal, o bridge e o tick de 1s.
+- `src/main.rs`: `run_report` monta o bridge e a sessão; `report_loop` faz o `select!` entre o sinal, o bridge e o tick de 1s, encaminha ao bridge os comandos que a sessão devolve, escreve as linhas com `write_lines` e, no fim, o summary. Nenhuma decisão sobre o conteúdo mora ali.

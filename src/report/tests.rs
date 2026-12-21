@@ -731,3 +731,139 @@ fn a_real_verdict_replaces_measuring_of_the_same_level() {
         json!({"level": "ok", "kind": "idle_swap", "minutes_until_swap_full": null, "elapsed_seconds": 2.05})
     );
 }
+
+#[test]
+fn a_failed_collection_gives_no_sample_and_the_next_good_one_does() {
+    let (mut session, started) = session_with(ReportOptions::default());
+    session.handle(Action::TuningLoaded(make_tuning_snapshot()), started);
+    collect(&mut session, make_snapshot(), started + seconds(4.05));
+
+    let failed_at = started + WARM_UP + seconds(0.05);
+    let mut lines = session
+        .handle(
+            Action::SetError("cannot read /proc/swaps".to_string()),
+            failed_at,
+        )
+        .lines;
+    lines.extend(session.handle(Action::CollectFinished, failed_at).lines);
+    let retried = collect(&mut session, make_snapshot(), started + seconds(6.05));
+
+    assert_eq!(types(&lines), ["error"]);
+    assert_eq!(types(&retried), ["sample"]);
+    assert_eq!(to_json(&retried[0])["index"], 0);
+}
+
+#[test]
+fn an_unresolved_user_is_null() {
+    let (mut session, started) = session_with(options(1, Some(5), 1));
+    let mut nameless = make_process(77, "daemon", 1024);
+    nameless.user = String::new();
+    let grown = MemSnapshot {
+        processes: vec![{
+            let mut later = nameless.clone();
+            later.swap = 4096;
+            later
+        }],
+        ..make_snapshot()
+    };
+    collect(
+        &mut session,
+        MemSnapshot {
+            processes: vec![nameless],
+            ..make_snapshot()
+        },
+        started,
+    );
+
+    let lines = collect(&mut session, grown, started + WARM_UP);
+    let summary = to_json(session.finish(started + WARM_UP).last().unwrap());
+
+    assert_eq!(to_json(&lines[1])["processes"][0]["user"], Value::Null);
+    assert_eq!(summary["top_swap_growth"][0]["user"], Value::Null);
+}
+
+#[test]
+fn max_used_percent_reads_each_collection_against_its_own_total() {
+    let mut builder = summary::SummaryBuilder::default();
+    let mut state = AppState::new(make_caps(), false);
+    let observe =
+        |builder: &mut summary::SummaryBuilder, state: &mut AppState, total: u64, used: u64| {
+            state.handle_action(Action::UpdateSnapshot(MemSnapshot {
+                swap: SwapInfo::new(total, used),
+                ..make_snapshot()
+            }));
+            builder.observe(state, 0.0);
+        };
+
+    observe(&mut builder, &mut state, 4 * GIB, 3 * GIB);
+    observe(&mut builder, &mut state, 8 * GIB, 4 * GIB);
+
+    let summary = to_json(&builder.line(0, 1.0, false, 10));
+    assert_eq!(summary["swap"]["max_used_bytes"], 4 * GIB);
+    assert_eq!(summary["swap"]["max_used_percent"], 75.0);
+}
+
+#[test]
+fn a_pid_reused_under_an_unknown_start_time_starts_its_growth_again() {
+    let (mut session, started) = session_with(options(1, Some(5), 10));
+    collect(
+        &mut session,
+        snapshot_with(GIB, vec![make_process(50, "old-job", 100)]),
+        started,
+    );
+    collect(
+        &mut session,
+        snapshot_with(GIB, vec![make_process(50, "new-job", 1_000)]),
+        started + seconds(1.0),
+    );
+    collect(
+        &mut session,
+        snapshot_with(GIB, vec![make_process(50, "new-job", 1_500)]),
+        started + seconds(2.0),
+    );
+
+    let summary = to_json(session.finish(started + seconds(2.5)).last().unwrap());
+
+    assert_eq!(
+        summary["top_swap_growth"],
+        json!([{"pid": 50, "name": "new-job", "user": "user", "first_swap_bytes": 1_000, "last_swap_bytes": 1_500, "growth_bytes": 500}])
+    );
+}
+
+#[test]
+fn an_exited_process_that_grew_stays_and_one_that_did_not_is_forgotten() {
+    let (mut session, started) = session_with(options(1, Some(5), 10));
+    collect(
+        &mut session,
+        snapshot_with(
+            GIB,
+            vec![make_process(1, "grower", 10), make_process(2, "idle", 10)],
+        ),
+        started,
+    );
+    collect(
+        &mut session,
+        snapshot_with(
+            GIB,
+            vec![make_process(1, "grower", 90), make_process(2, "idle", 10)],
+        ),
+        started + seconds(1.0),
+    );
+    collect(
+        &mut session,
+        snapshot_with(GIB, vec![]),
+        started + seconds(2.0),
+    );
+    collect(
+        &mut session,
+        snapshot_with(GIB, vec![make_process(2, "idle", 500)]),
+        started + seconds(3.0),
+    );
+
+    let summary = to_json(session.finish(started + seconds(3.5)).last().unwrap());
+
+    assert_eq!(
+        summary["top_swap_growth"],
+        json!([{"pid": 1, "name": "grower", "user": "user", "first_swap_bytes": 10, "last_swap_bytes": 90, "growth_bytes": 80}])
+    );
+}

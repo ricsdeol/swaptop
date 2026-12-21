@@ -14,7 +14,8 @@ pub enum CliRequest {
     PrintHelp,
     Report(ReportOptions),
     UnknownArgument(String),
-    /// A known option with a value it does not accept; the text says which and why.
+    /// A known option that is missing its value, given a value it rejects, or in conflict with
+    /// another option; the text says which and why.
     InvalidArgument(String),
 }
 

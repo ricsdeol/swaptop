@@ -43,7 +43,7 @@ User keypress / 1s tick (Action::Tick) / bridge result
 | `ui/` | read `&AppState` | mutate state, call platform, send commands |
 | `input.rs` | return `Option<Action>` | lock mutex, do I/O, call platform |
 | `app/` (reducer) | mutate `AppState`, return `Option<PlatformCommand>` | do I/O, call platform, send commands |
-| `main.rs` | own `AppState`, dispatch `Action`, forward the returned `PlatformCommand` | decide effects; call `PlatformProvider` only for the one-time startup snapshot, before the bridge starts |
+| `main.rs` | own `AppState`, dispatch `Action`, forward the returned `PlatformCommand` | decide effects; call `PlatformProvider` only before the bridge starts: the TUI's one-time startup snapshot, and `kernel_release` in `run_report` |
 | `platform_bridge.rs` | call `PlatformProvider`, send `Action` | read `AppState`, touch UI |
 | `platform/` | system calls, `/proc`, `nix` | know about `Action`, `AppState`, UI |
 

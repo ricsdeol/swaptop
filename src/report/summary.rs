@@ -53,7 +53,7 @@ pub struct MaxPressure {
 pub struct SwapGrowth {
     pub pid: u32,
     pub name: String,
-    pub user: String,
+    pub user: Option<String>,
     pub first_swap_bytes: u64,
     pub last_swap_bytes: u64,
     pub growth_bytes: u64,
@@ -64,6 +64,8 @@ struct UsageAccumulator {
     total: u64,
     min_used: u64,
     max_used: u64,
+    /// The highest share of each collection's own total, since swap can be added mid-run.
+    max_used_percent: f64,
     used_sum: u128,
     count: u64,
 }
@@ -76,6 +78,7 @@ impl UsageAccumulator {
         self.total = total;
         self.min_used = self.min_used.min(used);
         self.max_used = self.max_used.max(used);
+        self.max_used_percent = self.max_used_percent.max(percent_of(used, total));
         self.used_sum += u128::from(used);
         self.count += 1;
     }
@@ -87,7 +90,7 @@ impl UsageAccumulator {
             min_used_bytes: self.min_used,
             max_used_bytes: self.max_used,
             avg_used_bytes: u64::try_from(average).unwrap_or(u64::MAX),
-            max_used_percent: percent_of(self.max_used, self.total),
+            max_used_percent: self.max_used_percent,
         })
     }
 }
@@ -95,9 +98,11 @@ impl UsageAccumulator {
 #[derive(Debug)]
 struct ProcessSwap {
     name: String,
-    user: String,
+    user: Option<String>,
     first_swap: u64,
     last_swap: u64,
+    /// The collection that last listed it, to forget exited processes that never grew.
+    last_seen: u32,
 }
 
 #[derive(Debug, Default)]
@@ -109,7 +114,8 @@ pub struct SummaryBuilder {
     max_pressure: Option<(f64, f64)>,
     max_swap_in: Option<f64>,
     max_swap_out: Option<f64>,
-    /// Keyed by pid and start time, so a reused pid counts as another process.
+    /// Keyed by pid and start time, so a reused pid counts as another process; a name change
+    /// under the same key (start time unknown) starts the count again.
     processes: HashMap<(u32, u64), ProcessSwap>,
 }
 
@@ -137,17 +143,28 @@ impl SummaryBuilder {
             self.max_swap_in = Some(max_of(self.max_swap_in, activity.latest.swap_in));
             self.max_swap_out = Some(max_of(self.max_swap_out, activity.latest.swap_out));
         }
+        let collection = self.collections;
         for process in state.processes() {
-            self.processes
+            let first_sight = || ProcessSwap {
+                name: process.name.clone(),
+                user: known_user(&process.user),
+                first_swap: process.swap,
+                last_swap: process.swap,
+                last_seen: collection,
+            };
+            let seen = self
+                .processes
                 .entry((process.pid, process.start_time))
-                .and_modify(|seen| seen.last_swap = process.swap)
-                .or_insert_with(|| ProcessSwap {
-                    name: process.name.clone(),
-                    user: process.user.clone(),
-                    first_swap: process.swap,
-                    last_swap: process.swap,
-                });
+                .or_insert_with(first_sight);
+            if seen.name == process.name {
+                seen.last_swap = process.swap;
+                seen.last_seen = collection;
+            } else {
+                *seen = first_sight();
+            }
         }
+        self.processes
+            .retain(|_, seen| seen.last_seen == collection || seen.last_swap > seen.first_swap);
     }
 
     pub fn line(
@@ -214,6 +231,11 @@ fn rank(verdict: Verdict) -> u8 {
         (PressureLevel::Watch, _) => 2,
         (PressureLevel::High, _) => 3,
     }
+}
+
+/// The user name, or `None` when the uid did not resolve (the reader leaves it empty).
+pub fn known_user(user: &str) -> Option<String> {
+    (!user.is_empty()).then(|| user.to_string())
 }
 
 fn max_of(current: Option<f64>, candidate: f64) -> f64 {

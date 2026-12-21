@@ -76,6 +76,9 @@ pub struct ReportSession {
     started: Instant,
     started_at: SystemTime,
     meta_written: bool,
+    /// Whether the collection in flight delivered a snapshot; a failed one leaves the state of
+    /// the one before, which must not be printed again as a new sample.
+    collection_delivered: bool,
     next_sample_due: Instant,
     samples_written: u32,
     summary: SummaryBuilder,
@@ -96,6 +99,7 @@ impl ReportSession {
             started,
             started_at,
             meta_written: false,
+            collection_delivered: false,
             next_sample_due: started + WARM_UP,
             samples_written: 0,
             summary: SummaryBuilder::default(),
@@ -133,9 +137,11 @@ impl ReportSession {
             self.push_meta(&mut lines);
         }
         if applies_snapshot {
+            self.collection_delivered = true;
             self.summary.observe(&self.state, elapsed);
         }
-        if finishes_collect && self.sample_is_due(now) {
+        let delivered = finishes_collect && std::mem::take(&mut self.collection_delivered);
+        if delivered && self.sample_is_due(now) {
             self.push_meta(&mut lines);
             lines.push(lines::sample_line(
                 &self.state,

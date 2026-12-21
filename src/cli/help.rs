@@ -1,4 +1,4 @@
-use crate::app::memory_health::AVERAGE_WINDOW;
+use crate::app::memory_health::{AVERAGE_WINDOW, READ_BACK_WINDOW};
 use crate::app::verdict::{
     EXHAUSTION_MINUTES, PSI_FULL_HIGH_PERCENT, PSI_SOME_HIGH_PERCENT, PSI_SOME_WATCH_PERCENT,
     SWAP_IN_WATCH_PAGES_PER_SEC,
@@ -11,6 +11,7 @@ use crate::report::{
 /// the constants the verdict uses, so the help cannot drift from the code.
 pub fn help() -> String {
     let average_seconds = AVERAGE_WINDOW.as_secs();
+    let read_back_seconds = READ_BACK_WINDOW.as_secs();
     let warm_up_seconds = WARM_UP.as_secs();
     let (interval_min, interval_max) = (INTERVAL_RANGE.start(), INTERVAL_RANGE.end());
     let (duration_min, duration_max) = (DURATION_RANGE.start(), DURATION_RANGE.end());
@@ -41,8 +42,9 @@ FOR AI AGENTS AND SCRIPTS: swaptop report
 
   Options:
     --interval SECONDS  Seconds between samples, {interval_min} to {interval_max} (default 1)
-    --duration SECONDS  How long to collect, {duration_min} to {duration_max}, at least --interval.
-                        Without it, swaptop prints a single sample.
+    --duration SECONDS  Seconds of sampling, {duration_min} to {duration_max}, at least --interval:
+                        duration/interval samples. The run lasts longer
+                        (see Timing). Without it, a single sample.
     --top COUNT         Processes listed per sample, biggest swap first,
                         {top_min} to {top_max} (default {DEFAULT_TOP})
   Options also accept the --option=value form.
@@ -62,14 +64,15 @@ FOR AI AGENTS AND SCRIPTS: swaptop report
 
   Output, in this order. Every line has a \"type\" field:
     meta     first line: schema_version ({SCHEMA_VERSION}), swaptop_version, started_at
-             (RFC 3339, UTC), kernel_release, is_root, interval_seconds,
-             duration_seconds (null for a single sample), samples_planned, top,
-             tuning (read once at the start).
+             (RFC 3339, UTC, null if the clock is off), kernel_release,
+             is_root, interval_seconds, duration_seconds (null for a single
+             sample), samples_planned, top, tuning (read once at the start).
     sample   one per interval: index (from 0), elapsed_seconds, memory,
              verdict, pressure, swap_activity, biggest_swap_out, devices,
              zswap, processes.
-    error    a collection that failed: elapsed_seconds, message. The run
-             goes on, and the next sample uses the next collection.
+    error    a recoverable failure, of a collection or of reading the tuning:
+             elapsed_seconds, message. The run goes on; a failed collection
+             gives no sample, the next one that succeeds does.
     summary  last line: samples, collections, elapsed_seconds, interrupted,
              ram and swap (min, max and average used bytes, max used
              percent), worst_verdict (with when it was first seen),
@@ -77,9 +80,10 @@ FOR AI AGENTS AND SCRIPTS: swaptop report
              max_swap_out_pages_per_sec, top_swap_growth (processes whose swap
              grew the most over the run).
 
-  Units are in the field names: *_bytes are bytes, *_percent are 0 to 100,
-  *_per_sec are per second, *_seconds are seconds. A value the kernel does not
-  expose is null; fields never disappear. New fields may appear without a
+  Units are in the field names: *_bytes are bytes, *_pages are memory pages
+  (pages_read_back too), *_percent are 0 to 100, *_per_sec are per second,
+  *_seconds and *_minutes are time. A value the system does not give is null;
+  fields never disappear. New fields may appear without a
   schema_version bump; a field that changes meaning bumps it.
 
   sample fields:
@@ -96,9 +100,10 @@ FOR AI AGENTS AND SCRIPTS: swaptop report
     swap_activity.last_interval     swap_in/swap_out in pages and bytes per
                                     second, major_faults_per_sec, over the last
                                     second (/proc/vmstat)
-    swap_activity.average_{average_seconds}s     the same over the last {average_seconds} seconds
+    swap_activity.average_{average_seconds}s     the same over the last {average_seconds} seconds, or
+                                    over the seconds seen so far
     swap_activity.pages_read_back   pages swapped back in over the last
-                                    read_back_window_seconds (up to 60)
+                                    read_back_window_seconds (up to {read_back_seconds})
     biggest_swap_out                the process whose swap grows fastest, only
                                     while the verdict is watch or high
     devices[]                       path, kind (partition | file | zram),
@@ -116,7 +121,8 @@ FOR AI AGENTS AND SCRIPTS: swaptop report
                                     pool_bytes, stored_bytes
     processes[]                     pid, name, user, swap_bytes, rss_bytes,
                                     swap_growth_bytes_per_sec, cpu_percent,
-                                    oom_score, exe_path
+                                    oom_score, exe_path (user is null when
+                                    the uid has no name)
 
   meta.tuning[]: name (vm.swappiness, zswap.enabled...), current, default,
   persisted_value and persisted_in (the sysctl.d file or kernel cmdline the
