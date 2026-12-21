@@ -4,6 +4,12 @@ TUI swap/memory manager for Linux. Every binary is statically linked against mus
 
 Every asset exists for `x86_64` and `aarch64`. The commands below pick the one for your machine with `uname -m`.
 
+**Install script** (any Linux, picks the architecture, checks the checksum, installs to `/usr/local/bin`)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/{{REPOSITORY}}/main/install.sh | SWAPTOP_VERSION={{TAG}} sh
+```
+
 **Debian, Ubuntu and derivatives**
 
 ```bash

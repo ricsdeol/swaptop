@@ -28,6 +28,21 @@ Each [release](https://github.com/ricsdeol/swaptop/releases) ships a `.deb`, an
 `.rpm` and a `.tar.gz` for `x86_64` and `aarch64`. The binary is statically
 linked against musl, so the same file runs on old and new distributions alike.
 
+The quickest way is the install script. It picks the binary for your
+architecture from the latest release, checks it against `SHA256SUMS.txt` and
+installs it as `/usr/local/bin/swaptop` with mode `755`, asking for `sudo` only
+when it needs to:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ricsdeol/swaptop/main/install.sh | sh
+```
+
+Set `SWAPTOP_VERSION=v1.0.0` to pin a release or `SWAPTOP_INSTALL_DIR` to
+install elsewhere, for example
+`curl -fsSL https://raw.githubusercontent.com/ricsdeol/swaptop/main/install.sh | SWAPTOP_INSTALL_DIR="$HOME/.local/bin" sh`.
+
+Or use your package manager with the files from the release page:
+
 ```bash
 sudo apt install ./swaptop-<tag>-$(uname -m)-linux.deb   # Debian, Ubuntu
 sudo dnf install ./swaptop-<tag>-$(uname -m)-linux.rpm   # Fedora, RHEL, Rocky
