@@ -8,7 +8,7 @@ release.
 ```bash
 bin/release --dry-run      # gates only, no tag
 bin/release                # version from Cargo.toml
-bin/release 0.1.0.alpha5   # same version, tag spelled with '.' instead of '-'
+bin/release 0.1.0.alpha5   # when Cargo.toml says 0.1.0-alpha5: tag spelled with '.'
 ```
 
 The tag must name the version in `Cargo.toml`, because the packages and
