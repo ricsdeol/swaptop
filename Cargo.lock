@@ -1783,7 +1783,7 @@ dependencies = [
 
 [[package]]
 name = "swaptop"
-version = "0.1.0-alpha4"
+version = "1.0.0"
 dependencies = [
  "color-eyre",
  "crossterm",

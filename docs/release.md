@@ -49,7 +49,7 @@ and rpm sort before `0.1.0`; rpm also refuses a `-` in the version.
 The `smoke-test` job installs each package in `debian:11` and `rockylinux:8`,
 on both arches, and runs `swaptop --version`. The `release` job runs only on a
 tag and only after every smoke test passes, then attaches `SHA256SUMS.txt` and
-the notes from `.github/release-notes.md` (with `{{TAG}}` and `{{REPOSITORY}}`
+`.github/whats-new.md` (rewrite it for each release, in the version bump commit), the install notes from `.github/release-notes.md` (with `{{TAG}}` and `{{REPOSITORY}}`
 filled in) followed by GitHub's generated changelog.
 
 A pull request that touches the workflow, the notes, `Cargo.toml` or

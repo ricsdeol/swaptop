@@ -162,7 +162,8 @@ jobs:
           REPOSITORY: ${{ github.repository }}
         run: |
           sed -e "s|{{TAG}}|${TAG}|g" -e "s|{{REPOSITORY}}|${REPOSITORY}|g" \
-            .github/release-notes.md > notes.md
+            .github/release-notes.md > install.md
+          cat .github/whats-new.md install.md > notes.md
           gh release create "${TAG}" dist/* \
             --title "swaptop ${TAG}" \
             --notes-file notes.md \
