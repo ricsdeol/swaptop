@@ -46,6 +46,10 @@ pub trait PlatformProvider: Send + Sync {
     fn kernel_memory_stats(&self) -> KernelMemoryStats {
         KernelMemoryStats::default()
     }
+    /// The running kernel's release (`6.8.0-48-generic`), `None` when the platform cannot tell.
+    fn kernel_release(&self) -> Option<String> {
+        None
+    }
     /// `None` when the zswap module is absent. Never an error: a collection must not fail on it.
     fn zswap_status(&mut self) -> Option<ZswapStatus> {
         None

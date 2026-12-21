@@ -22,6 +22,8 @@ color-eyre  = "0.6.5"
 human_bytes = "0.4.3"
 tui-input   = { version = "0.15.6", features = ["crossterm"] }
 thiserror   = "2.0.21"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 
 [target.'cfg(unix)'.dependencies]
 nix         = { version = "0.32.0", features = ["fs", "process", "signal", "mount", "user"] }

@@ -6,6 +6,7 @@
 flowchart TD
     TERM["Terminal<br/>teclas · resize · sinais"]
     MAIN["main.rs · loop tokio::select!<br/>cli.rs · shutdown.rs · tui.rs"]
+    REPORT["report/ · swaptop report<br/>ReportSession · lines · summary"]
     INPUT["input.rs<br/>resolve_key → Action"]
     APP["app/ · reducer puro<br/>mod · snapshot · devices<br/>processes · create_swap · boot · tuning"]
     UI["ui/ · render somente leitura<br/>overview · processes · process_detail<br/>devices · tuning · create_swap<br/>create_swap_hints · statusbar"]
@@ -20,10 +21,12 @@ flowchart TD
     BRIDGE --> PLATFORM
     PLATFORM --> LINUX
     MAIN -->|"render sob demanda, teto 30 fps"| UI
+    MAIN <-->|"Action ⇄ JSON Lines (sem TUI)"| REPORT
+    REPORT -.->|"dirige o reducer"| APP
     UI -.->|"lê &AppState"| APP
 ```
 
-Cada caixa é uma camada; os módulos dentro dela estão listados no rótulo. O detalhe de cada tela fica na seção 3 e os backends na seção 4.
+Cada caixa é uma camada; os módulos dentro dela estão listados no rótulo. O `swaptop report` usa o mesmo bridge e o mesmo reducer sem a TUI: o `main` só faz o `select!` e a `ReportSession` decide o que imprimir (ver `docs/report.md` e o ADR 0004). O detalhe de cada tela fica na seção 3 e os backends na seção 4.
 
 ---
 

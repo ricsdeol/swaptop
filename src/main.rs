@@ -7,7 +7,8 @@
     )
 )]
 
-use std::time::{Duration, Instant};
+use std::io::IsTerminal;
+use std::time::{Duration, Instant, SystemTime};
 
 use color_eyre::Result;
 use crossterm::event::{Event as CrosstermEvent, EventStream};
@@ -26,6 +27,7 @@ mod help;
 mod input;
 mod platform;
 mod platform_bridge;
+mod report;
 mod shutdown;
 #[cfg(test)]
 mod test_support;
@@ -46,6 +48,11 @@ fn print_to_stdout(text: &str) -> std::io::Result<()> {
     }
 }
 
+fn exit_with_usage_error(message: &str) -> ! {
+    eprintln!("swaptop: {message}\nTry 'swaptop --help' for more information.");
+    std::process::exit(2);
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     match cli::parse_args(std::env::args().skip(1)) {
@@ -55,15 +62,22 @@ async fn main() -> Result<()> {
             return Ok(());
         }
         cli::CliRequest::PrintHelp => {
-            print_to_stdout(cli::HELP)?;
+            print_to_stdout(&cli::help())?;
             return Ok(());
         }
+        cli::CliRequest::Report(options) => return run_report(options).await,
         cli::CliRequest::UnknownArgument(argument) => {
-            eprintln!(
-                "swaptop: unknown argument '{argument}'\nTry 'swaptop --help' for more information."
-            );
-            std::process::exit(2);
+            exit_with_usage_error(&format!("unknown argument '{argument}'"));
         }
+        cli::CliRequest::InvalidArgument(message) => exit_with_usage_error(&message),
+    }
+
+    if !std::io::stdout().is_terminal() {
+        eprintln!(
+            "swaptop: the interactive UI needs a terminal.\n\
+             Agents and scripts: run 'swaptop report' for JSON output (see 'swaptop --help')."
+        );
+        std::process::exit(2);
     }
 
     color_eyre::install()?;
@@ -157,5 +171,70 @@ async fn run(
         }
     }
 
+    Ok(())
+}
+
+/// `swaptop report`: the same bridge and reducer as the TUI, printing JSON Lines instead of
+/// drawing. No startup snapshot: the first tick collects at once and the warm-up covers the rest.
+async fn run_report(options: report::ReportOptions) -> Result<()> {
+    color_eyre::install()?;
+    let backend = platform::factory::detect()?;
+    let kernel_release = backend.kernel_release();
+    let state = AppState::new(backend.capabilities(), platform::running_as_root());
+
+    let shutdown = CancellationToken::new();
+    shutdown::cancel_on_termination_signals(shutdown.clone())?;
+
+    let (action_tx, action_rx) = mpsc::unbounded_channel::<Action>();
+    let bridge = PlatformBridge::spawn_with_backend(backend, action_tx);
+    let session = report::ReportSession::new(
+        state,
+        options,
+        kernel_release,
+        Instant::now(),
+        SystemTime::now(),
+    );
+    let result = report_loop(session, &bridge, shutdown, action_rx).await;
+    bridge.shutdown();
+    result
+}
+
+async fn report_loop(
+    mut session: report::ReportSession,
+    bridge: &PlatformBridge,
+    shutdown: CancellationToken,
+    mut action_rx: mpsc::UnboundedReceiver<Action>,
+) -> Result<()> {
+    let mut stdout = std::io::stdout().lock();
+    if let Some(command) = session.start() {
+        bridge.send(command)?;
+    }
+    let mut tick = interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+
+    loop {
+        let step = tokio::select! {
+            _ = shutdown.cancelled() => break,
+
+            action = action_rx.recv() => {
+                session.handle(action.ok_or(BridgeClosed)?, Instant::now())
+            }
+
+            _ = tick.tick() => {
+                bridge.ensure_running()?;
+                report::Step { command: session.tick(), ..report::Step::default() }
+            }
+        };
+        if let Some(command) = step.command {
+            bridge.send(command)?;
+        }
+        if report::write_lines(&mut stdout, &step.lines)? == report::Output::Closed {
+            return Ok(());
+        }
+        if step.finished {
+            break;
+        }
+    }
+    report::write_lines(&mut stdout, &session.finish(Instant::now()))?;
     Ok(())
 }
