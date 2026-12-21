@@ -150,7 +150,7 @@ impl ReportSession {
                 self.options.top,
             ));
             self.samples_written += 1;
-            self.next_sample_due += self.options.interval();
+            self.schedule_next_sample(now);
         }
         Step {
             command,
@@ -170,6 +170,14 @@ impl ReportSession {
             self.options.top,
         ));
         lines
+    }
+
+    /// The next slot of the interval grid after `now`: slots missed by failed collections are
+    /// skipped, never caught up with samples back to back.
+    fn schedule_next_sample(&mut self, now: Instant) {
+        while self.next_sample_due <= now {
+            self.next_sample_due += self.options.interval();
+        }
     }
 
     fn sample_is_due(&self, now: Instant) -> bool {

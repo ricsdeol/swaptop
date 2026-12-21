@@ -38,7 +38,7 @@ Os campos de cada linha, com unidade e significado, estão no `swaptop --help`. 
 
 - a unidade está no nome do campo: `_bytes`, `_pages` (e `pages_read_back`), `_percent` (0 a 100), `_per_sec`, `_seconds`, `_minutes`;
 - valor que o sistema não dá sai `null`, e o campo nunca some: um usuário sem nome para o uid, um relógio fora de 1970 a 9999 no `started_at`;
-- a `average_10s` cobre os 10s mais recentes, ou só os segundos vistos até ali quando a execução é mais nova;
+- a `average_10s` cobre o intervalo mais recente de pelo menos 10s (mais longo depois de uma falha nas coletas), ou só os segundos vistos até ali quando a execução é mais nova;
 - campo novo pode aparecer sem mudar o `schema_version`; campo que muda de significado ou sai sobe a versão.
 
 O `worst_verdict` do summary é o pior nível visto na execução e guarda quando ele apareceu pela primeira vez. Um `measuring` só fica ali se nada além dele apareceu.

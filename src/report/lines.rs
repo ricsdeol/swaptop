@@ -111,7 +111,8 @@ pub struct PressureLine {
 pub struct SwapActivityLine {
     pub page_size_bytes: u64,
     pub last_interval: RatesLine,
-    /// Over the last 10s, or over the seconds observed so far when the run is younger.
+    /// Over the newest interval of at least 10s (longer after a gap in the collections), or
+    /// over the seconds observed so far when the run is younger.
     pub average_10s: RatesLine,
     /// Pages swapped back in during the last `read_back_window_seconds` (up to 60).
     pub pages_read_back: u64,

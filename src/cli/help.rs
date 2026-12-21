@@ -100,8 +100,9 @@ FOR AI AGENTS AND SCRIPTS: swaptop report
     swap_activity.last_interval     swap_in/swap_out in pages and bytes per
                                     second, major_faults_per_sec, over the last
                                     second (/proc/vmstat)
-    swap_activity.average_{average_seconds}s     the same over the last {average_seconds} seconds, or
-                                    over the seconds seen so far
+    swap_activity.average_{average_seconds}s     the same over at least the last {average_seconds}
+                                    seconds (longer after a collection gap),
+                                    or over the seconds seen so far
     swap_activity.pages_read_back   pages swapped back in over the last
                                     read_back_window_seconds (up to {read_back_seconds})
     biggest_swap_out                the process whose swap grows fastest, only

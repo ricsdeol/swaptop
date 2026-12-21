@@ -115,7 +115,8 @@ pub struct SummaryBuilder {
     max_swap_in: Option<f64>,
     max_swap_out: Option<f64>,
     /// Keyed by pid and start time, so a reused pid counts as another process; a name change
-    /// under the same key (start time unknown) starts the count again.
+    /// under the same key (for example after exec, or a reused pid whose start time is unknown)
+    /// starts the count again.
     processes: HashMap<(u32, u64), ProcessSwap>,
 }
 

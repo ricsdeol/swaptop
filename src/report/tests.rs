@@ -867,3 +867,25 @@ fn an_exited_process_that_grew_stays_and_one_that_did_not_is_forgotten() {
         json!([{"pid": 1, "name": "grower", "user": "user", "first_swap_bytes": 10, "last_swap_bytes": 90, "growth_bytes": 80}])
     );
 }
+
+#[test]
+fn slots_missed_by_failed_collections_are_skipped_not_caught_up() {
+    let (mut session, started) = session_with(options(2, Some(10), 0));
+    session.handle(Action::TuningLoaded(make_tuning_snapshot()), started);
+
+    let mut printed_at = Vec::new();
+    for second in 0..14_u32 {
+        let at = started + seconds(f64::from(second) + 0.05);
+        let lines = if (5..10).contains(&second) {
+            session.handle(Action::SetError("busy".to_string()), at);
+            session.handle(Action::CollectFinished, at).lines
+        } else {
+            collect(&mut session, make_snapshot(), at)
+        };
+        if types(&lines).contains(&"sample".to_string()) {
+            printed_at.push(second);
+        }
+    }
+
+    assert_eq!(printed_at, [10, 11, 13]);
+}
