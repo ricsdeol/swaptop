@@ -31,7 +31,8 @@ for arg in "$@"; do
 Usage: bin/release [VERSION] [--dry-run]
 
   bin/release              Release version from Cargo.toml
-  bin/release 0.2.0        Override version
+  bin/release 0.2.0        Override the tag spelling (must match Cargo.toml,
+                           '-' may be written as '.')
   bin/release --dry-run    Validate everything without publishing
 
 Options:
@@ -70,6 +71,12 @@ if [[ -n "$VERSION_OVERRIDE" ]]; then
 else
     VERSION="$CARGO_VERSION"
     info "Version from Cargo.toml: ${VERSION}"
+fi
+
+if [[ "$VERSION" != "$CARGO_VERSION" && "$VERSION" != "${CARGO_VERSION//-/.}" ]]; then
+    err "Version ${VERSION} does not match ${CARGO_VERSION} in Cargo.toml"
+    err "Bump Cargo.toml first: the packages and 'swaptop --version' read it"
+    exit 1
 fi
 
 TAG="v${VERSION}"

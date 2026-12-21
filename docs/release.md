@@ -8,8 +8,13 @@ release.
 ```bash
 bin/release --dry-run      # gates only, no tag
 bin/release                # version from Cargo.toml
-bin/release 0.1.0.alpha5   # override the version in the tag
+bin/release 0.1.0.alpha5   # same version, tag spelled with '.' instead of '-'
 ```
+
+The tag must name the version in `Cargo.toml`, because the packages and
+`swaptop --version` read it from there; only the `-` of a pre-release may be
+written as `.`. `bin/release` refuses any other override, and the workflow
+fails the build when a pushed tag disagrees with `Cargo.toml`.
 
 ## Why CI creates the release
 

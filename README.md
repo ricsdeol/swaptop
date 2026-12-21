@@ -29,8 +29,13 @@ Each [release](https://github.com/ricsdeol/swaptop/releases) ships a `.deb`, an
 linked against musl, so the same file runs on old and new distributions alike.
 
 ```bash
-sudo apt install ./swaptop-<tag>-x86_64-linux.deb   # Debian, Ubuntu
-sudo dnf install ./swaptop-<tag>-x86_64-linux.rpm   # Fedora, RHEL, Rocky
+sudo apt install ./swaptop-<tag>-$(uname -m)-linux.deb   # Debian, Ubuntu
+sudo dnf install ./swaptop-<tag>-$(uname -m)-linux.rpm   # Fedora, RHEL, Rocky
+```
+
+```bash
+swaptop        # monitoring only
+sudo swaptop   # unlocks device control and swap file creation
 ```
 
 Or build from source:
@@ -39,11 +44,8 @@ Or build from source:
 git clone https://github.com/ricsdeol/swaptop
 cd swaptop
 cargo build --release
-```
-
-```bash
-swaptop        # monitoring only
-sudo swaptop   # unlocks device control and swap file creation
+./target/release/swaptop        # monitoring only
+sudo ./target/release/swaptop   # unlocks device control and swap file creation
 ```
 
 ## Keys

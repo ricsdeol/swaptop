@@ -68,12 +68,17 @@ jobs:
 
       - name: Name the assets
         run: |
+          VERSION=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             LABEL="${GITHUB_REF_NAME}"
+            TAG_VERSION="${LABEL#v}"
+            if [[ "${TAG_VERSION}" != "${VERSION}" && "${TAG_VERSION}" != "${VERSION//-/.}" ]]; then
+              echo "::error::Tag ${LABEL} does not match version ${VERSION} in Cargo.toml"
+              exit 1
+            fi
           else
             LABEL="dev-${GITHUB_SHA::7}"
           fi
-          VERSION=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
           {
             echo "BASENAME=swaptop-${LABEL}-${{ matrix.arch }}-linux"
             echo "PACKAGE_VERSION=${VERSION//-/\~}"

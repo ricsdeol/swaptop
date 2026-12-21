@@ -2,26 +2,26 @@ TUI swap/memory manager for Linux. Every binary is statically linked against mus
 
 ### Install
 
-Pick the file for your machine (`x86_64` or `aarch64`) from the assets below.
+Every asset exists for `x86_64` and `aarch64`. The commands below pick the one for your machine with `uname -m`.
 
 **Debian, Ubuntu and derivatives**
 
 ```bash
-curl -LO https://github.com/{{REPOSITORY}}/releases/download/{{TAG}}/swaptop-{{TAG}}-x86_64-linux.deb
-sudo apt install ./swaptop-{{TAG}}-x86_64-linux.deb
+curl -LO https://github.com/{{REPOSITORY}}/releases/download/{{TAG}}/swaptop-{{TAG}}-$(uname -m)-linux.deb
+sudo apt install ./swaptop-{{TAG}}-$(uname -m)-linux.deb
 ```
 
 **Fedora, RHEL, Rocky, openSUSE**
 
 ```bash
-sudo dnf install https://github.com/{{REPOSITORY}}/releases/download/{{TAG}}/swaptop-{{TAG}}-x86_64-linux.rpm
+sudo dnf install https://github.com/{{REPOSITORY}}/releases/download/{{TAG}}/swaptop-{{TAG}}-$(uname -m)-linux.rpm
 ```
 
 **Any Linux (tarball)**
 
 ```bash
-curl -LO https://github.com/{{REPOSITORY}}/releases/download/{{TAG}}/swaptop-{{TAG}}-x86_64-linux.tar.gz
-tar xzf swaptop-{{TAG}}-x86_64-linux.tar.gz
+curl -LO https://github.com/{{REPOSITORY}}/releases/download/{{TAG}}/swaptop-{{TAG}}-$(uname -m)-linux.tar.gz
+tar xzf swaptop-{{TAG}}-$(uname -m)-linux.tar.gz
 sudo install -m 755 swaptop /usr/local/bin/
 ```
 
