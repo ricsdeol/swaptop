@@ -1,5 +1,10 @@
 # Releasing
 
+In Claude Code, `/generate-release [version]` runs the whole flow below: it
+proposes the version when none is given, bumps `Cargo.toml`, writes
+`.github/whats-new.md`, pushes to `main`, runs `bin/release` and checks the
+published assets (`.claude/skills/generate-release/SKILL.md`).
+
 `bin/release` runs the quality gates (build, clippy, tests) and then creates and
 pushes the `v<version>` tag. That is all it does: the tag starts
 `.github/workflows/release.yml`, which builds every asset and creates the GitHub
