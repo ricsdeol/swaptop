@@ -101,10 +101,12 @@ compares against:
 
 ## Pressure (PSI)
 
-`/proc/pressure/memory`, read every second: `some` is the share of time at least one task
-stalled waiting for memory, `full` the share of time every non-idle task stalled at once.
-Each row shows the 10-second average (coloured by the same thresholds as the verdict),
-a sparkline of that average, and the 60-second and 5-minute averages.
+`/proc/pressure/memory`, read every second. The `some task` row is the kernel's `some`: the
+share of time at least one task stalled waiting for memory. The `all tasks` row is `full`:
+the share of time every non-idle task stalled at once. Each row shows the 10-second average
+and its level (`ok`, `watch` or `high`, by the same thresholds as the verdict), a sparkline
+of that average, and the 60-second and 5-minute averages. A narrow box drops the 5-minute
+one.
 
 The kernel needs 4.20+ with `CONFIG_PSI`, and some distributions boot with `psi=0`. Without
 the file the box says `PSI unavailable` and the verdict falls back to the swap activity.

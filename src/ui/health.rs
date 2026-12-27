@@ -29,6 +29,12 @@ const RATE_SPARKLINE_FLOOR: f64 = SWAP_IN_WATCH_PAGES_PER_SEC;
 /// One sample per second, so the sparklines span the chart window.
 const CHART_WINDOW_SAMPLES: usize = CHART_WINDOW_SECS as usize;
 
+const PRESSURE_TITLE: &str = "Pressure (PSI)";
+/// Says what the percentages are of, for a box wide enough to hold it.
+const PRESSURE_TITLE_LONG: &str = "Pressure (PSI): % of time waiting for memory";
+/// The pressure rows drop the 5 minute average before the sparkline gets narrower.
+const MIN_PRESSURE_SPARKLINE_WIDTH: usize = 3;
+
 /// Columns before the verdict text: the focus marker, the symbol and a space.
 const VERDICT_TEXT_INDENT: u16 = 3;
 
@@ -293,7 +299,14 @@ fn titled_box(title: &str, focused: bool) -> Block<'static> {
 }
 
 fn render_pressure_box(frame: &mut Frame, area: Rect, health: &MemoryHealth, focused: bool) {
-    let block = titled_box("Pressure (PSI)", focused);
+    // Borders, the spaces around the title and the focus marker.
+    let title_fits = PRESSURE_TITLE_LONG.len() + 6 <= usize::from(area.width);
+    let title = if title_fits {
+        PRESSURE_TITLE_LONG
+    } else {
+        PRESSURE_TITLE
+    };
+    let block = titled_box(title, focused);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -310,7 +323,7 @@ fn render_pressure_box(frame: &mut Frame, area: Rect, health: &MemoryHealth, foc
     render_pressure_row(
         frame,
         some_row,
-        "some",
+        "some task",
         &pressure.some,
         (PSI_SOME_WATCH_PERCENT, PSI_SOME_HIGH_PERCENT),
         &health.some_avg10,
@@ -318,7 +331,7 @@ fn render_pressure_box(frame: &mut Frame, area: Rect, health: &MemoryHealth, foc
     render_pressure_row(
         frame,
         full_row,
-        "full",
+        "all tasks",
         &pressure.full,
         (PSI_FULL_HIGH_PERCENT, PSI_FULL_HIGH_PERCENT),
         &health.full_avg10,
@@ -333,18 +346,24 @@ fn render_pressure_row(
     (watch, high): (f64, f64),
     series: &Series,
 ) {
+    let level = if averages.avg10 >= high {
+        PressureLevel::High
+    } else if averages.avg10 >= watch {
+        PressureLevel::Watch
+    } else {
+        PressureLevel::Ok
+    };
+    let style = design::threshold(averages.avg10, watch, high);
     let left = Line::from(vec![
-        Span::styled(format!(" {label:<5}"), design::dim()),
-        Span::styled(
-            format!("{:>6}", format!("{:.1}%", averages.avg10)),
-            design::threshold(averages.avg10, watch, high),
-        ),
-        Span::raw("  "),
+        Span::styled(format!(" {label}"), design::dim()),
+        Span::styled(format!("{:>6}", format!("{:.1}%", averages.avg10)), style),
+        Span::styled(format!(" {:<5}  ", level.label()), style),
     ]);
-    let right = Line::styled(
-        format!("  60s {:.1}%  5m {:.1}% ", averages.avg60, averages.avg300),
-        design::dim(),
-    );
+    let minute = format!("  60s {:.1}% ", averages.avg60);
+    let both = format!("{minute} 5m {:.1}% ", averages.avg300);
+    let both_fit =
+        left.width() + both.len() + MIN_PRESSURE_SPARKLINE_WIDTH <= usize::from(area.width);
+    let right = Line::styled(if both_fit { both } else { minute }, design::dim());
     render_metric_row(frame, area, left, right, |width| {
         sparkline_values(series, width, PSI_SCALE, PSI_SPARKLINE_FLOOR_PERCENT)
     });

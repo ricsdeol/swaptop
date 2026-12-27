@@ -625,6 +625,25 @@ fn the_verdict_panel_keeps_the_level_and_gives_the_thresholds_of_verdict_rs(
 }
 
 #[test]
+fn the_verdict_panel_defines_psi() {
+    let state = state_with(
+        None,
+        None,
+        verdict(PressureLevel::Ok, VerdictKind::NoSwapInUse),
+    );
+
+    let explanation = panel(&state, OverviewPanel::Verdict);
+
+    assert_eq!(
+        explanation.summary,
+        [
+            "A one-line summary of how memory is doing, from three signals: memory pressure, pages read back from swap and how fast swap fills.",
+            "Memory pressure (PSI) is the share of time tasks stood still waiting for memory. It is not how much memory is in use.",
+        ]
+    );
+}
+
+#[test]
 fn the_verdict_panel_quotes_the_values_of_the_moment() {
     let state = state_with(
         Some(pressure(1.5, 0.0)),
