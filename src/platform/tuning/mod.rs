@@ -254,11 +254,16 @@ pub struct TunableReading {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TuningSnapshot {
     readings: HashMap<TunableId, TunableReading>,
+    /// Whether the kernel command line has `resume=`, so the machine can hibernate to swap.
+    pub hibernation: bool,
 }
 
 impl TuningSnapshot {
     pub fn new(readings: HashMap<TunableId, TunableReading>) -> Self {
-        Self { readings }
+        Self {
+            readings,
+            hibernation: false,
+        }
     }
 
     pub fn reading(&self, id: TunableId) -> Option<&TunableReading> {

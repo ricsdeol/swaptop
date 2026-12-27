@@ -187,4 +187,4 @@ pub(super) fn percent(part: u64, whole: u64) -> u64 {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

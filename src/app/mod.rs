@@ -538,6 +538,11 @@ impl AppState {
     }
 }
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used by the TUI in the next change")
+)]
+mod advice;
 mod boot;
 mod create_swap;
 mod devices;
