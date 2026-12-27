@@ -31,7 +31,7 @@ Cada linha é um objeto JSON com o campo `type`, nesta ordem:
 
 | `type` | Quando | Conteúdo |
 |--------|--------|----------|
-| `meta` | primeira linha, depois da primeira coleta e da leitura do tuning | `schema_version`, versão do swaptop, `started_at` (RFC 3339, UTC), `kernel_release`, `is_root`, as opções, `tuning` (lido uma vez) e `swap_setup` |
+| `meta` | primeira linha; em execução normal, depois da primeira coleta e da leitura do tuning (um erro ou sinal pode antecipá-la) | `schema_version`, versão do swaptop, `started_at` (RFC 3339, UTC), `kernel_release`, `is_root`, as opções, `tuning` (lido uma vez) e `swap_setup` |
 | `sample` | uma por intervalo | `index`, `elapsed_seconds`, `memory`, `verdict`, `pressure`, `swap_activity`, `biggest_swap_out`, `devices`, `zswap`, `processes` |
 | `error` | falha recuperável de uma coleta ou da leitura do tuning | `elapsed_seconds`, `message`; a execução segue, e uma coleta que falhou não gera amostra |
 | `summary` | última linha | `samples`, `collections`, `interrupted`, mínimo, máximo e média de RAM e swap, `worst_verdict`, `max_pressure`, taxas máximas, `top_swap_growth` e `advice` |

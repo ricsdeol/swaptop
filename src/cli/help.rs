@@ -162,7 +162,7 @@ FOR AI AGENTS AND SCRIPTS: swaptop report
   summary.advice[]: every rule that applied in any collection, with its latest
   id, setup, evidence, prescription, cost and source. Nothing is applied.
     {zram_full}
-        a zram {FULL_PERCENT}% full over a disk that holds pages, swap-in
+        a zram at least {FULL_PERCENT}% full over a disk that holds pages, swap-in
         averages >= {SWAP_IN_WATCH_PAGES_PER_SEC} pages/s: zswap, or zram = RAM / {ZRAM_RAM_DIVISOR}
     {zram_zswap}
         zram and zswap both on: keep only one
@@ -259,7 +259,7 @@ mod tests {
             "swap_setup",
             "no_swap | disk_only | zswap_disk | zram_only | zram_disk | zram_zswap",
             "zram_full_over_disk",
-            "zram 95% full",
+            "zram at least 95% full",
             "zram_with_zswap",
             "disk_without_zswap",
             "no_swap_under_pressure",

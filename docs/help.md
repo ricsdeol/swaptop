@@ -54,7 +54,7 @@ O popover começa por um resumo curto e pelo veredito (`✓`, `▲` ou `▲` ver
 2. **How the numbers fit together**: a conta que liga os números (`3.8x = 5.6 GiB ÷ 1.5 GiB`, `saving = 5.6 GiB − 1.5 GiB`).
 3. **Is it a problem now?**: o julgamento com os valores do momento.
 4. **Terms that confuse**: os termos que enganam (`Used` não é custo em RAM, `disksize` limita o tamanho sem comprimir, zswap é outro mecanismo).
-5. **What you can do**: o que dá para fazer. Um valor ou comando só aparece quando uma [regra](tuning.md#conselhos-sobre-o-arranjo-do-swap) o sugere, com evidência, custo e fonte.
+5. **What you can do**: o que dá para fazer. Nos conselhos sobre o arranjo, um valor ou comando só aparece quando uma [regra](tuning.md#conselhos-sobre-o-arranjo-do-swap) o sugere, com evidência, custo e fonte.
 6. **Where the numbers come from**: o arquivo e o campo de cada número.
 
 Seções sem conteúdo para aquele elemento são omitidas. O popover cresce até a altura do texto e para a duas linhas das bordas do terminal. Quando o texto é maior, rola com `j`/`k`, `PgUp`/`PgDn`, e `Esc`, `i` ou `q` fecham.
@@ -72,7 +72,7 @@ O alvo é guardado como identidade (`ExplainTarget`: pid, caminho do device, pai
 
 ### Bloco Swap setup
 
-A aba Tuning mostra acima da tabela o bloco `Swap setup: <arranjo>`, com um conselho por linha ou `No change suggested.`. Quando o terminal não tem linhas para ele, o arranjo e a contagem de sugestões vão para o título da tabela (`Kernel memory settings · swap: zram only, 2 suggestions`), e `k` e `i` continuam funcionando. Os detalhes estão em [tuning.md](tuning.md#bloco-swap-setup).
+Depois da primeira coleta, a aba Tuning mostra acima da tabela o bloco `Swap setup: <arranjo>`, com um conselho por linha ou `No change suggested.`. Quando o terminal não tem linhas para ele, o arranjo e a contagem de sugestões vão para o título da tabela (`Kernel memory settings · swap: zram only, 2 suggestions`), e `k` e `i` continuam funcionando. Os detalhes estão em [tuning.md](tuning.md#bloco-swap-setup).
 
 ![Explicação de um processo](screenshots/explain-process.png)
 

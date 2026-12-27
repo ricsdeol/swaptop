@@ -18,7 +18,7 @@ Um ajuste com valor sugerido mostra `15 → 180` na coluna Current, e o painel a
 
 | Regra | Quando | O que sugere |
 |-------|--------|--------------|
-| `zram_full_over_disk` | zram + disk, zram com 95% ou mais, o disco com páginas e swap-in médio de 10 pg/s ou mais | zswap no lugar do zram (se o kernel o expõe) e, com zram menor que metade da RAM, `zram-size = ram / 2` |
+| `zram_full_over_disk` | zram + disk, com zram na prioridade mais alta, zram com 95% ou mais, o disco com páginas e swap-in médio de 10 pg/s ou mais | zswap no lugar do zram (se o kernel o expõe) ou, com zram menor que metade da RAM, `zram-size = ram / 2` |
 | `zram_with_zswap` | zram e zswap ligados juntos | com disco, tirar o zram; sem disco, `zswap.enabled=0` |
 | `disk_without_zswap` | swap só em disco e zswap disponível | `zswap.enabled=1 zswap.compressor=zstd` |
 | `no_swap_under_pressure` | sem swap, com PSI alto ou menos de 10% da RAM disponível | criar um swap file (tecla `n` na aba Devices) do tamanho que o assistente sugere |
@@ -26,7 +26,7 @@ Um ajuste com valor sugerido mostra `15 → 180` na coluna Current, e o painel a
 | `page_cluster_with_zram` | zram ativo e `vm.page-cluster` acima de 0 | 0 |
 | `high_swappiness_disk_only` | swap só em disco e `vm.swappiness` acima de 100 | 60 |
 
-Todo conselho traz evidência, linha exata, custo e fonte, e o swaptop não aplica nenhum ([ADR 0005](adr/0005-prescrever-com-fonte-e-evidencia-sem-aplicar.md)). Com `resume=` na linha de comando (hibernação), os três primeiros avisam para manter o swap em disco com espaço para a RAM.
+Todo conselho traz evidência, linha exata, custo e fonte, e o swaptop não aplica nenhum ([ADR 0005](adr/0005-prescrever-com-fonte-e-evidencia-sem-aplicar.md)). Com `resume=` na linha de comando (hibernação), os conselhos que envolvem swap em disco avisam para mantê-lo com espaço para a RAM.
 
 ## O que cada ajuste faz
 

@@ -8,6 +8,8 @@ use crate::format::format_bytes;
 use crate::platform::tuning::{TunableChange, TunableId};
 use crate::platform::{SwapDevice, SwapKind, ZswapStatus};
 
+const GIB: u64 = 1024 * 1024 * 1024;
+
 /// No swap counts as short of memory below this share of RAM available, in percent.
 pub const LOW_AVAILABLE_PERCENT: u64 = 10;
 /// `vm.swappiness` under this is low when swap lives in RAM.
@@ -321,12 +323,27 @@ fn no_swap_under_pressure(state: &AppState, setup: SwapSetup) -> Option<Advice> 
     };
 
     // Without a known free space the suggestion is at least 1 GiB, never zero.
-    let size = format_bytes(suggest_size(ram, false, None).bytes);
+    let hibernation = state
+        .tuning
+        .snapshot()
+        .is_some_and(|snapshot| snapshot.hibernation);
+    let suggested = suggest_size(ram, false, None).bytes;
+    let size = format_bytes(if hibernation {
+        suggested.max(ram.next_multiple_of(GIB))
+    } else {
+        suggested
+    });
     let mut prescription = format!("Devices tab, key n (root): create a swap file of {size}");
     let mut cost = "Disk space, and a disk is much slower than RAM.".to_string();
     if state.zswap.as_ref().is_some_and(|zswap| !zswap.enabled) {
         prescription = format!("{prescription}; kernel command line: {ZSWAP_ON_CMDLINE}");
         cost = format!("{cost} {ZSTD_CAVEAT}");
+    }
+    if hibernation {
+        cost = format!(
+            "{cost} resume= is set (hibernation): the swap has to fit the RAM ({}).",
+            format_bytes(ram)
+        );
     }
     Some(Advice {
         rule: RuleId::NoSwapUnderPressure,

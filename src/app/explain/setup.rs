@@ -102,7 +102,7 @@ pub(super) fn explain_setup(state: &AppState) -> Explanation {
             Section::new(
                 CONFUSING_TERMS,
                 vec![
-                    "Priority: the kernel fills the device with the higher priority first, and only then the next.".to_string(),
+                    "Priority: the kernel fills the device with the higher priority first, and only then the next. Devices with the same priority take turns.".to_string(),
                     "LRU inversion: once a zram above a disk is full, old pages stay in zram and newer ones go to the slower disk.".to_string(),
                     "zswap is a cache in front of a swap device and can write pages out to it. zram is a swap device that lives in RAM.".to_string(),
                 ],

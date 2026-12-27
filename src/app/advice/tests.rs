@@ -43,6 +43,10 @@ fn zswap(enabled: bool) -> Option<ZswapStatus> {
 fn machine(devices: Vec<SwapDevice>, zswap: Option<ZswapStatus>) -> AppState {
     let mut state = AppState::new(make_caps(), false);
     let mut snapshot = make_snapshot();
+    snapshot.swap = SwapInfo::new(
+        devices.iter().map(|device| device.total).sum(),
+        devices.iter().map(|device| device.used).sum(),
+    );
     snapshot.devices = devices;
     snapshot.zswap = zswap;
     state.handle_action(Action::UpdateSnapshot(snapshot));
@@ -480,4 +484,36 @@ fn pressure_with_swap_active_asks_for_no_swap_file() {
     state.devices = vec![disk()];
 
     assert!(!rules(&state).contains(&RuleId::NoSwapUnderPressure));
+}
+
+#[test]
+fn hibernation_asks_for_a_swap_file_that_fits_the_ram() {
+    let mut state = machine(vec![], zswap(true));
+    state.current.as_mut().unwrap().available = Some(GIB);
+    hibernating(&mut state);
+
+    let advice = only(&state, RuleId::NoSwapUnderPressure);
+
+    assert_eq!(advice.headline, "Create a swap file of 16 GiB");
+    assert!(
+        advice
+            .cost
+            .ends_with("resume= is set (hibernation): the swap has to fit the RAM (16 GiB)."),
+        "{}",
+        advice.cost
+    );
+}
+
+#[test]
+fn a_zram_below_the_disk_in_priority_is_never_told_it_overflows() {
+    let mut state = overflowing();
+    for device in &mut state.devices {
+        device.priority = if device.kind == SwapKind::Zram {
+            -2
+        } else {
+            10
+        };
+    }
+
+    assert!(!rules(&state).contains(&RuleId::ZramFullOverDisk));
 }

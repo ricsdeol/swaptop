@@ -14,7 +14,7 @@ O swaptop explicava os números e os ajustes, mas nunca dizia o que fazer: as ex
 - **Nunca aplica sozinho.** Um valor de sysctl sugerido só preenche o editor da aba Tuning, que continua exigindo root e a confirmação de uma pessoa. Cmdline do kernel, `zram-generator.conf` e swap file são instruções para a pessoa seguir. O `swaptop report` só lista os conselhos.
 - **Sem regra, sem conselho.** A tela e as explicações não dizem mais do que as regras dizem, e uma regra sem dado suficiente (tuning não lido, kernel sem zswap) fica calada.
 - **Limiares num lugar só.** Cada limiar e valor é uma `pub const` em `advice.rs` (os do veredito continuam em `verdict.rs` e o de device cheio em `overflow.rs`), e o `swaptop --help` imprime a partir delas.
-- **Nunca sugere tirar o swap em disco.** Com `resume=` na linha de comando, os conselhos que mexem no arranjo dizem que o disco precisa caber a RAM.
+- **Nunca sugere tirar o swap em disco.** Com `resume=` na linha de comando, os conselhos que mexem no arranjo dizem que o disco precisa caber a RAM. O `resume=` só é conhecido depois que o tuning é lido: na TUI, antes de a aba Tuning carregar, ele ainda não entra na conta (o `report` lê o tuning antes da primeira coleta).
 
 ## Consequências
 
