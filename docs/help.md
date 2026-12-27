@@ -63,7 +63,7 @@ Seções sem conteúdo para aquele elemento são omitidas. O popover cresce até
 
 | Onde | Alvo |
 |------|------|
-| Overview | O painel em foco, marcado com `▸`: RAM, Swap, Verdict, Pressure (PSI) ou Swap activity. `j`/`k` mudam o foco. Na linha compacta o marcador fica no segmento (`PSI` ou `swap in`), e no layout mínimo, que esconde esses dois, o foco pula Pressure e Activity. |
+| Overview | O painel em foco, marcado com `▸`: RAM, Swap, Verdict, Pressure (PSI) ou Swap activity. `j`/`k` mudam o foco. Na linha compacta o marcador fica no segmento (`PSI` ou `swap in`, que com o zswap ligado vira `disk in`), e no layout mínimo, que esconde esses dois, o foco pula Pressure e Activity. |
 | Processes | O processo selecionado. Numa linha de grupo o `i` avisa para abrir o grupo com `→`. |
 | Devices | O device selecionado: zram, partição, swap file, ativo ou não. Explica também a coluna Boot (`fstab ✓`, `zram-gen`, `systemd`, `✗ lost`, `?`). |
 | Tuning | O ajuste selecionado. |
@@ -99,7 +99,7 @@ Cada explicação diz de onde vem cada número. As fontes citadas são as que o 
 | PSI | `/proc/pressure/memory` |
 | Swap in, swap out, major faults | `pswpin`, `pswpout` e `pgmajfault` de `/proc/vmstat` |
 | zram | `/sys/block/zramN/mm_stat` (campo 1 `orig_data_size`, campo 3 `mem_used_total`, campo 8 `huge_pages`), `disksize` e `comp_algorithm` |
-| zswap | `/sys/module/zswap/parameters/*` e `Zswap`/`Zswapped` de `/proc/meminfo` |
+| zswap | `/sys/module/zswap/parameters/*`, `Zswap`/`Zswapped` de `/proc/meminfo`, `zswpin`/`zswpout`/`zswpwb` de `/proc/vmstat` e, com root, os contadores de `/sys/kernel/debug/zswap/` |
 | Processo | `VmSwap` e `VmRSS` de `/proc/<pid>/status`, `/proc/<pid>/oom_score`; o `Swap Δ` é calculado pelo swaptop |
 | Ajuste do Tuning | `/proc/sys/...` ou `/sys/module/zswap/parameters/...`; o valor salvo vem de `sysctl.d` ou de `/proc/cmdline` |
 

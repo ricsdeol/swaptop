@@ -80,7 +80,8 @@ FOR AI AGENTS AND SCRIPTS: swaptop report
              percent), worst_verdict (with when it was first seen),
              max_pressure, max_swap_in_pages_per_sec,
              max_swap_out_pages_per_sec, top_swap_growth (processes whose swap
-             grew the most over the run).
+             grew the most over the run), zswap (max_pool_bytes,
+             max_pool_used_percent, written_back_pages over the run).
 
   Units are in the field names: *_bytes are bytes, *_pages are memory pages
   (pages_read_back too), *_percent are 0 to 100, *_per_sec are per second,
@@ -121,7 +122,21 @@ FOR AI AGENTS AND SCRIPTS: swaptop report
                                     ram_used_bytes, disksize_bytes,
                                     incompressible_bytes, ratio
     zswap                           enabled, compressor, max_pool_percent,
-                                    pool_bytes, stored_bytes
+                                    pool_bytes, stored_bytes, shrinker_enabled,
+                                    accept_threshold_percent, pool_limit_bytes,
+                                    pool_used_percent, ratio, saved_bytes,
+                                    activity, debugfs
+    zswap.activity                  last_interval and average_10s, each with
+                                    store_pages_per_sec, load_pages_per_sec and
+                                    writeback_pages_per_sec (null before kernel
+                                    6.8). average_10s covers the newest interval
+                                    of at least {average_seconds}s (longer after a gap), or
+                                    the seconds seen so far. These count the
+                                    pool, swap_activity the swap devices only
+    zswap.debugfs                   root only, null otherwise: pool_limit_hit,
+                                    written_back_pages, reject_compress_poor,
+                                    reject_alloc_fail, reject_reclaim_fail,
+                                    stored_incompressible_pages
     processes[]                     pid, name, user, swap_bytes, rss_bytes,
                                     swap_growth_bytes_per_sec, cpu_percent,
                                     oom_score, exe_path (user is null when
