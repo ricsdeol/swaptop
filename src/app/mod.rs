@@ -7,12 +7,11 @@ use crate::commands::PlatformCommand;
 use crate::create_swap::CreateSwapModal;
 use crate::platform::{BootOrigins, Capabilities, ProcessRow, SwapDevice, SwapInfo, ZswapStatus};
 
-#[cfg(test)]
-pub use advice::RuleId;
-pub use advice::{Advice, SwapSetup, advise, classify_swap_setup, suggestion_for};
+pub use advice::{Advice, RuleId, SwapSetup, advise, classify_swap_setup, suggestion_for};
 pub use boot::BootStatus;
 pub use help::{ExplainTarget, OverviewPanel};
 pub use memory_health::MemoryHealth;
+pub(crate) use overflow::FULL_PERCENT;
 pub use overflow::{Overflow, find_overflow};
 pub use process_groups::{GroupBy, ProcessGroup, ProcessSummary};
 pub use swap_size::{SizeSuggestion, suggest_size};
@@ -541,7 +540,7 @@ impl AppState {
     }
 }
 
-mod advice;
+pub mod advice;
 mod boot;
 mod create_swap;
 mod devices;

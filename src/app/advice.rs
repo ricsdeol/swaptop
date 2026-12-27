@@ -41,10 +41,6 @@ pub enum SwapSetup {
 }
 
 impl SwapSetup {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by the report in the next change")
-    )]
     pub fn id(self) -> &'static str {
         match self {
             Self::NoSwap => "no_swap",
@@ -68,7 +64,7 @@ impl SwapSetup {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RuleId {
     ZramFullOverDisk,
     ZramWithZswap,
@@ -80,10 +76,6 @@ pub enum RuleId {
 }
 
 impl RuleId {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by the report in the next change")
-    )]
     pub fn id(self) -> &'static str {
         match self {
             Self::ZramFullOverDisk => "zram_full_over_disk",

@@ -1,8 +1,14 @@
+use crate::app::FULL_PERCENT;
+use crate::app::advice::{
+    DISK_ONLY_SWAPPINESS, HIGH_SWAPPINESS, IN_MEMORY_SWAPPINESS, LOW_AVAILABLE_PERCENT,
+    LOW_SWAPPINESS, ZRAM_ONLY_SWAPPINESS, ZRAM_PAGE_CLUSTER, ZRAM_RAM_DIVISOR,
+};
 use crate::app::memory_health::{AVERAGE_WINDOW, READ_BACK_WINDOW};
 use crate::app::verdict::{
     EXHAUSTION_MINUTES, PSI_FULL_HIGH_PERCENT, PSI_SOME_HIGH_PERCENT, PSI_SOME_WATCH_PERCENT,
     SWAP_IN_WATCH_PAGES_PER_SEC,
 };
+use crate::app::{RuleId, SwapSetup};
 use crate::report::{
     DEFAULT_TOP, DURATION_RANGE, INTERVAL_RANGE, SCHEMA_VERSION, TOP_RANGE, WARM_UP,
 };
@@ -16,6 +22,23 @@ pub fn help() -> String {
     let (interval_min, interval_max) = (INTERVAL_RANGE.start(), INTERVAL_RANGE.end());
     let (duration_min, duration_max) = (DURATION_RANGE.start(), DURATION_RANGE.end());
     let (top_min, top_max) = (TOP_RANGE.start(), TOP_RANGE.end());
+    let setups = [
+        SwapSetup::NoSwap,
+        SwapSetup::DiskOnly,
+        SwapSetup::ZswapDisk,
+        SwapSetup::ZramOnly,
+        SwapSetup::ZramDisk,
+        SwapSetup::ZramZswap,
+    ]
+    .map(SwapSetup::id)
+    .join(" | ");
+    let zram_full = RuleId::ZramFullOverDisk.id();
+    let zram_zswap = RuleId::ZramWithZswap.id();
+    let no_zswap = RuleId::DiskWithoutZswap.id();
+    let no_swap = RuleId::NoSwapUnderPressure.id();
+    let low_swappiness = RuleId::LowSwappinessInMemorySwap.id();
+    let page_cluster = RuleId::PageClusterWithZram.id();
+    let high_swappiness = RuleId::HighSwappinessDiskOnly.id();
     format!(
         "\
 swaptop: interactive swap and memory monitor for Linux
@@ -65,10 +88,12 @@ FOR AI AGENTS AND SCRIPTS: swaptop report
     swaptop report | jq '.verdict? // empty'        the current verdict
 
   Output, in this order. Every line has a \"type\" field:
-    meta     first line: schema_version ({SCHEMA_VERSION}), swaptop_version, started_at
-             (RFC 3339, UTC, null if the clock is off), kernel_release,
-             is_root, interval_seconds, duration_seconds (null for a single
-             sample), samples_planned, top, tuning (read once at the start).
+    meta     first line, after the first collection: schema_version ({SCHEMA_VERSION}),
+             swaptop_version, started_at (RFC 3339, UTC, null if the clock is
+             off), kernel_release, is_root, interval_seconds, duration_seconds
+             (null for a single sample), samples_planned, top, tuning (read once
+             at the start), swap_setup (see below, null if nothing was
+             collected).
     sample   one per interval: index (from 0), elapsed_seconds, memory,
              verdict, pressure, swap_activity, biggest_swap_out, devices,
              zswap, processes.
@@ -80,7 +105,7 @@ FOR AI AGENTS AND SCRIPTS: swaptop report
              percent), worst_verdict (with when it was first seen),
              max_pressure, max_swap_in_pages_per_sec,
              max_swap_out_pages_per_sec, top_swap_growth (processes whose swap
-             grew the most over the run).
+             grew the most over the run), advice (see below).
 
   Units are in the field names: *_bytes are bytes, *_pages are memory pages
   (pages_read_back too), *_percent are 0 to 100, *_per_sec are per second,
@@ -130,6 +155,29 @@ FOR AI AGENTS AND SCRIPTS: swaptop report
   meta.tuning[]: name (vm.swappiness, zswap.enabled...), current, default,
   persisted_value and persisted_in (the sysctl.d file or kernel cmdline the
   next boot applies), read_only (zswap settings), range.
+
+  Swap setup, over the active devices and zswap (meta.swap_setup):
+    {setups}
+
+  summary.advice[]: every rule that applied in any collection, with its latest
+  id, setup, evidence, prescription, cost and source. Nothing is applied.
+    {zram_full}
+        a zram {FULL_PERCENT}% full over a disk that holds pages, swap-in
+        averages >= {SWAP_IN_WATCH_PAGES_PER_SEC} pages/s: zswap, or zram = RAM / {ZRAM_RAM_DIVISOR}
+    {zram_zswap}
+        zram and zswap both on: keep only one
+    {no_zswap}
+        swap on disk only, zswap off: turn it on
+    {no_swap}
+        no swap, and PSI at the high levels below or
+        less than {LOW_AVAILABLE_PERCENT}% of RAM available: create a swap file
+    {low_swappiness}
+        zram or zswap, vm.swappiness < {LOW_SWAPPINESS}: {ZRAM_ONLY_SWAPPINESS} with zram only, else {IN_MEMORY_SWAPPINESS}
+        (not while a full zram spills to another device)
+    {page_cluster}
+        zram and vm.page-cluster > {ZRAM_PAGE_CLUSTER}: {ZRAM_PAGE_CLUSTER}
+    {high_swappiness}
+        swap on disk only, vm.swappiness > {HIGH_SWAPPINESS}: {DISK_ONLY_SWAPPINESS}
 
   Verdict, the worst matching rule wins:
     high  exhausting       swap fills in under {EXHAUSTION_MINUTES} minutes at the {average_seconds}s average
@@ -199,6 +247,29 @@ mod tests {
             "no_swap_in_use",
             "measuring",
             "activity_unavailable",
+        ] {
+            assert!(text.contains(expected), "help is missing {expected:?}");
+        }
+    }
+
+    #[test]
+    fn help_lists_the_swap_setups_the_advice_rules_and_their_thresholds() {
+        let text = help();
+        for expected in [
+            "swap_setup",
+            "no_swap | disk_only | zswap_disk | zram_only | zram_disk | zram_zswap",
+            "zram_full_over_disk",
+            "zram 95% full",
+            "zram_with_zswap",
+            "disk_without_zswap",
+            "no_swap_under_pressure",
+            "less than 10% of RAM available",
+            "low_swappiness_in_memory_swap",
+            "vm.swappiness < 60: 180 with zram only, else 100",
+            "page_cluster_with_zram",
+            "vm.page-cluster > 0: 0",
+            "high_swappiness_disk_only",
+            "vm.swappiness > 100: 60",
         ] {
             assert!(text.contains(expected), "help is missing {expected:?}");
         }

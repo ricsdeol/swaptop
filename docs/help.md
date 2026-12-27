@@ -54,7 +54,7 @@ O popover começa por um resumo curto e pelo veredito (`✓`, `▲` ou `▲` ver
 2. **How the numbers fit together**: a conta que liga os números (`3.8x = 5.6 GiB ÷ 1.5 GiB`, `saving = 5.6 GiB − 1.5 GiB`).
 3. **Is it a problem now?**: o julgamento com os valores do momento.
 4. **Terms that confuse**: os termos que enganam (`Used` não é custo em RAM, `disksize` limita o tamanho sem comprimir, zswap é outro mecanismo).
-5. **What you can do**: o que dá para fazer, sem prescrever valor.
+5. **What you can do**: o que dá para fazer. Um valor ou comando só aparece quando uma [regra](tuning.md#conselhos-sobre-o-arranjo-do-swap) o sugere, com evidência, custo e fonte.
 6. **Where the numbers come from**: o arquivo e o campo de cada número.
 
 Seções sem conteúdo para aquele elemento são omitidas. O popover cresce até a altura do texto e para a duas linhas das bordas do terminal. Quando o texto é maior, rola com `j`/`k`, `PgUp`/`PgDn`, e `Esc`, `i` ou `q` fecham.
@@ -66,9 +66,13 @@ Seções sem conteúdo para aquele elemento são omitidas. O popover cresce até
 | Overview | O painel em foco, marcado com `▸`: RAM, Swap, Verdict, Pressure (PSI) ou Swap activity. `j`/`k` mudam o foco. Na linha compacta o marcador fica no segmento (`PSI` ou `swap in`), e no layout mínimo, que esconde esses dois, o foco pula Pressure e Activity. |
 | Processes | O processo selecionado. Numa linha de grupo o `i` avisa para abrir o grupo com `→`. |
 | Devices | O device selecionado: zram, partição, swap file, ativo ou não. Explica também a coluna Boot (`fstab ✓`, `zram-gen`, `systemd`, `✗ lost`, `?`). |
-| Tuning | O ajuste selecionado. |
+| Tuning | O ajuste selecionado ou, com o foco no bloco Swap setup (`k` na primeira linha), o arranjo do swap: devices e números, a evidência, o texto exato e o custo de cada conselho, e as fontes. |
 
 O alvo é guardado como identidade (`ExplainTarget`: pid, caminho do device, painel, ajuste), nunca como cópia dos valores. O popover lê o estado a cada quadro, então os números andam enquanto ele está aberto, e um processo que terminou ou um device que sumiu aparece como "no longer in the process table".
+
+### Bloco Swap setup
+
+A aba Tuning mostra acima da tabela o bloco `Swap setup: <arranjo>`, com um conselho por linha ou `No change suggested.`. Quando o terminal não tem linhas para ele, o arranjo e a contagem de sugestões vão para o título da tabela (`Kernel memory settings · swap: zram only, 2 suggestions`), e `k` e `i` continuam funcionando. Os detalhes estão em [tuning.md](tuning.md#bloco-swap-setup).
 
 ![Explicação de um processo](screenshots/explain-process.png)
 
@@ -86,7 +90,8 @@ As regras estão em `src/app/explain/` e são funções puras sobre os valores d
 | RAM e Swap used | Seguem o nível do veredito. A porcentagem sozinha nunca é julgada: 48% de swap pode estar tudo bem. |
 | Processo | Preocupante só quando o swap dele cresce (`Swap Δ` ≥ 1 B/s) enquanto o veredito não é `ok`. Crescer com a máquina calma é estacionar páginas, não problema. O OOM score (que depende da memória do processo e do `oom_score_adj`, e pode passar de 1000) não é julgado, só explicado, e se diz que é o maior da lista quando for (um corte fixo seria chute). |
 | Device | `Watch` quando está cheio (95% ou mais, `FULL_PERCENT` de `overflow.rs`) e o kernel já usa o próximo, ou quando recebe o transbordo de um device mais rápido. `High` quando está cheio e não há outro swap com espaço (cheio com outro device ainda com espaço é só informação). Um swap ativo que nada lista para o boot (`✗ lost`) sobe para `Watch`. |
-| Ajuste do Tuning | Não há valor certo em geral, então só é `watch` quando o valor salvo para o boot (`sysctl.d`) é diferente do valor vivo: no próximo boot ele muda. Defaults que o kernel calcula (`auto`, `config`) não são comparados. |
+| Swap setup | `Watch` quando alguma regra se aplica, senão `ok`. |
+| Ajuste do Tuning | É `watch` quando uma regra sugere outro valor (a avaliação diz o valor, a evidência e a fonte) ou quando o valor salvo para o boot (`sysctl.d`) é diferente do valor vivo: no próximo boot ele muda. Defaults que o kernel calcula (`auto`, `config`) não são comparados. |
 
 ### Fontes dos números
 
