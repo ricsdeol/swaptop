@@ -34,6 +34,9 @@ const VERDICT_TEXT_INDENT: u16 = 3;
 
 const NO_RATE: &str = "--";
 
+/// The pool figure of the activity box only shows while the sparkline keeps this width.
+const MIN_SPARKLINE_WIDTH: usize = 4;
+
 pub(super) fn symbol(level: PressureLevel) -> &'static str {
     match level {
         PressureLevel::Ok => "✓",
@@ -244,7 +247,7 @@ fn rate_value(rate: Option<f64>, watch: Option<f64>) -> Span<'static> {
 }
 
 /// Pages per second, with a `k` above a thousand.
-fn format_rate(rate: f64) -> String {
+pub(super) fn format_rate(rate: f64) -> String {
     if rate >= 1000.0 {
         format!("{:.1}k", rate / 1000.0)
     } else {
@@ -268,6 +271,7 @@ pub fn render_boxes(frame: &mut Frame, area: Rect, state: &AppState) {
         columns[1],
         &state.health,
         is_focused(state, &[OverviewPanel::Activity]),
+        state.zswap.as_ref().is_some_and(|zswap| zswap.enabled),
     );
 }
 
@@ -350,27 +354,46 @@ fn render_pressure_row(
     });
 }
 
-fn render_activity_box(frame: &mut Frame, area: Rect, health: &MemoryHealth, focused: bool) {
+/// With zswap on, `pswpin` and `pswpout` leave out the traffic of the pool, so `in` and
+/// `out` say they are the disk side and the pool's own rate follows.
+fn render_activity_box(
+    frame: &mut Frame,
+    area: Rect,
+    health: &MemoryHealth,
+    focused: bool,
+    zswap_enabled: bool,
+) {
     let block = titled_box("Swap activity", focused);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
     let rows = row_areas(inner, 3);
     let latest = health.activity.as_ref().map(|activity| activity.latest);
+    let pool = health
+        .zswap
+        .filter(|_| zswap_enabled)
+        .map(|activity| activity.latest);
+    let (in_label, out_label) = if zswap_enabled {
+        ("in from disk", "out to disk")
+    } else {
+        ("in", "out")
+    };
     let lines = [
         (
-            "in",
+            in_label,
             "pg/s",
             latest.map(|rates| rates.swap_in),
             Some(SWAP_IN_WATCH_PAGES_PER_SEC),
             &health.swap_in,
+            pool.map(|rates| rates.load),
         ),
         (
-            "out",
+            out_label,
             "pg/s",
             latest.map(|rates| rates.swap_out),
             None,
             &health.swap_out,
+            pool.map(|rates| rates.store),
         ),
         (
             "major faults",
@@ -378,14 +401,21 @@ fn render_activity_box(frame: &mut Frame, area: Rect, health: &MemoryHealth, foc
             latest.map(|rates| rates.major_faults),
             None,
             &health.major_faults,
+            None,
         ),
     ];
-    for (row, (label, unit, rate, watch, series)) in rows.iter().zip(lines) {
+    for (row, (label, unit, rate, watch, series, pool_rate)) in rows.iter().zip(lines) {
         let mut left = vec![Span::styled(format!(" {label:<13}"), design::dim())];
         let value = rate_value(rate, watch);
         left.push(Span::styled(format!("{:>6}", value.content), value.style));
         left.push(Span::styled(format!(" {unit:<4}  "), design::dim()));
-        render_metric_row(frame, *row, Line::from(left), Line::default(), |width| {
+        let left = Line::from(left);
+        let right = pool_rate.map_or_else(Line::default, |rate| {
+            Line::styled(format!("  pool {} ", format_rate(rate)), design::dim())
+        });
+        let fits = left.width() + right.width() + MIN_SPARKLINE_WIDTH <= usize::from(row.width);
+        let right = if fits { right } else { Line::default() };
+        render_metric_row(frame, *row, left, right, |width| {
             sparkline_values(series, width, 1.0, RATE_SPARKLINE_FLOOR)
         });
     }

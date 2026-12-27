@@ -445,7 +445,7 @@ pub(super) fn explain_activity(state: &AppState) -> Explanation {
     } else {
         Assessment::ok("Quiet: little or nothing is coming back from swap.")
     };
-    Explanation {
+    let mut explanation = Explanation {
         title: "Swap activity".to_string(),
         summary: vec![format!(
             "Last second: {:.0} pages read back from swap (in), {:.0} written to it (out), {:.0} major faults.",
@@ -495,6 +495,31 @@ pub(super) fn explain_activity(state: &AppState) -> Explanation {
                 vec!["pswpin, pswpout and pgmajfault in /proc/vmstat. The page size comes from the system.".to_string()],
             ),
         ],
+    };
+    if state.zswap.as_ref().is_some_and(|zswap| zswap.enabled) {
+        add_zswap_traffic(&mut explanation, state);
+    }
+    explanation
+}
+
+/// `pswpin` and `pswpout` count swap device IO only, so the pool's traffic is told apart.
+fn add_zswap_traffic(explanation: &mut Explanation, state: &AppState) {
+    let pool = state.health.zswap.map_or(String::new(), |activity| {
+        format!(
+            " In the last second it stored {:.0} pg/s and gave back {:.0} pg/s.",
+            activity.latest.store, activity.latest.load
+        )
+    });
+    for section in &mut explanation.sections {
+        if section.heading == CONFUSING_TERMS {
+            section.paragraphs.push(format!(
+                "zswap is on, so in and out here are the disk only: pages served by its pool in RAM are not in them, and the verdict does not read them either, because they are cheap.{pool}"
+            ));
+        } else if section.heading == SOURCES {
+            section
+                .paragraphs
+                .push("Pool traffic: zswpin and zswpout in /proc/vmstat.".to_string());
+        }
     }
 }
 

@@ -23,6 +23,8 @@ impl AppState {
         self.swap_history
             .push(elapsed_secs, swap.used, swap.total, self.max_history);
         self.health.push(timestamp, &kernel, self.max_history);
+        self.health
+            .push_zswap(timestamp, zswap.as_ref().and_then(|zswap| zswap.counters));
         let verdict = Verdict::assess(&self.health, &swap);
         let processes = if self.is_late_stressed_collection(verdict) {
             Vec::new()

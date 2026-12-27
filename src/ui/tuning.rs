@@ -14,14 +14,14 @@ use crate::ui::statusbar::Hint;
 const SWAPTOP_CONF: &str = "/etc/sysctl.d/90-swaptop.conf";
 const MISSING: &str = "-";
 /// The table border, the header row and one row per setting.
-const TABLE_HEIGHT: u16 = 11;
+const TABLE_HEIGHT: u16 = 13;
 /// The table gives rows back, down to this, so the explanation keeps its room: two borders,
 /// five lines of text and the action line.
 const MIN_TABLE_HEIGHT: u16 = 5;
 const DETAIL_MIN_HEIGHT: u16 = 8;
 /// The boot-value warning is a sixth line of text.
 const BOOT_WARNING_HEIGHT: u16 = 1;
-const SETTING_WIDTH: u16 = 26;
+const SETTING_WIDTH: u16 = 30;
 const VALUE_WIDTH: u16 = 9;
 const COLUMN_SPACING: u16 = 2;
 /// Borders, the selection marker, three fixed columns and the spacing between the four columns.

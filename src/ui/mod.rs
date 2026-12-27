@@ -1178,6 +1178,7 @@ mod render_tests {
             max_pool_percent: Some(20),
             pool: Some(412 * 1024 * 1024),
             stored: Some(GIB),
+            ..ZswapStatus::default()
         });
         state.handle_action(Action::UpdateSnapshot(snapshot));
         state.active_tab = Tab::Devices;
@@ -1245,10 +1246,38 @@ mod render_tests {
             text.contains("Max size 6 GiB (disksize). Incompressible pages: 142 MiB."),
             "{text}"
         );
-        assert!(
-            text.contains("zswap: on · compressor lz4 · pool 412 MiB of max 20% RAM · holds 1 GiB"),
-            "{text}"
-        );
+        assert!(text.contains("zswap: on · lz4"), "{text}");
+    }
+
+    #[rstest]
+    #[case::wide(120, true)]
+    #[case::narrow(80, false)]
+    fn with_zswap_on_the_activity_box_tells_the_disk_from_the_pool(
+        #[case] width: u16,
+        #[case] pool_shown: bool,
+    ) {
+        let mut state = state_on(Tab::Overview, Scenario::NoOverlay);
+        state.zswap = Some(ZswapStatus {
+            enabled: true,
+            ..ZswapStatus::default()
+        });
+        let start = std::time::Instant::now();
+        for (secs, stored) in [(0, 0), (1, 1200)] {
+            state.health.push_zswap(
+                start + std::time::Duration::from_secs(secs),
+                Some(crate::platform::ZswapCounters {
+                    stored_pages: stored,
+                    loaded_pages: 0,
+                    written_back_pages: None,
+                }),
+            );
+        }
+
+        let text = text_lines(&state, width, 40).join("\n");
+
+        assert!(text.contains("in from disk"), "{text}");
+        assert!(text.contains("out to disk"), "{text}");
+        assert_eq!(text.contains("pool 1.2k"), pool_shown, "{text}");
     }
 
     #[test]
@@ -1308,7 +1337,7 @@ mod render_tests {
         );
         assert!(text.contains("partition · 4 GiB · priority -1"), "{text}");
         assert!(text.contains("Using 1 GiB of 4 GiB, 3 GiB free."), "{text}");
-        assert!(!text.contains("Holds"), "{text}");
+        assert!(!text.contains("Holds 6 GiB"), "{text}");
     }
 
     #[test]
@@ -2087,6 +2116,7 @@ mod render_tests {
             max_pool_percent: Some(20),
             pool: None,
             stored: None,
+            ..ZswapStatus::default()
         });
         state.handle_action(Action::UpdateSnapshot(snapshot));
         state.overlay = Overlay::Explain {

@@ -42,7 +42,7 @@ pub(super) fn explain_device(state: &AppState, device: &SwapDevice) -> Explanati
                 format_bytes(device.total),
                 device.priority
             )],
-            disk_sections(device, overflow.as_ref()),
+            disk_sections(state, device, overflow.as_ref()),
         ),
     };
     let status = state.boot_status(device);
@@ -214,7 +214,11 @@ fn inactive_sections(device: &SwapDevice) -> Vec<Section> {
     ]
 }
 
-fn disk_sections(device: &SwapDevice, overflow: Option<&Overflow<'_>>) -> Vec<Section> {
+fn disk_sections(
+    state: &AppState,
+    device: &SwapDevice,
+    overflow: Option<&Overflow<'_>>,
+) -> Vec<Section> {
     let free = device.total.saturating_sub(device.used);
     let used_percent = percent(device.used, device.total);
     let is_file = device.kind == SwapKind::File;
@@ -235,7 +239,7 @@ fn disk_sections(device: &SwapDevice, overflow: Option<&Overflow<'_>>) -> Vec<Se
             ));
         }
     }
-    vec![
+    let mut sections = vec![
         Section::new(
             WHAT_IT_IS,
             vec![
@@ -284,7 +288,40 @@ fn disk_sections(device: &SwapDevice, overflow: Option<&Overflow<'_>>) -> Vec<Se
                 device.path.display()
             )],
         ),
-    ]
+    ];
+    if let Some(zswap) = state
+        .zswap
+        .as_ref()
+        .filter(|zswap| zswap.enabled && device.active)
+    {
+        add_zswap_in_front(&mut sections, zswap);
+    }
+    sections
+}
+
+/// What changes for a disk device when zswap sits in front of it.
+fn add_zswap_in_front(sections: &mut Vec<Section>, zswap: &ZswapStatus) {
+    add_to_section(sections, WHAT_IT_IS, "zswap is on and sits in front of this device: a page swapped out goes to a compressed pool in RAM first, and reaches the disk when the pool refuses it or writes it back.".to_string());
+    if let Some(written_back) = zswap
+        .counters
+        .and_then(|counters| counters.written_back_pages)
+    {
+        add_to_section(
+            sections,
+            RIGHT_NOW,
+            format!(
+                "zswap has written {written_back} pages back from its pool to swap since boot, counting every swap device."
+            ),
+        );
+    }
+    add_to_section(sections, CONFUSING_TERMS, "With zswap, Used also counts pages that are still in the pool in RAM: the kernel reserves their place on this device without writing them.".to_string());
+    add_to_section(sections, WHAT_TO_DO, "If the pool keeps reaching its limit while pages are read back from disk, a larger zswap.max_pool_percent on the kernel command line keeps more of them in RAM, at the cost of RAM for applications.".to_string());
+    add_to_section(
+        sections,
+        SOURCES,
+        "zswap: /sys/module/zswap/parameters/enabled, and zswpwb in /proc/vmstat (kernel 6.8+)."
+            .to_string(),
+    );
 }
 
 fn zram_sections(

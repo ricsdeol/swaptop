@@ -8,6 +8,7 @@ use serde::Serialize;
 use super::lines::{VerdictLine, percent_of, round, verdict_line};
 use crate::app::verdict::{PressureLevel, VerdictKind};
 use crate::app::{AppState, Verdict};
+use crate::platform::ZswapStatus;
 
 #[derive(Debug, Serialize)]
 pub struct Summary {
@@ -24,6 +25,49 @@ pub struct Summary {
     pub max_swap_out_pages_per_sec: Option<f64>,
     /// Processes whose swap grew the most between their first and last collection.
     pub top_swap_growth: Vec<SwapGrowth>,
+    /// `null` when the system has no zswap module.
+    pub zswap: Option<ZswapSummary>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct ZswapSummary {
+    pub max_pool_bytes: Option<u64>,
+    pub max_pool_used_percent: Option<f64>,
+    /// Pages written back between the first and the last collection; `null` before kernel 6.8.
+    pub written_back_pages: Option<u64>,
+}
+
+#[derive(Debug, Default)]
+struct ZswapAccumulator {
+    max_pool: Option<u64>,
+    max_pool_used_percent: Option<f64>,
+    first_written_back: Option<u64>,
+    last_written_back: Option<u64>,
+}
+
+impl ZswapAccumulator {
+    fn observe(&mut self, zswap: &ZswapStatus) {
+        self.max_pool = self.max_pool.max(zswap.pool);
+        if let Some(percent) = zswap.pool_used_percent() {
+            self.max_pool_used_percent = Some(max_of(self.max_pool_used_percent, percent));
+        }
+        let written_back = zswap
+            .counters
+            .and_then(|counters| counters.written_back_pages);
+        self.first_written_back = self.first_written_back.or(written_back);
+        self.last_written_back = written_back.or(self.last_written_back);
+    }
+
+    fn summary(&self) -> ZswapSummary {
+        ZswapSummary {
+            max_pool_bytes: self.max_pool,
+            max_pool_used_percent: self.max_pool_used_percent.map(|percent| round(percent, 2)),
+            written_back_pages: self
+                .last_written_back
+                .zip(self.first_written_back)
+                .and_then(|(last, first)| last.checked_sub(first)),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -114,6 +158,7 @@ pub struct SummaryBuilder {
     max_pressure: Option<(f64, f64)>,
     max_swap_in: Option<f64>,
     max_swap_out: Option<f64>,
+    zswap: Option<ZswapAccumulator>,
     /// Keyed by pid and start time, so a reused pid counts as another process; a name change
     /// under the same key (for example after exec, or a reused pid whose start time is unknown)
     /// starts the count again.
@@ -143,6 +188,9 @@ impl SummaryBuilder {
         if let Some(activity) = &state.health.activity {
             self.max_swap_in = Some(max_of(self.max_swap_in, activity.latest.swap_in));
             self.max_swap_out = Some(max_of(self.max_swap_out, activity.latest.swap_out));
+        }
+        if let Some(zswap) = &state.zswap {
+            self.zswap.get_or_insert_default().observe(zswap);
         }
         let collection = self.collections;
         for process in state.processes() {
@@ -195,6 +243,7 @@ impl SummaryBuilder {
             max_swap_in_pages_per_sec: self.max_swap_in.map(|rate| round(rate, 2)),
             max_swap_out_pages_per_sec: self.max_swap_out.map(|rate| round(rate, 2)),
             top_swap_growth: self.top_swap_growth(top),
+            zswap: self.zswap.as_ref().map(ZswapAccumulator::summary),
         })
     }
 

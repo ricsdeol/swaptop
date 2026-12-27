@@ -8,11 +8,14 @@ use ratatui::{
 
 use crate::actions::DeviceOpKind;
 use crate::actions::{DeviceOpRequest, OpStatus};
+use crate::app::memory_health::ZswapActivity;
 use crate::app::{AppState, BootStatus, ConfirmOffDelete, Overflow, find_overflow};
 use crate::platform::fstab::{self, SYSTEM_FSTAB, SYSTEM_FSTAB_BACKUP};
-use crate::platform::{BootOrigin, CompressedSwap, SwapDevice, SwapKind, ZswapStatus};
-use crate::ui::design;
+use crate::platform::{
+    BootOrigin, CompressedSwap, SwapDevice, SwapKind, ZswapDebugStats, ZswapStatus,
+};
 use crate::ui::statusbar::Hint;
+use crate::ui::{design, health};
 
 pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
     let layout = build_layout(area, !state.capabilities.can_swap_on, state.devices.len());
@@ -304,7 +307,10 @@ fn detail_lines(device: &SwapDevice, state: &AppState) -> Vec<Line<'static>> {
         None => plain_lines(device),
     });
     lines.extend(boot_origin_lines(boot_status));
-    lines.extend(zswap_lines(state.zswap.as_ref()));
+    lines.extend(zswap_lines(
+        state.zswap.as_ref(),
+        state.health.zswap.as_ref(),
+    ));
     lines
 }
 
@@ -439,7 +445,12 @@ fn plain_lines(device: &SwapDevice) -> Vec<Line<'static>> {
     lines
 }
 
-fn zswap_lines(zswap: Option<&ZswapStatus>) -> Vec<Line<'static>> {
+/// With zswap off, one line of settings. With it on, a short block: settings, pool, traffic
+/// and, as root, what the pool refused. Each line fits the details of an 80-column screen.
+fn zswap_lines(
+    zswap: Option<&ZswapStatus>,
+    activity: Option<&ZswapActivity>,
+) -> Vec<Line<'static>> {
     let Some(zswap) = zswap else {
         return vec![];
     };
@@ -447,32 +458,92 @@ fn zswap_lines(zswap: Option<&ZswapStatus>) -> Vec<Line<'static>> {
         "zswap: {}",
         if zswap.enabled { "on" } else { "off" }
     )];
-    parts.extend(
-        zswap
-            .compressor
-            .iter()
-            .map(|name| format!("compressor {name}")),
-    );
-    let pool = zswap
-        .pool
-        .filter(|_| zswap.enabled)
-        .map(design::format_bytes);
-    parts.extend(match (pool, zswap.max_pool_percent) {
-        (Some(pool), Some(percent)) => Some(format!("pool {pool} of max {percent}% RAM")),
-        (Some(pool), None) => Some(format!("pool {pool}")),
-        (None, Some(percent)) => Some(format!("max pool {percent}% RAM")),
-        (None, None) => None,
-    });
-    parts.extend(
-        zswap
-            .stored
-            .filter(|_| zswap.enabled)
-            .map(|bytes| format!("holds {}", design::format_bytes(bytes))),
-    );
-    vec![
+    parts.extend(zswap.compressor.clone());
+    if zswap.enabled {
+        parts.extend(
+            zswap
+                .shrinker_enabled
+                .map(|on| format!("shrinker {}", if on { "on" } else { "off" })),
+        );
+        parts.extend(
+            zswap
+                .accept_threshold_percent
+                .map(|percent| format!("accept back at {percent}%")),
+        );
+    } else {
+        parts.extend(
+            zswap
+                .max_pool_percent
+                .map(|percent| format!("max pool {percent}% RAM")),
+        );
+    }
+    let mut lines = vec![
         Line::from(""),
         Line::from(Span::styled(parts.join(" · "), design::dim())),
+    ];
+    if zswap.enabled {
+        lines.extend(
+            [
+                pool_text(zswap),
+                holds_text(zswap),
+                activity.map(traffic_text),
+                zswap.debugfs.and_then(rejection_text),
+            ]
+            .into_iter()
+            .flatten()
+            .map(|text| Line::from(Span::styled(format!("  {text}"), design::dim()))),
+        );
+    }
+    lines
+}
+
+fn pool_text(zswap: &ZswapStatus) -> Option<String> {
+    let pool = design::format_bytes(zswap.pool?);
+    Some(match (zswap.pool_limit, zswap.pool_used_percent()) {
+        (Some(limit), Some(percent)) => format!(
+            "Pool {pool} of {} max ({percent:.1}%).",
+            design::format_bytes(limit)
+        ),
+        _ => format!("Pool {pool}."),
+    })
+}
+
+fn holds_text(zswap: &ZswapStatus) -> Option<String> {
+    let stored = design::format_bytes(zswap.stored?);
+    let ratio = zswap
+        .ratio()
+        .map_or(String::new(), |ratio| format!(" ({})", format_ratio(ratio)));
+    let saving = zswap.saved().map_or(String::new(), |saved| {
+        format!(", saving {}", design::format_bytes(saved))
+    });
+    Some(format!("Holds {stored} of pages{ratio}{saving}."))
+}
+
+fn traffic_text(activity: &ZswapActivity) -> String {
+    let rates = activity.average;
+    let written = rates.writeback.map_or(String::new(), |rate| {
+        format!(", {}/s written to disk", health::format_rate(rate))
+    });
+    format!(
+        "Last 10s: {}/s stored, {}/s read from pool{written}.",
+        health::format_rate(rates.store),
+        health::format_rate(rates.load),
+    )
+}
+
+fn rejection_text(debugfs: ZswapDebugStats) -> Option<String> {
+    let parts: Vec<String> = [
+        debugfs
+            .pool_limit_hit
+            .map(|hits| format!("pool limit hit {hits} times")),
+        debugfs
+            .rejected_pages()
+            .map(|pages| format!("{pages} pages rejected")),
     ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!parts.is_empty()).then(|| format!("Since boot: {}.", parts.join(", ")))
 }
 
 const CONFIRM_WIDTH_PERCENT: u16 = 60;
@@ -721,6 +792,7 @@ fn off_delete_fstab_lines(modal: &ConfirmOffDelete, fstab_line: &str) -> Vec<Lin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::memory_health::ZswapRates;
     use ratatui::layout::Rect;
     use rstest::rstest;
 
@@ -803,10 +875,14 @@ mod tests {
     fn zswap(enabled: bool) -> ZswapStatus {
         ZswapStatus {
             enabled,
-            compressor: Some("lz4".into()),
+            compressor: Some("zstd".into()),
             max_pool_percent: Some(20),
-            pool: Some(412 * 1024 * 1024),
-            stored: Some(1_395_864_371),
+            pool: Some(43 * 1024 * 1024),
+            stored: Some(168 * 1024 * 1024),
+            shrinker_enabled: Some(true),
+            accept_threshold_percent: Some(90),
+            pool_limit: Some(6 * 1024 * 1024 * 1024),
+            ..ZswapStatus::default()
         }
     }
 
@@ -815,27 +891,58 @@ mod tests {
     }
 
     #[test]
-    fn zswap_on_lists_settings_pool_and_what_it_holds() {
+    fn zswap_on_shows_settings_pool_use_and_traffic() {
+        let rates = ZswapRates {
+            store: 1200.0,
+            load: 40.0,
+            writeback: Some(0.0),
+        };
+        let activity = ZswapActivity {
+            latest: rates,
+            average: rates,
+        };
+
         assert_eq!(
-            text_of(&zswap_lines(Some(&zswap(true)))),
+            text_of(&zswap_lines(Some(&zswap(true)), Some(&activity))),
             [
                 "",
-                "zswap: on · compressor lz4 · pool 412 MiB of max 20% RAM · holds 1.3 GiB"
+                "zswap: on · zstd · shrinker on · accept back at 90%",
+                "  Pool 43 MiB of 6 GiB max (0.7%).",
+                "  Holds 168 MiB of pages (3.9x), saving 125 MiB.",
+                "  Last 10s: 1.2k/s stored, 40/s read from pool, 0/s written to disk.",
             ]
         );
     }
 
     #[test]
-    fn zswap_off_drops_the_pool_figures() {
+    fn zswap_debugfs_adds_the_limit_hits_and_rejections() {
+        let status = ZswapStatus {
+            debugfs: Some(ZswapDebugStats {
+                pool_limit_hit: Some(3),
+                reject_compress_poor: Some(2),
+                reject_alloc_fail: Some(1),
+                ..ZswapDebugStats::default()
+            }),
+            ..zswap(true)
+        };
+
         assert_eq!(
-            text_of(&zswap_lines(Some(&zswap(false)))),
-            ["", "zswap: off · compressor lz4 · max pool 20% RAM"]
+            text_of(&zswap_lines(Some(&status), None)).last().unwrap(),
+            "  Since boot: pool limit hit 3 times, 3 pages rejected."
+        );
+    }
+
+    #[test]
+    fn zswap_off_keeps_one_line_of_settings() {
+        assert_eq!(
+            text_of(&zswap_lines(Some(&zswap(false)), None)),
+            ["", "zswap: off · zstd · max pool 20% RAM"]
         );
     }
 
     #[test]
     fn a_missing_zswap_module_adds_no_line() {
-        assert!(zswap_lines(None).is_empty());
+        assert!(zswap_lines(None, None).is_empty());
     }
 
     #[test]

@@ -34,7 +34,9 @@ Cada linha é um objeto JSON com o campo `type`, nesta ordem:
 | `meta` | primeira linha | `schema_version`, versão do swaptop, `started_at` (RFC 3339, UTC), `kernel_release`, `is_root`, as opções e `tuning` (lido uma vez) |
 | `sample` | uma por intervalo | `index`, `elapsed_seconds`, `memory`, `verdict`, `pressure`, `swap_activity`, `biggest_swap_out`, `devices`, `zswap`, `processes` |
 | `error` | falha recuperável de uma coleta ou da leitura do tuning | `elapsed_seconds`, `message`; a execução segue, e uma coleta que falhou não gera amostra |
-| `summary` | última linha | `samples`, `collections`, `interrupted`, mínimo, máximo e média de RAM e swap, `worst_verdict`, `max_pressure`, taxas máximas e `top_swap_growth` |
+| `summary` | última linha | `samples`, `collections`, `interrupted`, mínimo, máximo e média de RAM e swap, `worst_verdict`, `max_pressure`, taxas máximas e `top_swap_growth` e `zswap` |
+
+`sample.zswap` traz os ajustes, o uso do pool sobre o limite (`pool_used_percent`), a economia, as taxas do pool em `activity` (`zswpout`, `zswpin` e `zswpwb`; `swap_activity` conta só o disco) e, com root, os contadores do debugfs em `debugfs`. `summary.zswap` traz o pico do pool, o pico do uso sobre o limite e as páginas escritas de volta na janela.
 
 Os campos de cada linha, com unidade e significado, estão no `swaptop --help`. As regras do contrato:
 

@@ -99,7 +99,7 @@ Cada explicação diz de onde vem cada número. As fontes citadas são as que o 
 | PSI | `/proc/pressure/memory` |
 | Swap in, swap out, major faults | `pswpin`, `pswpout` e `pgmajfault` de `/proc/vmstat` |
 | zram | `/sys/block/zramN/mm_stat` (campo 1 `orig_data_size`, campo 3 `mem_used_total`, campo 8 `huge_pages`), `disksize` e `comp_algorithm` |
-| zswap | `/sys/module/zswap/parameters/*` e `Zswap`/`Zswapped` de `/proc/meminfo` |
+| zswap | `/sys/module/zswap/parameters/*`, `Zswap`/`Zswapped` de `/proc/meminfo` e `zswpin`/`zswpout`/`zswpwb` de `/proc/vmstat` |
 | Processo | `VmSwap` e `VmRSS` de `/proc/<pid>/status`, `/proc/<pid>/oom_score`; o `Swap Δ` é calculado pelo swaptop |
 | Ajuste do Tuning | `/proc/sys/...` ou `/sys/module/zswap/parameters/...`; o valor salvo vem de `sysctl.d` ou de `/proc/cmdline` |
 

@@ -4,7 +4,7 @@
 use serde::Serialize;
 
 use super::ReportOptions;
-use crate::app::memory_health::{PageRates, SwapActivity};
+use crate::app::memory_health::{PageRates, SwapActivity, ZswapActivity, ZswapRates};
 use crate::app::verdict::VerdictKind;
 use crate::app::{AppState, BootStatus, Verdict};
 use crate::platform::tuning::TunableId;
@@ -176,6 +176,39 @@ pub struct ZswapLine {
     pub max_pool_percent: Option<u8>,
     pub pool_bytes: Option<u64>,
     pub stored_bytes: Option<u64>,
+    pub shrinker_enabled: Option<bool>,
+    pub accept_threshold_percent: Option<u8>,
+    pub pool_limit_bytes: Option<u64>,
+    pub pool_used_percent: Option<f64>,
+    pub ratio: Option<f64>,
+    pub saved_bytes: Option<u64>,
+    /// `null` until two samples of the zswap counters exist.
+    pub activity: Option<ZswapActivityLine>,
+    /// `null` without root or without debugfs.
+    pub debugfs: Option<ZswapDebugLine>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ZswapActivityLine {
+    pub last_interval: ZswapRatesLine,
+    pub average_10s: ZswapRatesLine,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ZswapRatesLine {
+    pub store_pages_per_sec: f64,
+    pub load_pages_per_sec: f64,
+    pub writeback_pages_per_sec: Option<f64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ZswapDebugLine {
+    pub pool_limit_hit: Option<u64>,
+    pub written_back_pages: Option<u64>,
+    pub reject_compress_poor: Option<u64>,
+    pub reject_alloc_fail: Option<u64>,
+    pub reject_reclaim_fail: Option<u64>,
+    pub stored_incompressible_pages: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -270,7 +303,10 @@ pub fn sample_line(state: &AppState, index: u32, elapsed_seconds: f64, top: u32)
             .iter()
             .map(|device| device_line(state, device))
             .collect(),
-        zswap: state.zswap.as_ref().map(zswap_line),
+        zswap: state
+            .zswap
+            .as_ref()
+            .map(|zswap| zswap_line(zswap, state.health.zswap.as_ref())),
         processes: top_processes(state, top),
     }))
 }
@@ -391,13 +427,39 @@ fn compressed_line(compressed: &CompressedSwap) -> CompressedLine {
     }
 }
 
-fn zswap_line(zswap: &ZswapStatus) -> ZswapLine {
+fn zswap_line(zswap: &ZswapStatus, activity: Option<&ZswapActivity>) -> ZswapLine {
     ZswapLine {
         enabled: zswap.enabled,
         compressor: zswap.compressor.clone(),
         max_pool_percent: zswap.max_pool_percent,
         pool_bytes: zswap.pool,
         stored_bytes: zswap.stored,
+        shrinker_enabled: zswap.shrinker_enabled,
+        accept_threshold_percent: zswap.accept_threshold_percent,
+        pool_limit_bytes: zswap.pool_limit,
+        pool_used_percent: zswap.pool_used_percent().map(|percent| round(percent, 2)),
+        ratio: zswap.ratio().map(|ratio| round(ratio, 2)),
+        saved_bytes: zswap.saved(),
+        activity: activity.map(|activity| ZswapActivityLine {
+            last_interval: zswap_rates_line(activity.latest),
+            average_10s: zswap_rates_line(activity.average),
+        }),
+        debugfs: zswap.debugfs.map(|debugfs| ZswapDebugLine {
+            pool_limit_hit: debugfs.pool_limit_hit,
+            written_back_pages: debugfs.written_back_pages,
+            reject_compress_poor: debugfs.reject_compress_poor,
+            reject_alloc_fail: debugfs.reject_alloc_fail,
+            reject_reclaim_fail: debugfs.reject_reclaim_fail,
+            stored_incompressible_pages: debugfs.stored_incompressible_pages,
+        }),
+    }
+}
+
+fn zswap_rates_line(rates: ZswapRates) -> ZswapRatesLine {
+    ZswapRatesLine {
+        store_pages_per_sec: round(rates.store, 2),
+        load_pages_per_sec: round(rates.load, 2),
+        writeback_pages_per_sec: rates.writeback.map(|rate| round(rate, 2)),
     }
 }
 
