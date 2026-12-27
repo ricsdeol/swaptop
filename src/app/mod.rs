@@ -7,11 +7,14 @@ use crate::commands::PlatformCommand;
 use crate::create_swap::CreateSwapModal;
 use crate::platform::{BootOrigins, Capabilities, ProcessRow, SwapDevice, SwapInfo, ZswapStatus};
 
+pub use advice::{Advice, RuleId, SwapSetup, advise, classify_swap_setup, suggestion_for};
 pub use boot::BootStatus;
 pub use help::{ExplainTarget, OverviewPanel};
 pub use memory_health::MemoryHealth;
+pub(crate) use overflow::FULL_PERCENT;
 pub use overflow::{Overflow, find_overflow};
 pub use process_groups::{GroupBy, ProcessGroup, ProcessSummary};
+pub use swap_size::{SizeSuggestion, suggest_size};
 pub use tuning::TuningState;
 pub use usage_history::UsageHistory;
 pub use verdict::Verdict;
@@ -537,6 +540,7 @@ impl AppState {
     }
 }
 
+pub mod advice;
 mod boot;
 mod create_swap;
 mod devices;
@@ -547,6 +551,7 @@ mod overflow;
 mod process_groups;
 mod processes;
 mod snapshot;
+mod swap_size;
 mod tuning;
 mod usage_history;
 pub(crate) mod verdict;
@@ -589,6 +594,23 @@ pub(crate) mod test_helpers {
 
     /// The readings of a zram machine: swappiness 60 with nothing persisted, page-cluster 0
     /// from a sysctl.d file, zswap off and enabled on the kernel command line.
+    /// Root on the Tuning tab with swap on zram only and `vm.swappiness` at 15, so one rule
+    /// suggests 180.
+    pub fn make_zram_tuning_state() -> AppState {
+        let mut state = AppState::new(make_caps(), true);
+        let mut snapshot = make_snapshot();
+        let mut zram = make_device("/dev/zram0");
+        zram.kind = SwapKind::Zram;
+        snapshot.devices = vec![zram];
+        state.handle_action(Action::UpdateSnapshot(snapshot));
+        state.handle_action(Action::TuningLoaded(make_tuning_snapshot_with(
+            TunableId::Swappiness,
+            "15",
+        )));
+        state.active_tab = Tab::Tuning;
+        state
+    }
+
     pub fn make_tuning_snapshot() -> TuningSnapshot {
         use crate::platform::tuning::{Persisted, PersistedOrigin, TunableReading};
         let reading = |current: Option<&str>, persisted: Option<Persisted>| TunableReading {

@@ -60,7 +60,7 @@ pub fn read(paths: &TuningPaths) -> TuningSnapshot {
     let cmdline = fs::read_to_string(&paths.cmdline).unwrap_or_default();
     let mut persisted = resolve_persisted(&files, &cmdline);
 
-    TuningSnapshot::new(
+    let mut snapshot = TuningSnapshot::new(
         TunableId::ALL
             .into_iter()
             .map(|id| {
@@ -75,7 +75,11 @@ pub fn read(paths: &TuningPaths) -> TuningSnapshot {
                 (id, reading)
             })
             .collect(),
-    )
+    );
+    snapshot.hibernation = cmdline
+        .split_whitespace()
+        .any(|parameter| parameter.starts_with("resume="));
+    snapshot
 }
 
 /// The `.conf` files of one directory. An unreadable one counts as empty: it still masks
@@ -159,6 +163,7 @@ fn write_atomically(path: &Path, content: &str) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::test_support::TempDir;
+    use rstest::rstest;
 
     struct Sandbox {
         root: TempDir,
@@ -241,6 +246,17 @@ mod tests {
             "kernel cmdline"
         );
         assert_eq!(snapshot.current(TunableId::ZswapEnabled), Some("N"));
+    }
+
+    #[rstest]
+    #[case::resume("quiet resume=UUID=0000 rw", true)]
+    #[case::resume_offset_alone("quiet resume_offset=123", false)]
+    #[case::none("quiet", false)]
+    fn read_tells_whether_the_machine_can_hibernate(#[case] cmdline: &str, #[case] expected: bool) {
+        let sandbox = Sandbox::new();
+        sandbox.put("cmdline", cmdline);
+
+        assert_eq!(read(&sandbox.paths).hibernation, expected);
     }
 
     #[test]

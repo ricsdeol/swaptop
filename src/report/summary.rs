@@ -1,13 +1,13 @@
 //! The closing `summary` line: figures over every collection of the run, one a second, so a
 //! peak between two samples still counts.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::Serialize;
 
-use super::lines::{VerdictLine, percent_of, round, verdict_line};
+use super::lines::{VerdictLine, percent_of, round, swap_setup, verdict_line};
 use crate::app::verdict::{PressureLevel, VerdictKind};
-use crate::app::{AppState, Verdict};
+use crate::app::{AppState, RuleId, Verdict, advise};
 use crate::platform::ZswapStatus;
 
 #[derive(Debug, Serialize)]
@@ -27,6 +27,18 @@ pub struct Summary {
     pub top_swap_growth: Vec<SwapGrowth>,
     /// `null` when the system has no zswap module.
     pub zswap: Option<ZswapSummary>,
+    /// Every swap setup rule that applied in some collection, with its latest text.
+    pub advice: Vec<AdviceLine>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AdviceLine {
+    pub id: &'static str,
+    pub setup: &'static str,
+    pub evidence: String,
+    pub prescription: String,
+    pub cost: String,
+    pub source: &'static str,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -171,6 +183,8 @@ pub struct SummaryBuilder {
     /// under the same key (for example after exec, or a reused pid whose start time is unknown)
     /// starts the count again.
     processes: HashMap<(u32, u64), ProcessSwap>,
+    /// Ordered by rule.
+    advice: BTreeMap<RuleId, AdviceLine>,
 }
 
 impl SummaryBuilder {
@@ -196,6 +210,17 @@ impl SummaryBuilder {
         if let Some(activity) = &state.health.activity {
             self.max_swap_in = Some(max_of(self.max_swap_in, activity.latest.swap_in));
             self.max_swap_out = Some(max_of(self.max_swap_out, activity.latest.swap_out));
+        }
+        for advice in advise(state) {
+            let line = AdviceLine {
+                id: advice.rule.id(),
+                setup: swap_setup(state),
+                evidence: advice.evidence,
+                prescription: advice.prescription,
+                cost: advice.cost,
+                source: advice.source,
+            };
+            self.advice.insert(advice.rule, line);
         }
         if let Some(zswap) = &state.zswap {
             self.zswap.get_or_insert_default().observe(zswap);
@@ -252,6 +277,7 @@ impl SummaryBuilder {
             max_swap_out_pages_per_sec: self.max_swap_out.map(|rate| round(rate, 2)),
             top_swap_growth: self.top_swap_growth(top),
             zswap: self.zswap.as_ref().map(ZswapAccumulator::summary),
+            advice: self.advice.values().cloned().collect(),
         })
     }
 

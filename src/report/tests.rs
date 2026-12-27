@@ -8,9 +8,11 @@ use serde_json::{Value, json};
 use super::*;
 use crate::app::test_helpers::{
     make_caps, make_device, make_process, make_snapshot, make_tuning_snapshot,
+    make_tuning_snapshot_with,
 };
 use crate::app::verdict::{PressureLevel, VerdictKind};
 use crate::app::{AppState, Verdict};
+use crate::platform::tuning::TunableId;
 use crate::platform::{BootOrigin, CompressedSwap, MemSnapshot, SwapInfo, SwapKind};
 
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -81,10 +83,12 @@ fn start_loads_the_tuning_then_every_tick_collects_processes_without_cgroups() {
 }
 
 #[test]
-fn meta_comes_first_with_the_tuning_once_it_is_loaded() {
+fn meta_comes_first_once_the_tuning_and_the_first_snapshot_are_in() {
     let (mut session, started) = session_with(options(5, Some(60), 3));
 
-    let step = session.handle(Action::TuningLoaded(make_tuning_snapshot()), started);
+    let tuning_only = session.handle(Action::TuningLoaded(make_tuning_snapshot()), started);
+    assert!(tuning_only.lines.is_empty());
+    let step = session.handle(Action::UpdateSnapshot(make_snapshot()), started);
 
     assert_eq!(step.lines.len(), 1);
     let meta = to_json(&step.lines[0]);
@@ -98,6 +102,7 @@ fn meta_comes_first_with_the_tuning_once_it_is_loaded() {
     assert_eq!(meta["duration_seconds"], 60);
     assert_eq!(meta["samples_planned"], 12);
     assert_eq!(meta["top"], 3);
+    assert_eq!(meta["swap_setup"], "no_swap");
     assert_eq!(meta["tuning"].as_array().unwrap().len(), 10);
     for (index, name, current, default) in [
         (8, "zswap.shrinker_enabled", "Y", "config"),
@@ -179,6 +184,7 @@ fn an_error_before_the_tuning_prints_meta_without_tuning_then_the_error() {
 fn meta_is_printed_once() {
     let (mut session, started) = session_with(ReportOptions::default());
     session.handle(Action::TuningLoaded(make_tuning_snapshot()), started);
+    session.handle(Action::UpdateSnapshot(make_snapshot()), started);
 
     let step = session.handle(Action::SetError("boom".to_string()), started);
 
@@ -196,7 +202,7 @@ fn no_sample_before_the_warm_up() {
         started + WARM_UP - seconds(0.1),
     );
 
-    assert!(lines.is_empty());
+    assert_eq!(types(&lines), ["meta"]);
 }
 
 #[test]
@@ -206,7 +212,7 @@ fn the_sample_waits_for_the_end_of_the_collection() {
 
     let step = session.handle(Action::UpdateSnapshot(make_snapshot()), started + WARM_UP);
 
-    assert!(step.lines.is_empty());
+    assert_eq!(types(&step.lines), ["meta"]);
     assert!(!step.finished);
 }
 
@@ -386,6 +392,7 @@ fn finish_before_anything_prints_meta_and_an_empty_summary() {
     let lines = session.finish(started);
 
     assert_eq!(types(&lines), ["meta", "summary"]);
+    assert_eq!(to_json(&lines[0])["swap_setup"], Value::Null);
     assert_eq!(
         to_json(&lines[1]),
         json!({
@@ -402,6 +409,7 @@ fn finish_before_anything_prints_meta_and_an_empty_summary() {
             "max_swap_out_pages_per_sec": null,
             "top_swap_growth": [],
             "zswap": null,
+            "advice": [],
         })
     );
 }
@@ -465,7 +473,7 @@ fn a_sample_reports_memory_verdict_devices_and_the_top_processes() {
     let lines = collect(&mut session, zram_machine_snapshot(), started + WARM_UP);
 
     assert_eq!(
-        to_json(&lines[0]),
+        to_json(&lines[1]),
         json!({
             "type": "sample",
             "index": 0,
@@ -996,4 +1004,59 @@ fn slots_missed_by_failed_collections_are_skipped_not_caught_up() {
     }
 
     assert_eq!(printed_at, [10, 11, 13]);
+}
+
+/// Swap on zram only, plus a disk when `with_disk`.
+fn swap_snapshot(with_disk: bool) -> MemSnapshot {
+    let mut zram = make_device("/dev/zram0");
+    zram.kind = SwapKind::Zram;
+    let mut devices = vec![zram];
+    if with_disk {
+        devices.push(make_device("/dev/nvme0n1p1"));
+    }
+    MemSnapshot {
+        devices,
+        ..make_snapshot()
+    }
+}
+
+#[test]
+fn summary_keeps_every_rule_seen_with_its_latest_text_in_rule_order() {
+    let (mut session, started) = session_with(ReportOptions::default());
+    let tuning = |swappiness, page_cluster| {
+        let mut tuning = make_tuning_snapshot_with(TunableId::Swappiness, swappiness);
+        tuning.set_current(TunableId::PageCluster, page_cluster);
+        Action::TuningLoaded(tuning)
+    };
+    // Only page-cluster applies, then only swappiness, then swappiness with a new value.
+    session.handle(tuning("100", 3), started);
+    collect(&mut session, swap_snapshot(false), started);
+    session.handle(tuning("15", 0), started);
+    collect(&mut session, swap_snapshot(true), started);
+    session.handle(tuning("20", 0), started);
+    collect(&mut session, swap_snapshot(false), started);
+
+    let summary = to_json(session.finish(started).last().unwrap());
+
+    assert_eq!(
+        summary["advice"],
+        json!([
+            {
+                "id": "low_swappiness_in_memory_swap",
+                "setup": "zram_only",
+                "evidence": "vm.swappiness is 20 with zram only",
+                "prescription": "vm.swappiness = 180 (Tuning tab: Enter applies, s saves)",
+                "cost": "More anonymous memory is swapped so that more page cache stays.",
+                "source": "kernel admin-guide/sysctl/vm.rst; 180 is the Pop!_OS zram default (pop-default-settings)",
+            },
+            {
+                "id": "page_cluster_with_zram",
+                "setup": "zram_only",
+                "evidence": "vm.page-cluster is 3 with zram active",
+                "prescription": "vm.page-cluster = 0 (Tuning tab: Enter applies, s saves)",
+                "cost": "Swap on disk benefits from readahead, which this turns off too.",
+                "source": "kernel admin-guide/sysctl/vm.rst, Pop!_OS zram default (pop-default-settings)",
+            },
+        ])
+    );
 }

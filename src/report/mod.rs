@@ -133,12 +133,13 @@ impl ReportSession {
 
         let command = self.state.handle_action(action);
 
-        if loads_tuning {
-            self.push_meta(&mut lines);
-        }
         if applies_snapshot {
             self.collection_delivered = true;
             self.summary.observe(&self.state, elapsed);
+        }
+        let ready = self.state.current.is_some() && self.state.tuning.snapshot().is_some();
+        if (loads_tuning || applies_snapshot) && ready {
+            self.push_meta(&mut lines);
         }
         let delivered = finishes_collect && std::mem::take(&mut self.collection_delivered);
         if delivered && self.sample_is_due(now) {

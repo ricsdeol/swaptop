@@ -18,7 +18,7 @@ const MIB: u64 = 1024 * 1024;
 
 /// The full zram of the issue: 5.6 GiB of pages in 1.5 GiB of RAM, 3.8x with zstd, a disksize
 /// of 6 GiB, 167.4 MiB that did not compress, overflowing to the nvme, zswap off.
-fn zram_state() -> AppState {
+pub(crate) fn zram_state() -> AppState {
     let zram = SwapDevice {
         path: "/dev/zram0".into(),
         total: 6 * GIB,
@@ -430,7 +430,7 @@ fn pressure(some_avg10: f64, full_avg10: f64) -> MemoryPressure {
     }
 }
 
-fn activity(swap_in: f64, swap_out: f64) -> SwapActivity {
+pub(crate) fn activity(swap_in: f64, swap_out: f64) -> SwapActivity {
     let rates = PageRates {
         swap_in,
         swap_out,

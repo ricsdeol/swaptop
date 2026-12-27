@@ -1,8 +1,32 @@
 # Aba Tuning
 
-A aba Tuning (`4`) lista os ajustes de memória e swap do kernel, mostra o valor atual, o padrão do kernel e onde cada valor fica salvo para o próximo boot, explica o item selecionado em linguagem natural e, para root, permite mudar o valor.
+A aba Tuning (`4`) lista os ajustes de memória e swap do kernel, mostra o valor atual, o padrão do kernel e onde cada valor fica salvo para o próximo boot, explica o item selecionado em linguagem natural e, para root, permite mudar o valor. Acima da tabela, o bloco Swap setup diz como o swap está montado e o que as regras do swaptop sugerem mudar.
 
 ![Tuning com vm.swappiness selecionado](screenshots/tuning.png)
+
+## Bloco Swap setup
+
+O título é `Swap setup: <arranjo>`, com os devices ativos e o zswap: `no swap`, `disk only`, `zswap + disk`, `zram only`, `zram + disk` ou `zram + zswap`. Cada conselho ocupa uma linha, `<o que fazer>: <evidência>`, cortada com `…` na largura, ou o bloco diz `No change suggested.`. Ele não aparece antes da primeira coleta.
+
+O bloco só usa as linhas que sobram depois da tabela e do maior painel de explicação entre os ajustes, para a tabela não se mover ao trocar de linha. Quando não cabem todos os conselhos, a última linha diz `+N more: i explains` (com uma linha só, o primeiro conselho termina em `(+N more)`). Quando o bloco não cabe, o arranjo vai para o título da tabela, como `Kernel memory settings · swap: zram only, 2 suggestions` (ou `no change`), o que costuma acontecer em 80x24.
+
+`k` na primeira linha da tabela leva o foco para o bloco (a borda acende, a da tabela quando o arranjo está no título) e `j` volta. Com o foco ali, `i` explica o arranjo, os números, a evidência, os passos e o custo de cada conselho, e `Enter` e `s` só avisam que não há o que mudar.
+
+Um ajuste com valor sugerido mostra `15 → 180` na coluna Current, e o painel acrescenta `Suggested 180: <evidência>`. O `Enter` abre o editor já com o valor sugerido. O `s` continua salvando o valor atual.
+
+## Conselhos sobre o arranjo do swap
+
+| Regra | Quando | O que sugere |
+|-------|--------|--------------|
+| `zram_full_over_disk` | zram + disk, com zram na prioridade mais alta, zram com 95% ou mais, o disco com páginas e swap-in médio de 10 pg/s ou mais | zswap no lugar do zram (se o kernel o expõe) ou, com zram menor que metade da RAM, `zram-size = ram / 2` |
+| `zram_with_zswap` | zram e zswap ligados juntos | com disco, tirar o zram; sem disco, `zswap.enabled=0` |
+| `disk_without_zswap` | swap só em disco e zswap disponível | `zswap.enabled=1 zswap.compressor=zstd` |
+| `no_swap_under_pressure` | sem swap, com PSI alto ou menos de 10% da RAM disponível | criar um swap file (tecla `n` na aba Devices) do tamanho que o assistente sugere |
+| `low_swappiness_in_memory_swap` | zram ou zswap, `vm.swappiness` abaixo de 60, fora do caso de zram cheio transbordando | 180 com swap só em zram, 100 nos demais |
+| `page_cluster_with_zram` | zram ativo e `vm.page-cluster` acima de 0 | 0 |
+| `high_swappiness_disk_only` | swap só em disco e `vm.swappiness` acima de 100 | 60 |
+
+Todo conselho traz evidência, linha exata, custo e fonte, e o swaptop não aplica nenhum ([ADR 0005](adr/0005-prescrever-com-fonte-e-evidencia-sem-aplicar.md)). Com `resume=` na linha de comando (hibernação), os conselhos que envolvem swap em disco avisam para mantê-lo com espaço para a RAM.
 
 ## O que cada ajuste faz
 
@@ -21,7 +45,7 @@ A aba Tuning (`4`) lista os ajustes de memória e swap do kernel, mostra o valor
 
 As faixas vêm de `Documentation/admin-guide/sysctl/vm.rst` e da documentação do zswap. Algumas são limites do próprio kernel (`vm.swappiness`, `vm.watermark_scale_factor`), outras são limites de sanidade do swaptop, mais estreitos que os do kernel, para barrar um erro de digitação antes de chegar ao `/proc/sys`: o teto de `vm.vfs_cache_pressure` e de `vm.page-cluster`, e a faixa de `vm.min_free_kbytes` (a documentação avisa que abaixo de 1024 KB o sistema fica sujeito a deadlock, e que um valor alto demais causa OOM na hora). Quando o kernel não expõe um ajuste (sem zswap, por exemplo), o valor aparece como `-`.
 
-O texto do item selecionado muda quando existe um dispositivo zram no snapshot: com zram o swap é barato e a explicação cita isso, com swap só em disco ela cita o custo do IO aleatório. O swaptop só cita valores comuns com a fonte (documentação do kernel, página de zram da Arch Wiki) e não prescreve nada.
+O texto do item selecionado muda quando existe um dispositivo zram no snapshot: com zram o swap é barato e a explicação cita isso, com swap só em disco ela cita o custo do IO aleatório. Em `vm.swappiness`, com zswap ligado e sem zram, o texto diz que as páginas do pool ficam comprimidas na RAM. Um valor só é sugerido pelas regras acima, sempre com a fonte.
 
 ## De onde vem cada coluna
 
@@ -73,5 +97,5 @@ Em terminais baixos a tabela cede linhas (e rola para manter o item selecionado 
 ## Limitações
 
 - Só Linux. Nas outras plataformas a aba abre vazia e a barra de status avisa que o ajuste do kernel não é suportado.
-- Sem presets: as explicações citam valores comuns, mas o swaptop não recomenda um.
+- Sem presets: os valores sugeridos vêm das regras acima, um ajuste por vez, e nada é aplicado sozinho.
 - O `s` não cria diretórios além de `/etc/sysctl.d` e o casamento de glob na coluna Persisted não cobre classes entre colchetes.

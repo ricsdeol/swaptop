@@ -2,8 +2,8 @@ use super::{
     Assessment, CONFUSING_TERMS, Explanation, HOW_IT_ADDS_UP, RIGHT_NOW, SOURCES, Section,
     WHAT_IT_IS, WHAT_TO_DO,
 };
-use crate::app::AppState;
 use crate::app::verdict::PressureLevel;
+use crate::app::{Advice, AppState, suggestion_for};
 use crate::platform::{SwapKind, TunableId, tuning::TunableSource};
 
 const SWAPTOP_CONF: &str = "/etc/sysctl.d/90-swaptop.conf";
@@ -17,7 +17,8 @@ pub(super) fn explain_tunable(state: &AppState, id: TunableId) -> Explanation {
         .devices
         .iter()
         .any(|device| device.active && device.kind == SwapKind::Zram);
-    let (summary, note) = tunable.explanation(has_zram);
+    let has_zswap = state.zswap.as_ref().is_some_and(|zswap| zswap.enabled);
+    let (summary, note) = tunable.explanation(has_zram, has_zswap);
     let reading = snapshot.reading(id);
     let current = reading.and_then(|reading| reading.current.as_deref());
     let persisted = reading.and_then(|reading| reading.persisted.as_ref());
@@ -52,6 +53,22 @@ pub(super) fn explain_tunable(state: &AppState, id: TunableId) -> Explanation {
             "{current}, not the default {}. That is a choice, not a fault: nothing here says which value is best for your workload.",
             tunable.default
         )),
+    };
+
+    let assessment = match suggestion_for(state, id) {
+        Some(Advice {
+            suggestion: Some(change),
+            evidence,
+            source,
+            ..
+        }) => {
+            let mut text = format!("Suggested {}: {evidence}. Source: {source}.", change.value);
+            if differs {
+                text = format!("{text} {}", assessment.text);
+            }
+            Assessment::new(PressureLevel::Watch, text)
+        }
+        _ => assessment,
     };
 
     let mut numbers = vec![format!(
@@ -142,5 +159,25 @@ pub(super) fn explain_tunable(state: &AppState, id: TunableId) -> Explanation {
                 ],
             ),
         ],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::test_helpers::make_zram_tuning_state;
+
+    #[test]
+    fn a_suggestion_is_the_assessment_of_its_setting() {
+        let explanation = explain_tunable(&make_zram_tuning_state(), TunableId::Swappiness);
+
+        assert_eq!(
+            explanation.assessment,
+            Assessment::new(
+                PressureLevel::Watch,
+                "Suggested 180: vm.swappiness is 15 with zram only. Source: kernel \
+                 admin-guide/sysctl/vm.rst; 180 is the Pop!_OS zram default (pop-default-settings)."
+            )
+        );
     }
 }

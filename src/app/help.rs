@@ -62,6 +62,7 @@ pub enum ExplainTarget {
     Device { path: PathBuf },
     Panel(OverviewPanel),
     Tunable(TunableId),
+    SwapSetup,
 }
 
 const NOTHING_TO_EXPLAIN: &str = "Nothing is selected to explain";
@@ -101,6 +102,7 @@ impl AppState {
                 }
                 None => None,
             },
+            Tab::Tuning if self.tuning.setup_focused() => Some(ExplainTarget::SwapSetup),
             Tab::Tuning => Some(ExplainTarget::Tunable(self.tuning.selected_id())),
             Tab::Devices => {
                 self.devices

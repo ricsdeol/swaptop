@@ -7,6 +7,7 @@
 mod device;
 mod overview;
 mod process;
+mod setup;
 mod tuning;
 
 use crate::app::verdict::PressureLevel;
@@ -152,6 +153,7 @@ pub fn explain(state: &AppState, target: &ExplainTarget) -> Explanation {
             OverviewPanel::Activity => overview::explain_activity(state),
         },
         ExplainTarget::Tunable(id) => tuning::explain_tunable(state, *id),
+        ExplainTarget::SwapSetup => setup::explain_setup(state),
     }
 }
 
@@ -187,4 +189,4 @@ pub(super) fn percent(part: u64, whole: u64) -> u64 {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -31,10 +31,10 @@ Cada linha é um objeto JSON com o campo `type`, nesta ordem:
 
 | `type` | Quando | Conteúdo |
 |--------|--------|----------|
-| `meta` | primeira linha | `schema_version`, versão do swaptop, `started_at` (RFC 3339, UTC), `kernel_release`, `is_root`, as opções e `tuning` (lido uma vez) |
+| `meta` | primeira linha; em execução normal, depois da primeira coleta e da leitura do tuning (um erro ou sinal pode antecipá-la) | `schema_version`, versão do swaptop, `started_at` (RFC 3339, UTC), `kernel_release`, `is_root`, as opções, `tuning` (lido uma vez) e `swap_setup` |
 | `sample` | uma por intervalo | `index`, `elapsed_seconds`, `memory`, `verdict`, `pressure`, `swap_activity`, `biggest_swap_out`, `devices`, `zswap`, `processes` |
 | `error` | falha recuperável de uma coleta ou da leitura do tuning | `elapsed_seconds`, `message`; a execução segue, e uma coleta que falhou não gera amostra |
-| `summary` | última linha | `samples`, `collections`, `interrupted`, mínimo, máximo e média de RAM e swap, `worst_verdict`, `max_pressure`, taxas máximas e `top_swap_growth` e `zswap` |
+| `summary` | última linha | `samples`, `collections`, `interrupted`, mínimo, máximo e média de RAM e swap, `worst_verdict`, `max_pressure`, taxas máximas e `top_swap_growth`, `zswap` e `advice` |
 
 `sample.zswap` traz os ajustes, o uso do pool sobre o limite (`pool_used_percent`), a economia, as taxas do pool em `activity` (`store_pages_per_sec`, `load_pages_per_sec` e `writeback_pages_per_sec`, em páginas por segundo; `swap_activity` conta só a E/S dos dispositivos de swap) e, com root, os contadores do debugfs em `debugfs`. `summary.zswap` traz o pico do pool, o pico do uso sobre o limite e as páginas escritas de volta na janela.
 
@@ -47,9 +47,19 @@ Os campos de cada linha, com unidade e significado, estão no `swaptop --help`. 
 
 O `worst_verdict` do summary é o pior nível visto na execução e guarda quando ele apareceu pela primeira vez. Um `measuring` só fica ali se nada além dele apareceu.
 
+## Arranjo do swap e conselhos
+
+O `meta.swap_setup` diz como o swap ativo está montado: `no_swap`, `disk_only`, `zswap_disk`, `zram_only`, `zram_disk` ou `zram_zswap`. Sai `null` quando nenhuma coleta terminou antes da linha (um erro ou um sinal força o `meta`).
+
+O `summary.advice` lista toda regra que se aplicou em alguma coleta da execução, na ordem das regras e com o texto mais recente, cada uma com `id`, `setup`, `evidence`, `prescription`, `cost` e `source`. Sem nenhuma, sai `[]`. Os `id`s e os limiares estão no `swaptop --help`, e as regras em [tuning.md](tuning.md#conselhos-sobre-o-arranjo-do-swap). O `report` não aplica nada. Um item, de uma máquina com swap só em zram:
+
+```json
+{"id":"page_cluster_with_zram","setup":"zram_only","evidence":"vm.page-cluster is 3 with zram active","prescription":"vm.page-cluster = 0 (Tuning tab: Enter applies, s saves)","cost":"Swap on disk benefits from readahead, which this turns off too.","source":"kernel admin-guide/sysctl/vm.rst, Pop!_OS zram default (pop-default-settings)"}
+```
+
 ## Exemplo real
 
-Uma amostra (`swaptop report --top 2`) numa máquina com zram cheio na frente de uma partição. O `tuning` do meta foi cortado para os dois primeiros itens, e o usuário e o UUID do disco foram trocados por valores fictícios:
+Uma amostra (`swaptop report --top 2`) numa máquina com zram cheio na frente de uma partição. A captura é anterior aos campos `swap_setup` e `advice`. O `tuning` do meta foi cortado para os dois primeiros itens, e o usuário e o UUID do disco foram trocados por valores fictícios:
 
 A saída abaixo foi capturada antes dos campos de zswap da #33, então o objeto `zswap` do `sample` está abreviado e o `summary.zswap` não aparece.
 

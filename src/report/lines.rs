@@ -6,7 +6,7 @@ use serde::Serialize;
 use super::ReportOptions;
 use crate::app::memory_health::{PageRates, SwapActivity, ZswapActivity, ZswapRates};
 use crate::app::verdict::VerdictKind;
-use crate::app::{AppState, BootStatus, Verdict};
+use crate::app::{AppState, BootStatus, Verdict, classify_swap_setup};
 use crate::platform::tuning::TunableId;
 use crate::platform::{
     BootOrigin, CompressedSwap, MemoryPressure, ProcessRow, SwapDevice, SwapInfo, ZswapStatus,
@@ -38,6 +38,8 @@ pub struct Meta {
     pub top: u32,
     /// `null` when the settings could not be read; an `error` line then says why.
     pub tuning: Option<Vec<TuningSetting>>,
+    /// How the active swap is arranged; `null` when no collection ran before the line.
+    pub swap_setup: Option<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -269,7 +271,12 @@ pub fn meta_line(
                 })
                 .collect()
         }),
+        swap_setup: state.current.is_some().then(|| swap_setup(state)),
     })
+}
+
+pub fn swap_setup(state: &AppState) -> &'static str {
+    classify_swap_setup(&state.devices, state.zswap.as_ref()).id()
 }
 
 pub fn error_line(message: &str, elapsed_seconds: f64) -> ReportLine {
