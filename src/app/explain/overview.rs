@@ -286,7 +286,10 @@ pub(super) fn explain_verdict(state: &AppState) -> Explanation {
     }
     Explanation {
         title: "Verdict".to_string(),
-        summary: vec!["A one-line summary of how memory is doing, from three signals: memory pressure, pages read back from swap and how fast swap fills.".to_string()],
+        summary: vec![
+            "A one-line summary of how memory is doing, from three signals: memory pressure, pages read back from swap and how fast swap fills.".to_string(),
+            "Memory pressure (PSI) is the share of time tasks stood still waiting for memory. It is not how much memory is in use.".to_string(),
+        ],
         assessment: Assessment::new(verdict.level, text),
         sections: vec![
             Section::new(
@@ -394,8 +397,8 @@ pub(super) fn explain_pressure(state: &AppState) -> Explanation {
             Section::new(
                 CONFUSING_TERMS,
                 vec![
-                    "some: at least one task was stalled. It can be one background job while everything else ran fine, so it is the early signal.".to_string(),
-                    "full: every non-idle task was stalled at once, so the machine did no useful work. It is the serious one.".to_string(),
+                    "some (the some task row): at least one task was stalled. It can be one background job while everything else ran fine, so it is the early signal.".to_string(),
+                    "full (the all tasks row): every non-idle task was stalled at once, so the machine did no useful work. It is the serious one.".to_string(),
                 ],
             ),
             Section::new(

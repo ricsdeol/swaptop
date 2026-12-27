@@ -687,11 +687,11 @@ mod render_tests {
 
         let lines = text_lines(&state, 120, 40);
 
-        let (_, psi_title) = line_with(&lines, "Pressure (PSI)");
+        let (_, psi_title) = line_with(&lines, "Pressure (PSI): % of time waiting for memory");
         assert!(psi_title.contains("Swap activity"), "{psi_title}");
-        let (_, some_row) = line_with(&lines, "some ");
+        let (_, some_row) = line_with(&lines, "some task");
         assert!(
-            some_row.contains("18.4%")
+            some_row.contains("18.4% watch")
                 && some_row.contains("60s 9.2%")
                 && some_row.contains("5m 4.6%"),
             "{some_row}"
@@ -700,9 +700,9 @@ mod render_tests {
             some_row.contains("in") && some_row.contains("1.2k pg/s"),
             "{some_row}"
         );
-        let (_, full_row) = line_with(&lines, "full ");
+        let (_, full_row) = line_with(&lines, "all tasks");
         assert!(
-            full_row.contains("6.1%") && full_row.contains("340 pg/s"),
+            full_row.contains("6.1% high") && full_row.contains("340 pg/s"),
             "{full_row}"
         );
         assert!(line_with(&lines, "major faults").1.contains("410 /s"));
@@ -711,6 +711,39 @@ mod render_tests {
             lines[verdict_row + 1].contains("Memory is short. Apps are waiting on swap."),
             "{}",
             lines.join("\n")
+        );
+    }
+
+    #[test]
+    fn a_narrow_pressure_box_keeps_the_labels_and_drops_the_five_minute_average() {
+        let state = state_with_health(Tab::Overview, Some(PSI_SOME_HIGH));
+
+        let lines = text_lines(&state, 80, 40);
+
+        assert!(
+            line_with(&lines, "Pressure (PSI)")
+                .1
+                .contains("Swap activity")
+        );
+        let (_, some_row) = line_with(&lines, "some task");
+        assert!(
+            some_row.contains("18.4% watch")
+                && some_row.contains("60s 9.2%")
+                && !some_row.contains("5m "),
+            "{some_row}"
+        );
+    }
+
+    #[test]
+    fn a_pressure_box_with_no_room_for_the_minute_average_leaves_it_out() {
+        let state = state_with_health(Tab::Overview, Some(PSI_SOME_HIGH));
+
+        let lines = text_lines(&state, 60, 40);
+
+        let (_, some_row) = line_with(&lines, "some task");
+        assert!(
+            some_row.contains("18.4% watch") && !some_row.contains("60s"),
+            "{some_row}"
         );
     }
 
