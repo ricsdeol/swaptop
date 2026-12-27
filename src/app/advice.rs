@@ -22,8 +22,10 @@ pub const ZRAM_PAGE_CLUSTER: i64 = 0;
 pub const ZRAM_RAM_DIVISOR: u64 = 2;
 pub const ZSWAP_ON_CMDLINE: &str = "zswap.enabled=1 zswap.compressor=zstd";
 pub const ZSWAP_OFF_CMDLINE: &str = "zswap.enabled=0";
+/// Turns off every device of zram-generator, vendor configurations included.
+pub const ZRAM_OFF_CMDLINE: &str = "systemd.zram=0";
 
-const ZSTD_CAVEAT: &str = "If zstd is built as a module the kernel falls back to lzo at boot: \
+const ZSTD_CAVEAT: &str = "If zstd is built as a module the kernel may fall back to its default compressor at boot: \
     check /sys/module/zswap/parameters/compressor after the reboot.";
 const ZSWAP_SOURCE: &str = "kernel admin-guide/mm/zswap.rst";
 const VM_SOURCE: &str = "kernel admin-guide/sysctl/vm.rst";
@@ -159,6 +161,15 @@ fn with_hibernation_note(state: &AppState, cost: String) -> String {
     }
 }
 
+/// `zswap.enabled` is set too: zswap may be on only at runtime.
+fn replace_zram_with_zswap() -> String {
+    format!(
+        "kernel command line: {ZSWAP_ON_CMDLINE} {ZRAM_OFF_CMDLINE}, then reboot; \
+         {ZRAM_OFF_CMDLINE} turns off every zram-generator device, a zram set up another way \
+         has to be removed there"
+    )
+}
+
 fn zram_full_over_disk(state: &AppState, setup: SwapSetup) -> Option<Advice> {
     if setup != SwapSetup::ZramDisk || !is_swapping_in(state.health.activity.as_ref()) {
         return None;
@@ -181,7 +192,7 @@ fn zram_full_over_disk(state: &AppState, setup: SwapSetup) -> Option<Advice> {
         .unwrap_or(zram.total);
     let grow = disksize < state.current.as_ref()?.ram.total / ZRAM_RAM_DIVISOR;
     let grow_line = format!("in zram-generator.conf: zram-size = ram / {ZRAM_RAM_DIVISOR}");
-    let zswap_line = format!("kernel command line: {ZSWAP_ON_CMDLINE}, and remove the zram device");
+    let zswap_line = replace_zram_with_zswap();
     let zswap_cost =
         format!("CPU time, and pages pushed out of the pool still reach the disk. {ZSTD_CAVEAT}");
     let (headline, prescription, cost) = match (state.zswap.is_some(), grow) {
@@ -228,16 +239,15 @@ fn zram_with_zswap(state: &AppState, setup: SwapSetup) -> Option<Advice> {
     let (headline, prescription, cost) = if active_disk(&state.devices).is_some() {
         (
             "Remove zram, keep zswap".to_string(),
-            "remove the zram device (zram-generator: delete its section of zram-generator.conf) \
-             and reboot"
-                .to_string(),
-            "Pages pushed out of the zswap pool go to the disk.",
+            replace_zram_with_zswap(),
+            format!("Pages pushed out of the zswap pool go to the disk. {ZSTD_CAVEAT}"),
         )
     } else {
         (
             format!("Turn zswap off ({ZSWAP_OFF_CMDLINE})"),
             format!("kernel command line: {ZSWAP_OFF_CMDLINE}"),
-            "Without the pool in front, pages go straight to zram, which compresses them once.",
+            "Without the pool in front, pages go straight to zram, which compresses them once."
+                .to_string(),
         )
     };
     Some(Advice {
@@ -245,7 +255,7 @@ fn zram_with_zswap(state: &AppState, setup: SwapSetup) -> Option<Advice> {
         headline,
         evidence: format!("zswap enabled with {} active", zram.path.display()),
         prescription,
-        cost: with_hibernation_note(state, cost.to_string()),
+        cost: with_hibernation_note(state, cost),
         source: ZSWAP_SOURCE,
         suggestion: None,
     })
@@ -351,7 +361,11 @@ fn low_swappiness_in_memory_swap(state: &AppState, setup: SwapSetup) -> Option<A
     let in_memory = active_zram(&state.devices).is_some()
         || state.zswap.as_ref().is_some_and(|zswap| zswap.enabled);
     let current = sysctl_value(state, TunableId::Swappiness)?;
-    if !in_memory || current >= LOW_SWAPPINESS {
+    // Raising it while a full zram overflows would push more pages to the disk.
+    let overflowing = setup == SwapSetup::ZramDisk
+        && find_overflow(&state.devices)
+            .is_some_and(|overflow| overflow.full.iter().any(|full| full.kind == SwapKind::Zram));
+    if setup == SwapSetup::NoSwap || !in_memory || overflowing || current >= LOW_SWAPPINESS {
         return None;
     }
     let value = if setup == SwapSetup::ZramOnly {

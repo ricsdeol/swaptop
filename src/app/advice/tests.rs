@@ -10,7 +10,8 @@ use rstest::rstest;
 
 const GIB: u64 = 1024 * 1024 * 1024;
 const CMDLINE: &str = "kernel command line: zswap.enabled=1 zswap.compressor=zstd";
-const ZSTD_CAVEAT: &str = "If zstd is built as a module the kernel falls back to lzo at boot: check /sys/module/zswap/parameters/compressor after the reboot.";
+const ZSTD_CAVEAT: &str = "If zstd is built as a module the kernel may fall back to its default compressor at boot: check /sys/module/zswap/parameters/compressor after the reboot.";
+const REMOVE_ZRAM: &str = "kernel command line: zswap.enabled=1 zswap.compressor=zstd systemd.zram=0, then reboot; systemd.zram=0 turns off every zram-generator device, a zram set up another way has to be removed there";
 
 fn device(path: &str, kind: SwapKind, priority: i16) -> SwapDevice {
     SwapDevice {
@@ -149,9 +150,7 @@ fn the_full_zram_over_a_disk() {
             headline: "Replace the full zram with zswap (zstd)".to_string(),
             evidence: "/dev/zram0 100% full, /dev/nvme0n1p1 holds 20 GiB, swap-in 10 pages/s"
                 .to_string(),
-            prescription: format!(
-                "{CMDLINE}, and remove the zram device; or in zram-generator.conf: zram-size = ram / 2"
-            ),
+            prescription: format!("{REMOVE_ZRAM}; or in zram-generator.conf: zram-size = ram / 2"),
             cost: format!(
                 "CPU time, and pages pushed out of the pool still reach the disk. {ZSTD_CAVEAT}"
             ),
@@ -163,7 +162,7 @@ fn the_full_zram_over_a_disk() {
 
 #[rstest]
 #[case::grow_only(None, 7 * GIB, Some("in zram-generator.conf: zram-size = ram / 2"))]
-#[case::zswap_only(zswap(false), 8 * GIB, Some("kernel command line: zswap.enabled=1 zswap.compressor=zstd, and remove the zram device"))]
+#[case::zswap_only(zswap(false), 8 * GIB, Some(REMOVE_ZRAM))]
 #[case::neither(None, 8 * GIB, None)]
 fn the_full_zram_offers_only_what_applies(
     #[case] kernel_zswap: Option<ZswapStatus>,
@@ -203,13 +202,10 @@ fn zram_under_zswap_with_a_disk() {
 
     assert_eq!(advice.headline, "Remove zram, keep zswap");
     assert_eq!(advice.evidence, "zswap enabled with /dev/zram0 active");
-    assert_eq!(
-        advice.prescription,
-        "remove the zram device (zram-generator: delete its section of zram-generator.conf) and reboot"
-    );
+    assert_eq!(advice.prescription, REMOVE_ZRAM);
     assert_eq!(
         advice.cost,
-        "Pages pushed out of the zswap pool go to the disk."
+        format!("Pages pushed out of the zswap pool go to the disk. {ZSTD_CAVEAT}")
     );
     assert_eq!(advice.source, "kernel admin-guide/mm/zswap.rst");
 }
@@ -452,4 +448,36 @@ fn swappiness_above_a_hundred_with_disk_only(#[case] value: &str, #[case] advise
         );
         assert_eq!(advice.source, "kernel admin-guide/sysctl/vm.rst");
     }
+}
+
+#[test]
+fn swappiness_is_left_alone_without_swap() {
+    let mut state = machine(vec![], zswap(true));
+    load_tuning(&mut state, TunableId::Swappiness, "15");
+
+    assert_eq!(rules(&state), []);
+}
+
+#[test]
+fn swappiness_is_not_raised_while_a_full_zram_overflows_to_disk() {
+    let mut state = overflowing();
+    load_tuning(&mut state, TunableId::Swappiness, "15");
+
+    assert!(!rules(&state).contains(&RuleId::LowSwappinessInMemorySwap));
+}
+
+#[test]
+fn zswap_on_silences_the_disk_only_rules() {
+    let mut state = machine(vec![disk()], zswap(true));
+    load_tuning(&mut state, TunableId::Swappiness, "101");
+
+    assert_eq!(rules(&state), []);
+}
+
+#[test]
+fn pressure_with_swap_active_asks_for_no_swap_file() {
+    let mut state = starved(GIB);
+    state.devices = vec![disk()];
+
+    assert!(!rules(&state).contains(&RuleId::NoSwapUnderPressure));
 }
