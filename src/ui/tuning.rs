@@ -8,6 +8,7 @@ use ratatui::{
 };
 
 use crate::app::{Advice, AppState, Overlay, advise, classify_swap_setup, suggestion_for};
+use crate::help::wrap;
 use crate::platform::tuning::{Tunable, TunableReading, TunableSource};
 use crate::platform::{SwapKind, TunableId};
 use crate::ui::design;
@@ -31,8 +32,6 @@ const BOOT_WARNING_HEIGHT: u16 = 1;
 const SUGGESTION_HEIGHT: u16 = 1;
 /// The borders of the swap setup block.
 const SETUP_BORDERS: u16 = 2;
-/// Beside the block the table may give up one row more, down to a single setting.
-const MIN_TABLE_HEIGHT_WITH_SETUP: u16 = MIN_TABLE_HEIGHT - 1;
 const SETTING_WIDTH: u16 = 26;
 const VALUE_WIDTH: u16 = 9;
 const COLUMN_SPACING: u16 = 2;
@@ -51,58 +50,70 @@ pub fn hints(state: &AppState) -> &'static [Hint] {
     }
 }
 
-/// The explanation of the selected row, with its warning lines.
-fn detail_height(state: &AppState) -> u16 {
-    let tunable = state.tuning.selected_tunable();
-    let mut height = DETAIL_MIN_HEIGHT;
-    if boot_value_differs(tunable, reading(state, tunable.id)) {
-        height += BOOT_WARNING_HEIGHT;
-    }
-    if suggestion_for(state, tunable.id).is_some() {
-        height += SUGGESTION_HEIGHT;
-    }
-    height
-}
-
-/// The block shows only where it fits one line without cutting the explanation.
+/// The setup is on screen whenever the table is: in its own block or in the table title.
 pub fn shows_setup(height: u16, state: &AppState) -> bool {
-    state.current.is_some()
-        && height >= SETUP_BORDERS + 1 + MIN_TABLE_HEIGHT_WITH_SETUP + detail_height(state)
+    state.current.is_some() && height > 0
 }
 
 pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
-    let suggestion = suggestion_for(state, state.tuning.selected_id());
-    let detail_height = detail_height(state);
-
-    let advices = shows_setup(area.height, state).then(|| advise(state));
-    let setup_height = advices.as_ref().map_or(0, |advices| {
-        let room = area
-            .height
-            .saturating_sub(TABLE_HEIGHT + detail_height + SETUP_BORDERS)
-            .max(1);
-        let wanted = u16::try_from(advices.len().max(1)).unwrap_or(u16::MAX);
-        wanted.min(room) + SETUP_BORDERS
-    });
-    let min_table_height = if advices.is_some() {
-        MIN_TABLE_HEIGHT_WITH_SETUP
-    } else {
-        MIN_TABLE_HEIGHT
-    };
+    let tunable = state.tuning.selected_tunable();
+    let suggestion = suggestion_for(state, tunable.id);
+    let mut detail_height = DETAIL_MIN_HEIGHT;
+    if boot_value_differs(tunable, reading(state, tunable.id)) {
+        detail_height += BOOT_WARNING_HEIGHT;
+    }
     let table_height = area
         .height
-        .saturating_sub(setup_height + detail_height)
-        .clamp(min_table_height, TABLE_HEIGHT);
+        .saturating_sub(detail_height)
+        .clamp(MIN_TABLE_HEIGHT, TABLE_HEIGHT);
+    if suggestion.is_some() {
+        detail_height += SUGGESTION_HEIGHT;
+    }
+
+    // The block only takes rows that neither the table nor the explanation needs.
+    let advices = state.current.is_some().then(|| advise(state));
+    let room = area
+        .height
+        .saturating_sub(table_height + detail_height + SETUP_BORDERS);
+    let setup_height = advices.as_ref().map_or(0, |advices| {
+        let wanted = u16::try_from(advices.len().max(1)).unwrap_or(u16::MAX);
+        match wanted.min(room) {
+            0 => 0,
+            lines => lines + SETUP_BORDERS,
+        }
+    });
     let layout = Layout::vertical([
         Constraint::Length(setup_height),
         Constraint::Length(table_height),
         Constraint::Min(0),
     ])
     .split(area);
-    if let Some(advices) = &advices {
-        render_setup(frame, layout[0], state, advices);
-    }
-    render_table(frame, layout[1], state);
+    let title_advices = match &advices {
+        Some(advices) if setup_height > 0 => {
+            render_setup(frame, layout[0], state, advices);
+            None
+        }
+        advices => advices.as_deref(),
+    };
+    render_table(frame, layout[1], state, title_advices);
     render_detail(frame, layout[2], state, suggestion.as_ref());
+}
+
+/// The table title, which carries the setup when its block does not fit.
+fn table_title(state: &AppState, advices: Option<&[Advice]>) -> String {
+    let Some(advices) = advices else {
+        return " Kernel memory settings ".to_string();
+    };
+    let setup = classify_swap_setup(&state.devices, state.zswap.as_ref());
+    let changes = match advices.len() {
+        0 => "no change".to_string(),
+        1 => "1 suggestion".to_string(),
+        count => format!("{count} suggestions"),
+    };
+    format!(
+        " Kernel memory settings · swap: {}, {changes} ",
+        setup.label()
+    )
 }
 
 fn render_setup(frame: &mut Frame, area: Rect, state: &AppState, advices: &[Advice]) {
@@ -166,7 +177,12 @@ fn reading(state: &AppState, id: TunableId) -> Option<&TunableReading> {
     state.tuning.snapshot()?.reading(id)
 }
 
-fn render_table(frame: &mut Frame, area: Rect, state: &AppState) {
+fn render_table(frame: &mut Frame, area: Rect, state: &AppState, title_advices: Option<&[Advice]>) {
+    let (border_style, title_style) = if title_advices.is_some() && state.tuning.setup_focused() {
+        (design::border_focus(), design::accent())
+    } else {
+        (design::dim(), design::strong())
+    };
     let header = Row::new(["Setting", "Current", "Default", "Persisted"].map(|title| {
         let cell = Cell::from(title).style(design::column_header());
         if title == "Setting" || title == "Persisted" {
@@ -236,8 +252,8 @@ fn render_table(frame: &mut Frame, area: Rect, state: &AppState) {
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(design::dim())
-                .title(Span::styled(" Kernel memory settings ", design::strong())),
+                .border_style(border_style)
+                .title(Span::styled(table_title(state, title_advices), title_style)),
         )
         .highlight_symbol("▶ ")
         .highlight_spacing(HighlightSpacing::Always)
@@ -291,7 +307,8 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &AppState, suggestion: Op
 
     let layout = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).split(inner);
     frame.render_widget(
-        Paragraph::new(explanation_lines(state, tunable, suggestion)).wrap(Wrap { trim: true }),
+        Paragraph::new(explanation_lines(state, tunable, suggestion, layout[0]))
+            .wrap(Wrap { trim: true }),
         layout[0],
     );
     frame.render_widget(Paragraph::new(action_line(state, tunable)), layout[1]);
@@ -301,6 +318,7 @@ fn explanation_lines(
     state: &AppState,
     tunable: &Tunable,
     suggestion: Option<&Advice>,
+    area: Rect,
 ) -> Vec<Line<'static>> {
     let has_zram = state
         .devices
@@ -333,6 +351,15 @@ fn explanation_lines(
             ),
             design::warning(),
         ));
+    }
+    // The general note gives way to the suggestion, which is about this machine.
+    let width = usize::from(area.width);
+    let rows: usize = lines
+        .iter()
+        .map(|line| wrap(&line.to_string(), width).len())
+        .sum();
+    if suggestion.is_some() && !note.is_empty() && rows > usize::from(area.height) {
+        lines.remove(1);
     }
     lines
 }

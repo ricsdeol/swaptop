@@ -1640,8 +1640,8 @@ mod render_tests {
 
         for expected in [
             "Swap readahead as a power of two",
-            "zram has no seek cost",
             "At the next boot this becomes 0",
+            "Suggested 0",
             "Read-only: run as root",
         ] {
             assert!(text.contains(expected), "{expected:?} missing:\n{text}");
@@ -1695,16 +1695,53 @@ mod render_tests {
     }
 
     #[test]
-    fn at_80_by_24_the_setup_block_keeps_one_line_and_says_how_many_more() {
+    fn at_80_by_24_the_table_title_carries_the_setup_and_keeps_its_rows() {
         let state = state_with_two_advices();
 
         let lines = text_lines(&state, 80, 24);
 
-        let (_, line) = line_with(&lines, "Raise vm.swappiness to 180");
-        assert!(line.contains("(+1 more)"), "{line}");
+        let text = lines.join("\n");
+        assert!(!text.contains(" Swap setup: "), "{text}");
+        let (title_row, _) = line_with(
+            &lines,
+            " Kernel memory settings · swap: zram only, 2 suggestions ",
+        );
+        for (offset, name) in [
+            "vm.swappiness",
+            "vm.vfs_cache_pressure",
+            "vm.watermark_scale_factor",
+            "vm.page-cluster",
+            "vm.min_free_kbytes",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert!(lines[title_row + 2 + offset].contains(name), "{text}");
+        }
         line_with(&lines, "Suggested 180");
-        assert!(tuning_setup_visible(Rect::new(0, 0, 80, 24), &state));
-        assert!(!tuning_setup_visible(Rect::new(0, 0, 80, 23), &state));
+    }
+
+    #[rstest]
+    #[case::none(Scenario::NoOverlay, "swap: disk only, no change ")]
+    fn the_table_title_says_no_change(#[case] scenario: Scenario, #[case] title: &str) {
+        let text = text_lines(&state_on(Tab::Tuning, scenario), 80, 24).join("\n");
+
+        assert!(text.contains(title), "{text}");
+    }
+
+    #[test]
+    fn the_focused_table_title_is_highlighted_and_explains_at_80_by_24() {
+        let mut state = state_with_two_advices();
+        state.set_tuning_setup_visible(tuning_setup_visible(Rect::new(0, 0, 80, 24), &state));
+        state.handle_action(Action::TuningUp);
+
+        let buffer = draw(&state, 80, 24).backend().buffer().clone();
+        assert_eq!(style_of(&buffer, "Kernel memory").0, Color::Cyan);
+        assert!(!buffer_text(&buffer).contains('▶'));
+
+        state.handle_action(Action::ExplainSelected);
+        let text = text_lines(&state, 80, 24).join("\n");
+        assert!(text.contains("Swap setup: zram only"), "{text}");
     }
 
     #[test]
