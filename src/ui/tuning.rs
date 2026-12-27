@@ -7,7 +7,7 @@ use ratatui::{
     },
 };
 
-use crate::app::{Advice, AppState, Overlay, advise, classify_swap_setup, suggestion_for};
+use crate::app::{Advice, AppState, Overlay, advise, classify_swap_setup};
 use crate::help::wrap;
 use crate::platform::tuning::{Tunable, TunableReading, TunableSource};
 use crate::platform::{SwapKind, TunableId};
@@ -56,47 +56,65 @@ pub fn shows_setup(height: u16, state: &AppState) -> bool {
 }
 
 pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
-    let tunable = state.tuning.selected_tunable();
-    let suggestion = suggestion_for(state, tunable.id);
-    let mut detail_height = DETAIL_MIN_HEIGHT;
-    if boot_value_differs(tunable, reading(state, tunable.id)) {
-        detail_height += BOOT_WARNING_HEIGHT;
-    }
+    let advices = advise(state);
+    let id = state.tuning.selected_id();
+    let suggestion = suggested(&advices, id);
+    let warned_height = warned_detail_height(state, id);
     let table_height = area
         .height
-        .saturating_sub(detail_height)
+        .saturating_sub(warned_height)
         .clamp(MIN_TABLE_HEIGHT, TABLE_HEIGHT);
-    if suggestion.is_some() {
-        detail_height += SUGGESTION_HEIGHT;
-    }
 
-    // The block only takes rows that neither the table nor the explanation needs.
-    let advices = state.current.is_some().then(|| advise(state));
+    // The block only takes rows that neither the table nor any row's explanation needs, so
+    // moving the selection does not move the table.
+    let largest_detail_height = TunableId::ALL
+        .into_iter()
+        .map(|id| {
+            let suggestion_height = suggested(&advices, id).map_or(0, |_| SUGGESTION_HEIGHT);
+            warned_detail_height(state, id) + suggestion_height
+        })
+        .max()
+        .unwrap_or(DETAIL_MIN_HEIGHT);
     let room = area
         .height
-        .saturating_sub(table_height + detail_height + SETUP_BORDERS);
-    let setup_height = advices.as_ref().map_or(0, |advices| {
-        let wanted = u16::try_from(advices.len().max(1)).unwrap_or(u16::MAX);
-        match wanted.min(room) {
-            0 => 0,
-            lines => lines + SETUP_BORDERS,
-        }
-    });
+        .saturating_sub(TABLE_HEIGHT + largest_detail_height + SETUP_BORDERS);
+    // Before the first snapshot there is no setup to show.
+    let known = state.current.is_some();
+    let setup_height = match u16::try_from(advices.len().max(1))
+        .unwrap_or(u16::MAX)
+        .min(room)
+    {
+        lines if known && lines > 0 => lines + SETUP_BORDERS,
+        _ => 0,
+    };
     let layout = Layout::vertical([
         Constraint::Length(setup_height),
         Constraint::Length(table_height),
         Constraint::Min(0),
     ])
     .split(area);
-    let title_advices = match &advices {
-        Some(advices) if setup_height > 0 => {
-            render_setup(frame, layout[0], state, advices);
-            None
-        }
-        advices => advices.as_deref(),
-    };
-    render_table(frame, layout[1], state, title_advices);
-    render_detail(frame, layout[2], state, suggestion.as_ref());
+    if setup_height > 0 {
+        render_setup(frame, layout[0], state, &advices);
+    }
+    let title_advices = (known && setup_height == 0).then_some(advices.as_slice());
+    render_table(frame, layout[1], state, &advices, title_advices);
+    render_detail(frame, layout[2], state, suggestion);
+}
+
+/// The explanation of a row, with the boot warning it may carry.
+fn warned_detail_height(state: &AppState, id: TunableId) -> u16 {
+    if boot_value_differs(id.tunable(), reading(state, id)) {
+        DETAIL_MIN_HEIGHT + BOOT_WARNING_HEIGHT
+    } else {
+        DETAIL_MIN_HEIGHT
+    }
+}
+
+/// The advice that would change `id`, among the ones of this frame.
+fn suggested(advices: &[Advice], id: TunableId) -> Option<&Advice> {
+    advices
+        .iter()
+        .find(|advice| advice.suggestion.is_some_and(|change| change.id == id))
 }
 
 /// The table title, which carries the setup when its block does not fit.
@@ -177,7 +195,13 @@ fn reading(state: &AppState, id: TunableId) -> Option<&TunableReading> {
     state.tuning.snapshot()?.reading(id)
 }
 
-fn render_table(frame: &mut Frame, area: Rect, state: &AppState, title_advices: Option<&[Advice]>) {
+fn render_table(
+    frame: &mut Frame,
+    area: Rect,
+    state: &AppState,
+    advices: &[Advice],
+    title_advices: Option<&[Advice]>,
+) {
     let (border_style, title_style) = if title_advices.is_some() && state.tuning.setup_focused() {
         (design::border_focus(), design::accent())
     } else {
@@ -219,8 +243,7 @@ fn render_table(frame: &mut Frame, area: Rect, state: &AppState, title_advices: 
                 design::body()
             };
 
-            let current_text = match suggestion_for(state, id).and_then(|advice| advice.suggestion)
-            {
+            let current_text = match suggested(advices, id).and_then(|advice| advice.suggestion) {
                 Some(change) => format!("{} → {}", current.unwrap_or(MISSING), change.value),
                 None => current.unwrap_or(MISSING).to_string(),
             };

@@ -8,7 +8,7 @@ A aba Tuning (`4`) lista os ajustes de memória e swap do kernel, mostra o valor
 
 O título é `Swap setup: <arranjo>`, com os devices ativos e o zswap: `no swap`, `disk only`, `zswap + disk`, `zram only`, `zram + disk` ou `zram + zswap`. Cada conselho ocupa uma linha, `<o que fazer>: <evidência>`, cortada com `…` na largura, ou o bloco diz `No change suggested.`. Ele não aparece antes da primeira coleta.
 
-O bloco só usa as linhas que sobram depois da tabela e do painel de explicação. Quando não cabem todos os conselhos, a última linha diz `+N more: i explains` (com uma linha só, o primeiro conselho termina em `(+N more)`). Quando o bloco não cabe, o arranjo vai para o título da tabela, como `Kernel memory settings · swap: zram only, 2 suggestions` (ou `no change`), o que costuma acontecer em 80x24.
+O bloco só usa as linhas que sobram depois da tabela e do maior painel de explicação entre os ajustes, para a tabela não se mover ao trocar de linha. Quando não cabem todos os conselhos, a última linha diz `+N more: i explains` (com uma linha só, o primeiro conselho termina em `(+N more)`). Quando o bloco não cabe, o arranjo vai para o título da tabela, como `Kernel memory settings · swap: zram only, 2 suggestions` (ou `no change`), o que costuma acontecer em 80x24.
 
 `k` na primeira linha da tabela leva o foco para o bloco (a borda acende, a da tabela quando o arranjo está no título) e `j` volta. Com o foco ali, `i` explica o arranjo, os números, a evidência, os passos e o custo de cada conselho, e `Enter` e `s` só avisam que não há o que mudar.
 

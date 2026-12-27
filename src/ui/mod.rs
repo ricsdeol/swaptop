@@ -1744,6 +1744,19 @@ mod render_tests {
         assert!(text.contains("Swap setup: zram only"), "{text}");
     }
 
+    #[rstest]
+    fn moving_the_selection_does_not_move_the_table(#[values(30, 31, 32, 33)] height: u16) {
+        let table_row = |selected: usize| {
+            let mut state = state_with_two_advices();
+            state.tuning.selected = selected;
+            line_with(&text_lines(&state, 120, height), " Kernel memory settings").0
+        };
+
+        let rows: Vec<usize> = (0..TunableId::ALL.len()).map(table_row).collect();
+
+        assert!(rows.iter().all(|row| *row == rows[0]), "{rows:?}");
+    }
+
     #[test]
     fn the_focused_setup_block_takes_the_highlight_from_the_table() {
         let mut state = state_with_two_advices();

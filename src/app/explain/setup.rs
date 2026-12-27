@@ -77,8 +77,12 @@ pub(super) fn explain_setup(state: &AppState) -> Explanation {
             )
         })
         .collect();
-    let mut sources =
-        vec!["Devices: /proc/swaps. zswap: /sys/module/zswap/parameters/enabled.".to_string()];
+    let mut sources = vec![
+        "Devices: /proc/swaps. zswap: /sys/module/zswap/parameters/enabled. Settings: \
+             /proc/sys/vm/*. Pressure: /proc/pressure/memory. Swap-in: /proc/vmstat. RAM: \
+             MemTotal and MemAvailable in /proc/meminfo. Hibernation: resume= in /proc/cmdline."
+            .to_string(),
+    ];
     sources.extend(
         advices
             .iter()
@@ -153,6 +157,19 @@ mod tests {
                 "Raise vm.swappiness to 180: vm.swappiness = 180 (Tuning tab: Enter applies, s saves). \
                  Cost: More anonymous memory is swapped so that more page cache stays."
             ]
+        );
+    }
+
+    #[test]
+    fn the_sources_name_everything_the_rules_read() {
+        let explanation = explain_setup(&make_zram_tuning_state());
+
+        assert_eq!(
+            section(&explanation, SOURCES)[0],
+            "Devices: /proc/swaps. zswap: /sys/module/zswap/parameters/enabled. \
+             Settings: /proc/sys/vm/*. Pressure: /proc/pressure/memory. Swap-in: /proc/vmstat. \
+             RAM: MemTotal and MemAvailable in /proc/meminfo. Hibernation: resume= in \
+             /proc/cmdline."
         );
     }
 
