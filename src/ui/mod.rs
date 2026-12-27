@@ -735,6 +735,19 @@ mod render_tests {
     }
 
     #[test]
+    fn a_pressure_box_with_no_room_for_the_minute_average_leaves_it_out() {
+        let state = state_with_health(Tab::Overview, Some(PSI_SOME_HIGH));
+
+        let lines = text_lines(&state, 60, 40);
+
+        let (_, some_row) = line_with(&lines, "some task");
+        assert!(
+            some_row.contains("18.4% watch") && !some_row.contains("60s"),
+            "{some_row}"
+        );
+    }
+
+    #[test]
     fn overview_says_when_psi_is_unavailable_and_keeps_the_swap_activity() {
         let state = state_with_health(Tab::Overview, None);
 
