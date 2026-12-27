@@ -1297,6 +1297,10 @@ mod render_tests {
             compact.contains("disk in 31  out 7  pool in 0  out 1.2k pg/s"),
             "{compact}"
         );
+
+        let narrower = text_lines(&state, 60, 24).join("\n");
+        assert!(narrower.contains("disk in 31  out 7 pg/s"), "{narrower}");
+        assert!(!narrower.contains("faults"), "{narrower}");
     }
 
     #[test]

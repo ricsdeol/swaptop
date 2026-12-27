@@ -136,7 +136,8 @@ cell and a full bar means the threshold was reached.
 | fewer | the gauges and the verdict line |
 
 With zswap on, that line says `disk in` and `out` for the swap device and adds the pool's
-own rates (`pool in`, `out`). Major faults are the first thing left out when it gets narrow.
+own rates (`pool in`, `out`) once there are two samples of them. When the line gets narrow,
+major faults are left out first, then the pool rates.
 
 ![Overview at 80x24](screenshots/overview-80x24.png)
 

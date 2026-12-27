@@ -241,6 +241,7 @@ fn metrics_line(
     spans.push(Span::styled("  out ", design::dim()));
     spans.push(rate_value(latest.map(|rates| rates.swap_out), None));
     let unit = Span::styled(" pg/s", design::dim());
+    let mut pool_left_out = false;
     let pool = health
         .zswap
         .filter(|_| zswap_enabled)
@@ -252,7 +253,7 @@ fn metrics_line(
             Span::styled("  out ", design::dim()),
             rate_value(Some(pool.store), None),
         ];
-        push_if_fits(&mut spans, pool_spans, width.saturating_sub(unit.width()));
+        pool_left_out = !push_if_fits(&mut spans, pool_spans, width.saturating_sub(unit.width()));
     }
     spans.push(unit);
     let faults = vec![
@@ -260,19 +261,22 @@ fn metrics_line(
         rate_value(latest.map(|rates| rates.major_faults), None),
         Span::styled("/s", design::dim()),
     ];
-    if zswap_enabled {
-        push_if_fits(&mut spans, faults, width);
-    } else {
+    if !zswap_enabled {
         spans.extend(faults);
+    } else if !pool_left_out {
+        push_if_fits(&mut spans, faults, width);
     }
     Line::from(spans)
 }
 
-fn push_if_fits(spans: &mut Vec<Span<'static>>, extra: Vec<Span<'static>>, width: usize) {
+/// Whether `extra` fitted in `width` and was appended.
+fn push_if_fits(spans: &mut Vec<Span<'static>>, extra: Vec<Span<'static>>, width: usize) -> bool {
     let used: usize = spans.iter().chain(&extra).map(Span::width).sum();
-    if used <= width {
+    let fits = used <= width;
+    if fits {
         spans.extend(extra);
     }
+    fits
 }
 
 fn psi_value(percent: f64, watch: f64, high: f64) -> Span<'static> {
