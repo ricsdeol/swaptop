@@ -103,7 +103,7 @@ on it is a short block:
 zswap: on · zstd · shrinker on · accept back at 90%
   Pool 43 MiB of 6 GiB max (0.7%).
   Holds 168 MiB of pages (3.9x), saving 125 MiB.
-  Last 10s: 1.2k/s stored, 40/s read from pool, 0/s written to disk.
+  Average: 1.2k pg/s stored, 40 pg/s from pool, 0 pg/s to disk.
   Since boot: pool limit hit 0 times, 0 pages rejected.
 ```
 
@@ -131,7 +131,7 @@ the figures, so on a narrow terminal the percentage is cut first and the warning
 
 ## Where the figures come from
 
-All of it is readable without root, and a missing or unparsable file leaves the
+All of it is readable without root, except the zswap debugfs counters, and a missing or unparsable file leaves the
 figure out instead of failing the collection. The zram files are read on every
 collect (a few small files per device).
 
@@ -142,7 +142,7 @@ collect (a few small files per device).
 | Algorithm | `/sys/block/zramN/comp_algorithm`, the name in `[brackets]` |
 | Max size | `/sys/block/zramN/disksize` |
 | zswap on, compressor, pool limit, shrinker, accept threshold | `/sys/module/zswap/parameters/{enabled,compressor,max_pool_percent,shrinker_enabled,accept_threshold_percent}`; the limit in bytes is `max_pool_percent` of `MemTotal` |
-| zswap pages stored, read and written back | `zswpout`, `zswpin` and `zswpwb` (kernel 6.8+) in `/proc/vmstat`; the block shows the 10s average |
+| zswap pages stored, read and written back | `zswpout`, `zswpin` and `zswpwb` (kernel 6.8+) in `/proc/vmstat`; the block shows the average over the newest interval of at least 10s (longer after a collection gap), or over the seconds observed so far |
 | zswap pool limit hits and rejected pages (root only) | `/sys/kernel/debug/zswap/{pool_limit_hit,reject_compress_poor,reject_alloc_fail,reject_reclaim_fail}` |
 | zswap pool and what it holds | `Zswap:` and `Zswapped:` in `/proc/meminfo` (kernel 5.19+) |
 

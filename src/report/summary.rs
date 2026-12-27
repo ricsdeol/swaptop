@@ -54,7 +54,15 @@ impl ZswapAccumulator {
         let written_back = zswap
             .counters
             .and_then(|counters| counters.written_back_pages);
-        self.first_written_back = self.first_written_back.or(written_back);
+        // A counter that went backwards restarts the baseline, as the rates do.
+        let went_backwards = written_back
+            .zip(self.last_written_back)
+            .is_some_and(|(current, last)| current < last);
+        self.first_written_back = if went_backwards {
+            written_back
+        } else {
+            self.first_written_back.or(written_back)
+        };
         self.last_written_back = written_back.or(self.last_written_back);
     }
 

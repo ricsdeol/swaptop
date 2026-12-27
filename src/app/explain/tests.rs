@@ -260,6 +260,10 @@ fn a_disk_behind_zswap_says_what_comes_before_it() {
         &"zswap has written 7 pages back from its pool to swap since boot, counting every swap device."
             .to_string()
     ));
+    assert_eq!(
+        section(&explanation, CONFUSING_TERMS)[0],
+        "Used here is swap space reserved on this device, not bytes written to it: with zswap, pages still in the pool in RAM count too, because the kernel reserves their place without writing them."
+    );
     assert!(
         section(&explanation, WHAT_TO_DO)
             .iter()

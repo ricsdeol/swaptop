@@ -1263,6 +1263,19 @@ mod render_tests {
         });
         let start = std::time::Instant::now();
         for (secs, stored) in [(0, 0), (1, 1200)] {
+            let disk_pages = secs * 31;
+            state.health.push(
+                start + std::time::Duration::from_secs(secs),
+                &crate::platform::KernelMemoryStats {
+                    counters: Some(crate::platform::VmCounters {
+                        swap_in: disk_pages,
+                        swap_out: secs * 7,
+                        major_faults: 0,
+                    }),
+                    ..crate::platform::KernelMemoryStats::default()
+                },
+                state.max_history,
+            );
             state.health.push_zswap(
                 start + std::time::Duration::from_secs(secs),
                 Some(crate::platform::ZswapCounters {
@@ -1275,8 +1288,8 @@ mod render_tests {
 
         let text = text_lines(&state, width, 40).join("\n");
 
-        assert!(text.contains("in from disk"), "{text}");
-        assert!(text.contains("out to disk"), "{text}");
+        assert!(text.contains("in from disk     31 pg/s"), "{text}");
+        assert!(text.contains("out to disk       7 pg/s"), "{text}");
         assert_eq!(text.contains("pool 1.2k"), pool_shown, "{text}");
     }
 

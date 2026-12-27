@@ -94,7 +94,8 @@ impl ZswapRates {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ZswapActivity {
     pub latest: ZswapRates,
-    /// Over the last `AVERAGE_WINDOW`, or whatever is observed so far.
+    /// Over the newest interval of at least `AVERAGE_WINDOW` (longer after a collection gap),
+    /// or over whatever is observed so far in a younger run.
     pub average: ZswapRates,
 }
 

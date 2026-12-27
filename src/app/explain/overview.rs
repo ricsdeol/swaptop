@@ -513,12 +513,13 @@ fn add_zswap_traffic(explanation: &mut Explanation, state: &AppState) {
     for section in &mut explanation.sections {
         if section.heading == CONFUSING_TERMS {
             section.paragraphs.push(format!(
-                "zswap is on, so in and out here are the disk only: pages served by its pool in RAM are not in them, and the verdict does not read them either, because they are cheap.{pool}"
+                "zswap is on, so in and out here count swap device IO only: pages served by its pool in RAM are not in them, and the verdict ignores that pool traffic because those pages are cheap.{pool}"
             ));
         } else if section.heading == SOURCES {
-            section
-                .paragraphs
-                .push("Pool traffic: zswpin and zswpout in /proc/vmstat.".to_string());
+            section.paragraphs.push(
+                "Pool traffic, in pages per second (pg/s): zswpin and zswpout in /proc/vmstat."
+                    .to_string(),
+            );
         }
     }
 }

@@ -314,7 +314,14 @@ fn add_zswap_in_front(sections: &mut Vec<Section>, zswap: &ZswapStatus) {
             ),
         );
     }
-    add_to_section(sections, CONFUSING_TERMS, "With zswap, Used also counts pages that are still in the pool in RAM: the kernel reserves their place on this device without writing them.".to_string());
+    // "Used here is disk space" stops being true with a pool in front of the device.
+    if let Some(used_term) = sections
+        .iter_mut()
+        .find(|section| section.heading == CONFUSING_TERMS)
+        .and_then(|section| section.paragraphs.first_mut())
+    {
+        *used_term = "Used here is swap space reserved on this device, not bytes written to it: with zswap, pages still in the pool in RAM count too, because the kernel reserves their place without writing them.".to_string();
+    }
     add_to_section(sections, WHAT_TO_DO, "If the pool keeps reaching its limit while pages are read back from disk, a larger zswap.max_pool_percent on the kernel command line keeps more of them in RAM, at the cost of RAM for applications.".to_string());
     add_to_section(
         sections,

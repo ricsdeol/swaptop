@@ -36,7 +36,7 @@ Cada linha é um objeto JSON com o campo `type`, nesta ordem:
 | `error` | falha recuperável de uma coleta ou da leitura do tuning | `elapsed_seconds`, `message`; a execução segue, e uma coleta que falhou não gera amostra |
 | `summary` | última linha | `samples`, `collections`, `interrupted`, mínimo, máximo e média de RAM e swap, `worst_verdict`, `max_pressure`, taxas máximas e `top_swap_growth` e `zswap` |
 
-`sample.zswap` traz os ajustes, o uso do pool sobre o limite (`pool_used_percent`), a economia, as taxas do pool em `activity` (`zswpout`, `zswpin` e `zswpwb`; `swap_activity` conta só o disco) e, com root, os contadores do debugfs em `debugfs`. `summary.zswap` traz o pico do pool, o pico do uso sobre o limite e as páginas escritas de volta na janela.
+`sample.zswap` traz os ajustes, o uso do pool sobre o limite (`pool_used_percent`), a economia, as taxas do pool em `activity` (`store_pages_per_sec`, `load_pages_per_sec` e `writeback_pages_per_sec`, em páginas por segundo; `swap_activity` conta só a E/S dos dispositivos de swap) e, com root, os contadores do debugfs em `debugfs`. `summary.zswap` traz o pico do pool, o pico do uso sobre o limite e as páginas escritas de volta na janela.
 
 Os campos de cada linha, com unidade e significado, estão no `swaptop --help`. As regras do contrato:
 
@@ -50,6 +50,8 @@ O `worst_verdict` do summary é o pior nível visto na execução e guarda quand
 ## Exemplo real
 
 Uma amostra (`swaptop report --top 2`) numa máquina com zram cheio na frente de uma partição. O `tuning` do meta foi cortado para os dois primeiros itens, e o usuário e o UUID do disco foram trocados por valores fictícios:
+
+A saída abaixo foi capturada antes dos campos de zswap da #33, então o objeto `zswap` do `sample` está abreviado e o `summary.zswap` não aparece.
 
 ```json
 {"type":"meta","schema_version":1,"swaptop_version":"1.0.0","started_at":"2026-12-21T00:38:57Z","kernel_release":"7.0.0-48-generic","is_root":false,"interval_seconds":1,"duration_seconds":null,"samples_planned":1,"top":2,"tuning":[{"name":"vm.swappiness","current":"15","default":"60","persisted_value":"15","persisted_in":"/etc/sysctl.d/99-swappiness.conf","read_only":false,"range":{"min":0,"max":200}},{"name":"vm.vfs_cache_pressure","current":"100","default":"100","persisted_value":null,"persisted_in":null,"read_only":false,"range":{"min":0,"max":10000}}]}

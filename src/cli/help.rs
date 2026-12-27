@@ -128,9 +128,11 @@ FOR AI AGENTS AND SCRIPTS: swaptop report
                                     activity, debugfs
     zswap.activity                  last_interval and average_10s, each with
                                     store_pages_per_sec, load_pages_per_sec and
-                                    writeback_pages_per_sec (the last one needs
-                                    kernel 6.8); swap_activity counts the disk
-                                    only, these count the pool
+                                    writeback_pages_per_sec (null before kernel
+                                    6.8). average_10s covers the newest interval
+                                    of at least {average_seconds}s (longer after a gap), or
+                                    the seconds seen so far. These count the
+                                    pool, swap_activity the swap devices only
     zswap.debugfs                   root only, null otherwise: pool_limit_hit,
                                     written_back_pages, reject_compress_poor,
                                     reject_alloc_fail, reject_reclaim_fail,

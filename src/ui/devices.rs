@@ -522,10 +522,10 @@ fn holds_text(zswap: &ZswapStatus) -> Option<String> {
 fn traffic_text(activity: &ZswapActivity) -> String {
     let rates = activity.average;
     let written = rates.writeback.map_or(String::new(), |rate| {
-        format!(", {}/s written to disk", health::format_rate(rate))
+        format!(", {} pg/s to disk", health::format_rate(rate))
     });
     format!(
-        "Last 10s: {}/s stored, {}/s read from pool{written}.",
+        "Average: {} pg/s stored, {} pg/s from pool{written}.",
         health::format_rate(rates.store),
         health::format_rate(rates.load),
     )
@@ -909,7 +909,7 @@ mod tests {
                 "zswap: on · zstd · shrinker on · accept back at 90%",
                 "  Pool 43 MiB of 6 GiB max (0.7%).",
                 "  Holds 168 MiB of pages (3.9x), saving 125 MiB.",
-                "  Last 10s: 1.2k/s stored, 40/s read from pool, 0/s written to disk.",
+                "  Average: 1.2k pg/s stored, 40 pg/s from pool, 0 pg/s to disk.",
             ]
         );
     }

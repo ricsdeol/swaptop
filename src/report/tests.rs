@@ -99,6 +99,23 @@ fn meta_comes_first_with_the_tuning_once_it_is_loaded() {
     assert_eq!(meta["samples_planned"], 12);
     assert_eq!(meta["top"], 3);
     assert_eq!(meta["tuning"].as_array().unwrap().len(), 10);
+    for (index, name, current, default) in [
+        (8, "zswap.shrinker_enabled", "Y", "config"),
+        (9, "zswap.accept_threshold_percent", "90", "90"),
+    ] {
+        assert_eq!(
+            meta["tuning"][index],
+            json!({
+                "name": name,
+                "current": current,
+                "default": default,
+                "persisted_value": null,
+                "persisted_in": null,
+                "read_only": true,
+                "range": null,
+            })
+        );
+    }
     assert_eq!(
         meta["tuning"][0],
         json!({
@@ -332,6 +349,22 @@ fn zswap_fields_reach_the_sample_and_the_summary() {
             "max_pool_used_percent": 12.5,
             "written_back_pages": 30,
         })
+    );
+}
+
+#[test]
+fn a_writeback_counter_that_went_backwards_restarts_the_summary_baseline() {
+    let (mut session, started) = session_with(options(1, Some(10), 0));
+    for (second, written_back) in [(0.0, 50), (1.0, 3), (2.0, 10)] {
+        let at = started + seconds(second);
+        collect(&mut session, zswap_snapshot(at, 0, written_back), at);
+    }
+
+    let lines = session.finish(started + seconds(2.0));
+
+    assert_eq!(
+        to_json(&lines[lines.len() - 1])["zswap"]["written_back_pages"],
+        7
     );
 }
 

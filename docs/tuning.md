@@ -16,7 +16,7 @@ A aba Tuning (`4`) lista os ajustes de memória e swap do kernel, mostra o valor
 | `zswap.enabled` | somente leitura | config | Liga o zswap, um cache comprimido em RAM na frente do dispositivo de swap. |
 | `zswap.compressor` | somente leitura | config | Algoritmo de compressão do zswap. |
 | `zswap.max_pool_percent` | somente leitura | 20 | Fatia máxima da RAM que o pool comprimido do zswap pode ocupar. |
-| `zswap.shrinker_enabled` | somente leitura | config | Se o zswap escreve páginas frias do pool no disco antes de o pool encher. |
+| `zswap.shrinker_enabled` | somente leitura | config | Se o zswap escreve páginas frias do pool no dispositivo de swap quando há pressão de memória, antes de o pool atingir o limite. |
 | `zswap.accept_threshold_percent` | somente leitura | 90 | Depois de bater no limite, o zswap só volta a aceitar páginas quando o pool cai para essa fatia do limite. |
 
 As faixas vêm de `Documentation/admin-guide/sysctl/vm.rst` e da documentação do zswap. Algumas são limites do próprio kernel (`vm.swappiness`, `vm.watermark_scale_factor`), outras são limites de sanidade do swaptop, mais estreitos que os do kernel, para barrar um erro de digitação antes de chegar ao `/proc/sys`: o teto de `vm.vfs_cache_pressure` e de `vm.page-cluster`, e a faixa de `vm.min_free_kbytes` (a documentação avisa que abaixo de 1024 KB o sistema fica sujeito a deadlock, e que um valor alto demais causa OOM na hora). Quando o kernel não expõe um ajuste (sem zswap, por exemplo), o valor aparece como `-`.
