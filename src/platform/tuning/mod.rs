@@ -157,7 +157,7 @@ pub enum TunableRejected {
     },
 }
 
-const SWAPPINESS_NOTE_WITH_ZSWAP: &str = "zswap keeps pages compressed in RAM: the kernel docs say values beyond 100 can be considered for in-memory swap.";
+const SWAPPINESS_NOTE_WITH_ZSWAP: &str = "zswap compresses pages in RAM while they fit in its pool; the kernel docs say values beyond 100 can be considered for in-memory swap.";
 
 const TUNABLES: [Tunable; 8] = [
     Tunable {

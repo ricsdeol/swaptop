@@ -495,6 +495,10 @@ fn hibernation_asks_for_a_swap_file_that_fits_the_ram() {
     let advice = only(&state, RuleId::NoSwapUnderPressure);
 
     assert_eq!(advice.headline, "Create a swap file of 16 GiB");
+    assert_eq!(
+        advice.prescription,
+        "Devices tab, key n (root): create a swap file of 16 GiB (type this size, the wizard suggests less)"
+    );
     assert!(
         advice
             .cost

@@ -328,12 +328,16 @@ fn no_swap_under_pressure(state: &AppState, setup: SwapSetup) -> Option<Advice> 
         .snapshot()
         .is_some_and(|snapshot| snapshot.hibernation);
     let suggested = suggest_size(ram, false, None).bytes;
-    let size = format_bytes(if hibernation {
+    let needed = if hibernation {
         suggested.max(ram.next_multiple_of(GIB))
     } else {
         suggested
-    });
+    };
+    let size = format_bytes(needed);
     let mut prescription = format!("Devices tab, key n (root): create a swap file of {size}");
+    if needed > suggested {
+        prescription.push_str(" (type this size, the wizard suggests less)");
+    }
     let mut cost = "Disk space, and a disk is much slower than RAM.".to_string();
     if state.zswap.as_ref().is_some_and(|zswap| !zswap.enabled) {
         prescription = format!("{prescription}; kernel command line: {ZSWAP_ON_CMDLINE}");

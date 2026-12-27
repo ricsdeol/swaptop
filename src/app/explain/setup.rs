@@ -107,16 +107,21 @@ pub(super) fn explain_setup(state: &AppState) -> Explanation {
 }
 
 fn terms(state: &AppState) -> Vec<String> {
-    let has = |zram: bool| {
+    let priorities = |zram: bool| {
         state
             .devices
             .iter()
-            .any(|device| device.active && (device.kind == SwapKind::Zram) == zram)
+            .filter(move |device| device.active && (device.kind == SwapKind::Zram) == zram)
+            .map(|device| device.priority)
     };
+    let zram_above_disk = priorities(true)
+        .max()
+        .zip(priorities(false).max())
+        .is_some_and(|(zram, disk)| zram > disk);
     let mut terms = vec![
         "Priority: the kernel fills the device with the higher priority first, and only then the next. Devices with the same priority take turns.".to_string(),
     ];
-    if has(true) && has(false) {
+    if zram_above_disk {
         terms.push("LRU inversion: once a zram above a disk is full, old pages stay in zram and newer ones go to the slower disk.".to_string());
     }
     terms.push("zswap is a cache in front of a swap device and can write pages out to it. zram is a swap device that lives in RAM.".to_string());
@@ -137,6 +142,24 @@ mod tests {
                 .iter()
                 .any(|term| term.starts_with("LRU"))
         );
+    }
+
+    #[test]
+    fn lru_inversion_needs_the_zram_above_the_disk() {
+        let mut state = make_zram_tuning_state();
+        let mut disk = state.devices[0].clone();
+        disk.kind = SwapKind::Partition;
+        disk.priority = state.devices[0].priority + 1;
+        state.devices.push(disk);
+        let has_term = |state: &AppState| {
+            section(&explain_setup(state), CONFUSING_TERMS)
+                .iter()
+                .any(|term| term.starts_with("LRU"))
+        };
+
+        assert!(!has_term(&state));
+        state.devices[1].priority = state.devices[0].priority - 1;
+        assert!(has_term(&state));
     }
 
     fn section<'a>(explanation: &'a Explanation, heading: &str) -> &'a [String] {
