@@ -142,7 +142,7 @@ collect (a few small files per device).
 | Algorithm | `/sys/block/zramN/comp_algorithm`, the name in `[brackets]` |
 | Max size | `/sys/block/zramN/disksize` |
 | zswap on, compressor, pool limit, shrinker, accept threshold | `/sys/module/zswap/parameters/{enabled,compressor,max_pool_percent,shrinker_enabled,accept_threshold_percent}`; the limit in bytes is `max_pool_percent` of `MemTotal` |
-| zswap pages stored, read and written back | `zswpout` and `zswpin` in `/proc/vmstat`, plus `zswpwb` for writeback (kernel 6.8+, not available on earlier ones); the block shows the average over the newest interval of at least 10s (longer after a collection gap), or over the seconds observed so far |
+| zswap pages stored, read and written back | `zswpout` and `zswpin` in `/proc/vmstat`, plus `zswpwb` for writeback (kernel 6.8+, not available on earlier ones); the block shows rates in pages per second (`pg/s`), averaged over the newest interval of at least 10s (longer after a collection gap), or over the seconds observed so far |
 | zswap pool limit hits and rejected pages (root only) | `/sys/kernel/debug/zswap/{pool_limit_hit,reject_compress_poor,reject_alloc_fail,reject_reclaim_fail}` |
 | zswap pool and what it holds | `Zswap:` and `Zswapped:` in `/proc/meminfo` (kernel 5.19+) |
 
