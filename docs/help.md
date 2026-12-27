@@ -63,7 +63,7 @@ Seções sem conteúdo para aquele elemento são omitidas. O popover cresce até
 
 | Onde | Alvo |
 |------|------|
-| Overview | O painel em foco, marcado com `▸`: RAM, Swap, Verdict, Pressure (PSI) ou Swap activity. `j`/`k` mudam o foco. Na linha compacta o marcador fica no segmento (`PSI` ou `swap in`), e no layout mínimo, que esconde esses dois, o foco pula Pressure e Activity. |
+| Overview | O painel em foco, marcado com `▸`: RAM, Swap, Verdict, Pressure (PSI) ou Swap activity. `j`/`k` mudam o foco. Na linha compacta o marcador fica no segmento (`PSI` ou `swap in`, que com o zswap ligado vira `disk in`), e no layout mínimo, que esconde esses dois, o foco pula Pressure e Activity. |
 | Processes | O processo selecionado. Numa linha de grupo o `i` avisa para abrir o grupo com `→`. |
 | Devices | O device selecionado: zram, partição, swap file, ativo ou não. Explica também a coluna Boot (`fstab ✓`, `zram-gen`, `systemd`, `✗ lost`, `?`). |
 | Tuning | O ajuste selecionado. |

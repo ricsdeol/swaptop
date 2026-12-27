@@ -182,14 +182,28 @@ pub fn render_verdict_line(frame: &mut Frame, area: Rect, state: &AppState) {
 
 /// The pressure and activity boxes collapsed onto one line.
 pub fn render_metrics_line(frame: &mut Frame, area: Rect, state: &AppState) {
-    frame.render_widget(
-        Paragraph::new(metrics_line(&state.health, state.overview_panel)),
-        area,
+    let line = metrics_line(
+        &state.health,
+        state.overview_panel,
+        zswap_enabled(state),
+        usize::from(area.width),
     );
+    frame.render_widget(Paragraph::new(line), area);
+}
+
+fn zswap_enabled(state: &AppState) -> bool {
+    state.zswap.as_ref().is_some_and(|zswap| zswap.enabled)
 }
 
 /// The marker sits in front of the segment of the focused panel: `PSI` or `swap in`.
-fn metrics_line(health: &MemoryHealth, focus: OverviewPanel) -> Line<'static> {
+/// With zswap on, the swap counters only see the disk, so the line says so and adds the
+/// pool's own rates. What does not fit in `width` is left out, major faults first.
+fn metrics_line(
+    health: &MemoryHealth,
+    focus: OverviewPanel,
+    zswap_enabled: bool,
+    width: usize,
+) -> Line<'static> {
     let mut spans = vec![
         focus_marker(focus == OverviewPanel::Pressure),
         Span::styled("PSI ", design::dim()),
@@ -213,7 +227,12 @@ fn metrics_line(health: &MemoryHealth, focus: OverviewPanel) -> Line<'static> {
     }
     spans.push(Span::styled("  ", design::dim()));
     spans.push(focus_marker(focus == OverviewPanel::Activity));
-    spans.push(Span::styled("swap in ", design::dim()));
+    let in_label = if zswap_enabled {
+        "disk in "
+    } else {
+        "swap in "
+    };
+    spans.push(Span::styled(in_label, design::dim()));
     let latest = health.activity.map(|activity| activity.latest);
     spans.push(rate_value(
         latest.map(|rates| rates.swap_in),
@@ -221,10 +240,39 @@ fn metrics_line(health: &MemoryHealth, focus: OverviewPanel) -> Line<'static> {
     ));
     spans.push(Span::styled("  out ", design::dim()));
     spans.push(rate_value(latest.map(|rates| rates.swap_out), None));
-    spans.push(Span::styled(" pg/s   faults ", design::dim()));
-    spans.push(rate_value(latest.map(|rates| rates.major_faults), None));
-    spans.push(Span::styled("/s", design::dim()));
+    let unit = Span::styled(" pg/s", design::dim());
+    let pool = health
+        .zswap
+        .filter(|_| zswap_enabled)
+        .map(|activity| activity.latest);
+    if let Some(pool) = pool {
+        let pool_spans = vec![
+            Span::styled("  pool in ", design::dim()),
+            rate_value(Some(pool.load), None),
+            Span::styled("  out ", design::dim()),
+            rate_value(Some(pool.store), None),
+        ];
+        push_if_fits(&mut spans, pool_spans, width.saturating_sub(unit.width()));
+    }
+    spans.push(unit);
+    let faults = vec![
+        Span::styled("   faults ", design::dim()),
+        rate_value(latest.map(|rates| rates.major_faults), None),
+        Span::styled("/s", design::dim()),
+    ];
+    if zswap_enabled {
+        push_if_fits(&mut spans, faults, width);
+    } else {
+        spans.extend(faults);
+    }
     Line::from(spans)
+}
+
+fn push_if_fits(spans: &mut Vec<Span<'static>>, extra: Vec<Span<'static>>, width: usize) {
+    let used: usize = spans.iter().chain(&extra).map(Span::width).sum();
+    if used <= width {
+        spans.extend(extra);
+    }
 }
 
 fn psi_value(percent: f64, watch: f64, high: f64) -> Span<'static> {
@@ -271,7 +319,7 @@ pub fn render_boxes(frame: &mut Frame, area: Rect, state: &AppState) {
         columns[1],
         &state.health,
         is_focused(state, &[OverviewPanel::Activity]),
-        state.zswap.as_ref().is_some_and(|zswap| zswap.enabled),
+        zswap_enabled(state),
     );
 }
 
@@ -404,15 +452,20 @@ fn render_activity_box(
             None,
         ),
     ];
+    let pool_text = |rate: f64| format!("  pool {} ", format_rate(rate));
+    let pool_width = lines
+        .iter()
+        .filter_map(|(.., pool_rate)| pool_rate.map(|rate| pool_text(rate).len()))
+        .max()
+        .unwrap_or(0);
     for (row, (label, unit, rate, watch, series, pool_rate)) in rows.iter().zip(lines) {
         let mut left = vec![Span::styled(format!(" {label:<13}"), design::dim())];
         let value = rate_value(rate, watch);
         left.push(Span::styled(format!("{:>6}", value.content), value.style));
         left.push(Span::styled(format!(" {unit:<4}  "), design::dim()));
         let left = Line::from(left);
-        let right = pool_rate.map_or_else(Line::default, |rate| {
-            Line::styled(format!("  pool {} ", format_rate(rate)), design::dim())
-        });
+        let pool_figure = pool_rate.map_or_else(String::new, pool_text);
+        let right = Line::styled(format!("{pool_figure:<pool_width$}"), design::dim());
         let fits = left.width() + right.width() + MIN_SPARKLINE_WIDTH <= usize::from(row.width);
         let right = if fits { right } else { Line::default() };
         render_metric_row(frame, *row, left, right, |width| {

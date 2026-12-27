@@ -135,6 +135,9 @@ cell and a full bar means the threshold was reached.
 | 15 to 23 | the verdict line and one line with the PSI and activity figures, chart, summary (one more row under the verdict for the biggest swap-out, from 16) |
 | fewer | the gauges and the verdict line |
 
+With zswap on, that line says `disk in` and `out` for the swap device and adds the pool's
+own rates (`pool in`, `out`). Major faults are the first thing left out when it gets narrow.
+
 ![Overview at 80x24](screenshots/overview-80x24.png)
 
 In a terminal too short for any tab content (40x8) only the badge in the tab bar remains.

@@ -1291,6 +1291,12 @@ mod render_tests {
         assert!(text.contains("in from disk     31 pg/s"), "{text}");
         assert!(text.contains("out to disk       7 pg/s"), "{text}");
         assert_eq!(text.contains("pool 1.2k"), pool_shown, "{text}");
+
+        let compact = text_lines(&state, 80, 24).join("\n");
+        assert!(
+            compact.contains("disk in 31  out 7  pool in 0  out 1.2k pg/s"),
+            "{compact}"
+        );
     }
 
     #[test]
@@ -1581,7 +1587,20 @@ mod render_tests {
 
         assert!(text.contains(" zswap.enabled (read-only) "), "{text}");
         assert!(
-            text.contains("Read-only: set zswap.enabled=<value> on the kernel command line"),
+            text.contains("Read-only: boot with zswap.enabled=<value>"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_longest_zswap_hint_fits_an_80_column_terminal() {
+        let mut state = state_on(Tab::Tuning, Scenario::NoOverlay);
+        state.tuning.selected = crate::platform::TunableId::ALL.len() - 1;
+
+        let text = text_lines(&state, 80, 24).join("\n");
+
+        assert!(
+            text.contains("Read-only: boot with zswap.accept_threshold_percent=<value>"),
             "{text}"
         );
     }

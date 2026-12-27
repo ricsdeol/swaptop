@@ -224,10 +224,7 @@ fn action_line(state: &AppState, tunable: &Tunable) -> Line<'static> {
     }
     if tunable.range.is_none() {
         return Line::styled(
-            format!(
-                "Read-only: set {}=<value> on the kernel command line",
-                tunable.name
-            ),
+            format!("Read-only: boot with {}=<value>", tunable.name),
             design::dim(),
         );
     }
