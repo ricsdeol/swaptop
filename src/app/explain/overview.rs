@@ -286,7 +286,10 @@ pub(super) fn explain_verdict(state: &AppState) -> Explanation {
     }
     Explanation {
         title: "Verdict".to_string(),
-        summary: vec!["A one-line summary of how memory is doing, from three signals: memory pressure, pages read back from swap and how fast swap fills.".to_string()],
+        summary: vec![
+            "A one-line summary of how memory is doing, from three signals: memory pressure, pages read back from swap and how fast swap fills.".to_string(),
+            "Memory pressure (PSI) is the share of time tasks stood still waiting for memory. It is not how much memory is in use.".to_string(),
+        ],
         assessment: Assessment::new(verdict.level, text),
         sections: vec![
             Section::new(
@@ -394,8 +397,8 @@ pub(super) fn explain_pressure(state: &AppState) -> Explanation {
             Section::new(
                 CONFUSING_TERMS,
                 vec![
-                    "some: at least one task was stalled. It can be one background job while everything else ran fine, so it is the early signal.".to_string(),
-                    "full: every non-idle task was stalled at once, so the machine did no useful work. It is the serious one.".to_string(),
+                    "some (the some task row): at least one task was stalled. It can be one background job while everything else ran fine, so it is the early signal.".to_string(),
+                    "full (the all tasks row): every non-idle task was stalled at once, so the machine did no useful work. It is the serious one.".to_string(),
                 ],
             ),
             Section::new(
@@ -445,7 +448,7 @@ pub(super) fn explain_activity(state: &AppState) -> Explanation {
     } else {
         Assessment::ok("Quiet: little or nothing is coming back from swap.")
     };
-    Explanation {
+    let mut explanation = Explanation {
         title: "Swap activity".to_string(),
         summary: vec![format!(
             "Last second: {:.0} pages read back from swap (in), {:.0} written to it (out), {:.0} major faults.",
@@ -495,6 +498,32 @@ pub(super) fn explain_activity(state: &AppState) -> Explanation {
                 vec!["pswpin, pswpout and pgmajfault in /proc/vmstat. The page size comes from the system.".to_string()],
             ),
         ],
+    };
+    if state.zswap.as_ref().is_some_and(|zswap| zswap.enabled) {
+        add_zswap_traffic(&mut explanation, state);
+    }
+    explanation
+}
+
+/// `pswpin` and `pswpout` count swap device IO only, so the pool's traffic is told apart.
+fn add_zswap_traffic(explanation: &mut Explanation, state: &AppState) {
+    let pool = state.health.zswap.map_or(String::new(), |activity| {
+        format!(
+            " In the last second it stored {:.0} pg/s and gave back {:.0} pg/s.",
+            activity.latest.store, activity.latest.load
+        )
+    });
+    for section in &mut explanation.sections {
+        if section.heading == CONFUSING_TERMS {
+            section.paragraphs.push(format!(
+                "zswap is on, so in and out here count swap device IO only: pages served by its pool in RAM are not in them, and the verdict ignores that pool traffic because those pages are cheap.{pool}"
+            ));
+        } else if section.heading == SOURCES {
+            section.paragraphs.push(
+                "Pool traffic, in pages per second (pg/s): zswpin and zswpout in /proc/vmstat."
+                    .to_string(),
+            );
+        }
     }
 }
 

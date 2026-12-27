@@ -1,3 +1,4 @@
+use crate::platform::{ZswapCounters, ZswapStatus};
 use std::io::{self, Write};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -102,7 +103,24 @@ fn meta_comes_first_once_the_tuning_and_the_first_snapshot_are_in() {
     assert_eq!(meta["samples_planned"], 12);
     assert_eq!(meta["top"], 3);
     assert_eq!(meta["swap_setup"], "no_swap");
-    assert_eq!(meta["tuning"].as_array().unwrap().len(), 8);
+    assert_eq!(meta["tuning"].as_array().unwrap().len(), 10);
+    for (index, name, current, default) in [
+        (8, "zswap.shrinker_enabled", "Y", "config"),
+        (9, "zswap.accept_threshold_percent", "90", "90"),
+    ] {
+        assert_eq!(
+            meta["tuning"][index],
+            json!({
+                "name": name,
+                "current": current,
+                "default": default,
+                "persisted_value": null,
+                "persisted_in": null,
+                "read_only": true,
+                "range": null,
+            })
+        );
+    }
     assert_eq!(
         meta["tuning"][0],
         json!({
@@ -267,6 +285,95 @@ fn finish_prints_the_summary_and_marks_an_early_end_as_interrupted() {
     assert_eq!(summary["interrupted"], true);
 }
 
+fn zswap_snapshot(at: Instant, stored_pages: u64, written_back: u64) -> MemSnapshot {
+    MemSnapshot {
+        timestamp: at,
+        zswap: Some(ZswapStatus {
+            enabled: true,
+            compressor: Some("zstd".to_string()),
+            max_pool_percent: Some(20),
+            pool: Some(GIB),
+            stored: Some(3 * GIB),
+            shrinker_enabled: Some(true),
+            accept_threshold_percent: Some(90),
+            pool_limit: Some(8 * GIB),
+            counters: Some(ZswapCounters {
+                stored_pages,
+                loaded_pages: 0,
+                written_back_pages: Some(written_back),
+            }),
+            debugfs: None,
+        }),
+        ..make_snapshot()
+    }
+}
+
+#[test]
+fn zswap_fields_reach_the_sample_and_the_summary() {
+    let (mut session, started) = session_with(options(1, None, 0));
+    session.handle(Action::TuningLoaded(make_tuning_snapshot()), started);
+    collect(&mut session, zswap_snapshot(started, 0, 5), started);
+    let at = started + WARM_UP;
+
+    let mut lines = collect(&mut session, zswap_snapshot(at, 500, 35), at);
+    lines.extend(session.finish(at));
+
+    let sample = to_json(&lines[lines.len() - 2]);
+    assert_eq!(
+        sample["zswap"],
+        json!({
+            "enabled": true,
+            "compressor": "zstd",
+            "max_pool_percent": 20,
+            "pool_bytes": GIB,
+            "stored_bytes": 3 * GIB,
+            "shrinker_enabled": true,
+            "accept_threshold_percent": 90,
+            "pool_limit_bytes": 8 * GIB,
+            "pool_used_percent": 12.5,
+            "ratio": 3.0,
+            "saved_bytes": 2 * GIB,
+            "activity": {
+                "last_interval": {
+                    "store_pages_per_sec": 100.0,
+                    "load_pages_per_sec": 0.0,
+                    "writeback_pages_per_sec": 6.0,
+                },
+                "average_10s": {
+                    "store_pages_per_sec": 100.0,
+                    "load_pages_per_sec": 0.0,
+                    "writeback_pages_per_sec": 6.0,
+                },
+            },
+            "debugfs": null,
+        })
+    );
+    assert_eq!(
+        to_json(&lines[lines.len() - 1])["zswap"],
+        json!({
+            "max_pool_bytes": GIB,
+            "max_pool_used_percent": 12.5,
+            "written_back_pages": 30,
+        })
+    );
+}
+
+#[test]
+fn a_writeback_counter_that_went_backwards_restarts_the_summary_baseline() {
+    let (mut session, started) = session_with(options(1, Some(10), 0));
+    for (second, written_back) in [(0.0, 50), (1.0, 3), (2.0, 10)] {
+        let at = started + seconds(second);
+        collect(&mut session, zswap_snapshot(at, 0, written_back), at);
+    }
+
+    let lines = session.finish(started + seconds(2.0));
+
+    assert_eq!(
+        to_json(&lines[lines.len() - 1])["zswap"]["written_back_pages"],
+        7
+    );
+}
+
 #[test]
 fn finish_after_every_sample_is_not_interrupted() {
     let (mut session, started) = session_with(ReportOptions::default());
@@ -301,6 +408,7 @@ fn finish_before_anything_prints_meta_and_an_empty_summary() {
             "max_swap_in_pages_per_sec": null,
             "max_swap_out_pages_per_sec": null,
             "top_swap_growth": [],
+            "zswap": null,
             "advice": [],
         })
     );

@@ -672,6 +672,7 @@ mod tests {
             max_pool_percent: Some(20),
             pool: Some(1024),
             stored: Some(4096),
+            ..crate::platform::ZswapStatus::default()
         };
         let backend = MockBackend {
             zswap: Some(zswap.clone()),

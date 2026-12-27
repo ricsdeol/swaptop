@@ -143,6 +143,8 @@ impl PlatformProvider for LinuxBackend {
         compressed_swap::read_zswap(
             Path::new(compressed_swap::ZSWAP_PARAMETERS),
             Path::new(compressed_swap::MEMINFO),
+            Path::new(compressed_swap::VMSTAT),
+            Path::new(compressed_swap::ZSWAP_DEBUGFS),
         )
     }
 

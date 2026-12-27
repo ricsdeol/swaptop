@@ -699,11 +699,11 @@ mod render_tests {
 
         let lines = text_lines(&state, 120, 40);
 
-        let (_, psi_title) = line_with(&lines, "Pressure (PSI)");
+        let (_, psi_title) = line_with(&lines, "Pressure (PSI): % of time waiting for memory");
         assert!(psi_title.contains("Swap activity"), "{psi_title}");
-        let (_, some_row) = line_with(&lines, "some ");
+        let (_, some_row) = line_with(&lines, "some task");
         assert!(
-            some_row.contains("18.4%")
+            some_row.contains("18.4% watch")
                 && some_row.contains("60s 9.2%")
                 && some_row.contains("5m 4.6%"),
             "{some_row}"
@@ -712,9 +712,9 @@ mod render_tests {
             some_row.contains("in") && some_row.contains("1.2k pg/s"),
             "{some_row}"
         );
-        let (_, full_row) = line_with(&lines, "full ");
+        let (_, full_row) = line_with(&lines, "all tasks");
         assert!(
-            full_row.contains("6.1%") && full_row.contains("340 pg/s"),
+            full_row.contains("6.1% high") && full_row.contains("340 pg/s"),
             "{full_row}"
         );
         assert!(line_with(&lines, "major faults").1.contains("410 /s"));
@@ -723,6 +723,39 @@ mod render_tests {
             lines[verdict_row + 1].contains("Memory is short. Apps are waiting on swap."),
             "{}",
             lines.join("\n")
+        );
+    }
+
+    #[test]
+    fn a_narrow_pressure_box_keeps_the_labels_and_drops_the_five_minute_average() {
+        let state = state_with_health(Tab::Overview, Some(PSI_SOME_HIGH));
+
+        let lines = text_lines(&state, 80, 40);
+
+        assert!(
+            line_with(&lines, "Pressure (PSI)")
+                .1
+                .contains("Swap activity")
+        );
+        let (_, some_row) = line_with(&lines, "some task");
+        assert!(
+            some_row.contains("18.4% watch")
+                && some_row.contains("60s 9.2%")
+                && !some_row.contains("5m "),
+            "{some_row}"
+        );
+    }
+
+    #[test]
+    fn a_pressure_box_with_no_room_for_the_minute_average_leaves_it_out() {
+        let state = state_with_health(Tab::Overview, Some(PSI_SOME_HIGH));
+
+        let lines = text_lines(&state, 60, 40);
+
+        let (_, some_row) = line_with(&lines, "some task");
+        assert!(
+            some_row.contains("18.4% watch") && !some_row.contains("60s"),
+            "{some_row}"
         );
     }
 
@@ -1190,6 +1223,7 @@ mod render_tests {
             max_pool_percent: Some(20),
             pool: Some(412 * 1024 * 1024),
             stored: Some(GIB),
+            ..ZswapStatus::default()
         });
         state.handle_action(Action::UpdateSnapshot(snapshot));
         state.active_tab = Tab::Devices;
@@ -1257,10 +1291,61 @@ mod render_tests {
             text.contains("Max size 6 GiB (disksize). Incompressible pages: 142 MiB."),
             "{text}"
         );
+        assert!(text.contains("zswap: on · lz4"), "{text}");
+    }
+
+    #[rstest]
+    #[case::wide(120, true)]
+    #[case::narrow(80, false)]
+    fn with_zswap_on_the_activity_box_tells_the_disk_from_the_pool(
+        #[case] width: u16,
+        #[case] pool_shown: bool,
+    ) {
+        let mut state = state_on(Tab::Overview, Scenario::NoOverlay);
+        state.zswap = Some(ZswapStatus {
+            enabled: true,
+            ..ZswapStatus::default()
+        });
+        let start = std::time::Instant::now();
+        for (secs, stored) in [(0, 0), (1, 1200)] {
+            let disk_pages = secs * 31;
+            state.health.push(
+                start + std::time::Duration::from_secs(secs),
+                &crate::platform::KernelMemoryStats {
+                    counters: Some(crate::platform::VmCounters {
+                        swap_in: disk_pages,
+                        swap_out: secs * 7,
+                        major_faults: 0,
+                    }),
+                    ..crate::platform::KernelMemoryStats::default()
+                },
+                state.max_history,
+            );
+            state.health.push_zswap(
+                start + std::time::Duration::from_secs(secs),
+                Some(crate::platform::ZswapCounters {
+                    stored_pages: stored,
+                    loaded_pages: 0,
+                    written_back_pages: None,
+                }),
+            );
+        }
+
+        let text = text_lines(&state, width, 40).join("\n");
+
+        assert!(text.contains("in from disk     31 pg/s"), "{text}");
+        assert!(text.contains("out to disk       7 pg/s"), "{text}");
+        assert_eq!(text.contains("pool 1.2k"), pool_shown, "{text}");
+
+        let compact = text_lines(&state, 80, 24).join("\n");
         assert!(
-            text.contains("zswap: on · compressor lz4 · pool 412 MiB of max 20% RAM · holds 1 GiB"),
-            "{text}"
+            compact.contains("disk in 31  out 7  pool in 0  out 1.2k pg/s"),
+            "{compact}"
         );
+
+        let narrower = text_lines(&state, 60, 24).join("\n");
+        assert!(narrower.contains("disk in 31  out 7 pg/s"), "{narrower}");
+        assert!(!narrower.contains("faults"), "{narrower}");
     }
 
     #[test]
@@ -1320,7 +1405,7 @@ mod render_tests {
         );
         assert!(text.contains("partition · 4 GiB · priority -1"), "{text}");
         assert!(text.contains("Using 1 GiB of 4 GiB, 3 GiB free."), "{text}");
-        assert!(!text.contains("Holds"), "{text}");
+        assert!(!text.contains("Holds 6 GiB"), "{text}");
     }
 
     #[test]
@@ -1551,7 +1636,20 @@ mod render_tests {
 
         assert!(text.contains(" zswap.enabled (read-only) "), "{text}");
         assert!(
-            text.contains("Read-only: set zswap.enabled=<value> on the kernel command line"),
+            text.contains("Read-only: boot with zswap.enabled=<value>"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_longest_zswap_hint_fits_an_80_column_terminal() {
+        let mut state = state_on(Tab::Tuning, Scenario::NoOverlay);
+        state.tuning.selected = crate::platform::TunableId::ALL.len() - 1;
+
+        let text = text_lines(&state, 80, 24).join("\n");
+
+        assert!(
+            text.contains("Read-only: boot with zswap.accept_threshold_percent=<value>"),
             "{text}"
         );
     }
@@ -1655,9 +1753,7 @@ mod render_tests {
         state.zswap = Some(crate::platform::ZswapStatus {
             enabled: true,
             compressor: None,
-            max_pool_percent: None,
-            pool: None,
-            stored: None,
+            ..Default::default()
         });
         state.handle_action(Action::TuningLoaded(
             crate::app::test_helpers::make_tuning_snapshot_with(TunableId::Swappiness, "60"),
@@ -2273,6 +2369,7 @@ mod render_tests {
             max_pool_percent: Some(20),
             pool: None,
             stored: None,
+            ..ZswapStatus::default()
         });
         state.handle_action(Action::UpdateSnapshot(snapshot));
         state.overlay = Overlay::Explain {

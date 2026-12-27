@@ -36,6 +36,7 @@ fn zswap(enabled: bool) -> Option<ZswapStatus> {
         max_pool_percent: Some(20),
         pool: None,
         stored: None,
+        ..ZswapStatus::default()
     })
 }
 

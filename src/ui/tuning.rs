@@ -32,7 +32,7 @@ const BOOT_WARNING_HEIGHT: u16 = 1;
 const SUGGESTION_HEIGHT: u16 = 1;
 /// The borders of the swap setup block.
 const SETUP_BORDERS: u16 = 2;
-const SETTING_WIDTH: u16 = 26;
+const SETTING_WIDTH: u16 = 30;
 const VALUE_WIDTH: u16 = 9;
 const COLUMN_SPACING: u16 = 2;
 /// Borders, the selection marker, three fixed columns and the spacing between the four columns.
@@ -402,10 +402,7 @@ fn action_line(state: &AppState, tunable: &Tunable) -> Line<'static> {
     }
     if tunable.range.is_none() {
         return Line::styled(
-            format!(
-                "Read-only: set {}=<value> on the kernel command line",
-                tunable.name
-            ),
+            format!("Read-only: boot with {}=<value>", tunable.name),
             design::dim(),
         );
     }

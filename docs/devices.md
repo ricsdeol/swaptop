@@ -95,10 +95,24 @@ gets a warning as the first lines of the block:
 A device that has a boot origin says so under its facts: `In /etc/fstab: <the line>`,
 `Created at boot by zram-generator.` or `Started at boot by <unit>.`
 
-When the zswap module exists, the last line of the block is its state, for every
-device: `zswap: on · compressor lz4 · pool 412 MiB of max 20% RAM · holds 1.3 GiB`.
-When it is off only the compressor and the pool limit are shown. Without the module
-the line is absent.
+When the zswap module exists, the block ends with its state, the same for every
+device. With zswap off it is one line, `zswap: off · lzo · max pool 20% RAM`. With it
+on it is a short block:
+
+```
+zswap: on · zstd · shrinker on · accept back at 90%
+  Pool 43 MiB of 6 GiB max (0.7%).
+  Holds 168 MiB of pages (3.9x), saving 125 MiB.
+  Average: 1.2k pg/s stored, 40 pg/s from pool, 0 pg/s to disk.
+  Since boot: pool limit hit 0 times, 0 pages rejected.
+```
+
+The last line needs root and debugfs. A figure the kernel does not give is left out.
+Without the module nothing is shown.
+
+On the Overview, with zswap on, the swap activity box names its rows `in from disk` and
+`out to disk` (`pswpin` and `pswpout` count swap device IO only) and adds the pool's own
+rate (`pool 1.2k`) when the box is wide enough. The verdict still reads the disk only.
 
 The block needs at least 3 rows of room under the table and is cut to what fits
 before that, so it never pushes the table. On 80x24 it is shown, on 40x8 the whole
@@ -117,7 +131,7 @@ the figures, so on a narrow terminal the percentage is cut first and the warning
 
 ## Where the figures come from
 
-All of it is readable without root, and a missing or unparsable file leaves the
+All of it is readable without root, except the zswap debugfs counters, and a missing or unparsable file leaves the
 figure out instead of failing the collection. The zram files are read on every
 collect (a few small files per device).
 
@@ -127,7 +141,9 @@ collect (a few small files per device).
 | Incompressible pages | `mm_stat` field 8 (`huge_pages`, when present) times the page size |
 | Algorithm | `/sys/block/zramN/comp_algorithm`, the name in `[brackets]` |
 | Max size | `/sys/block/zramN/disksize` |
-| zswap on, compressor, pool limit | `/sys/module/zswap/parameters/{enabled,compressor,max_pool_percent}` |
+| zswap on, compressor, pool limit, shrinker, accept threshold | `/sys/module/zswap/parameters/{enabled,compressor,max_pool_percent,shrinker_enabled,accept_threshold_percent}`; the limit in bytes is `max_pool_percent` of `MemTotal` |
+| zswap pages stored, read and written back | `zswpout` and `zswpin` in `/proc/vmstat`, plus `zswpwb` for writeback (kernel 6.8+, not available on earlier ones); the block shows rates in pages per second (`pg/s`), averaged over the newest interval of at least 10s (longer after a collection gap), or over the seconds observed so far |
+| zswap pool limit hits and rejected pages (root only) | `/sys/kernel/debug/zswap/{pool_limit_hit,reject_compress_poor,reject_alloc_fail,reject_reclaim_fail}` |
 | zswap pool and what it holds | `Zswap:` and `Zswapped:` in `/proc/meminfo` (kernel 5.19+) |
 
 The Used column and the stored size can differ: Used counts swap slots from

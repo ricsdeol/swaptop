@@ -101,10 +101,12 @@ compares against:
 
 ## Pressure (PSI)
 
-`/proc/pressure/memory`, read every second: `some` is the share of time at least one task
-stalled waiting for memory, `full` the share of time every non-idle task stalled at once.
-Each row shows the 10-second average (coloured by the same thresholds as the verdict),
-a sparkline of that average, and the 60-second and 5-minute averages.
+`/proc/pressure/memory`, read every second. The `some task` row is the kernel's `some`: the
+share of time at least one task stalled waiting for memory. The `all tasks` row is `full`:
+the share of time every non-idle task stalled at once. Each row shows the 10-second average
+and its level (`ok`, `watch` or `high`, by the same thresholds as the verdict), a sparkline
+of that average, and the 60-second and 5-minute averages. A narrow box drops the 5-minute
+one, and a narrower one drops both.
 
 The kernel needs 4.20+ with `CONFIG_PSI`, and some distributions boot with `psi=0`. Without
 the file the box says `PSI unavailable` and the verdict falls back to the swap activity.
@@ -134,6 +136,10 @@ cell and a full bar means the threshold was reached.
 | 24 or more | verdict box, the two boxes, chart, summary (one more row, in the box, for the biggest swap-out, taken from the chart at 24) |
 | 15 to 23 | the verdict line and one line with the PSI and activity figures, chart, summary (one more row under the verdict for the biggest swap-out, from 16) |
 | fewer | the gauges and the verdict line |
+
+With zswap on, that line says `disk in` and `out` for the swap device and adds the pool's
+own rates (`pool in`, `out`) once there are two samples of them. When the line gets narrow,
+major faults are left out first, then the pool rates.
 
 ![Overview at 80x24](screenshots/overview-80x24.png)
 

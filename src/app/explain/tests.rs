@@ -9,7 +9,7 @@ use crate::platform::TunableId;
 use crate::platform::{BootOrigin, BootOrigins};
 use crate::platform::{
     CompressedSwap, MemoryPressure, PressureAverages, ProcessRow, SwapDevice, SwapInfo, SwapKind,
-    ZswapStatus,
+    ZswapCounters, ZswapStatus,
 };
 use rstest::rstest;
 
@@ -52,6 +52,7 @@ pub(crate) fn zram_state() -> AppState {
         max_pool_percent: Some(20),
         pool: None,
         stored: None,
+        ..ZswapStatus::default()
     });
     state.handle_action(Action::UpdateSnapshot(snapshot));
     state
@@ -215,6 +216,7 @@ fn a_zram_zswap_that_is_on_is_said_to_leave_the_figures_alone() {
         max_pool_percent: Some(20),
         pool: Some(MIB),
         stored: Some(2 * MIB),
+        ..ZswapStatus::default()
     });
 
     let explanation = explain(
@@ -227,6 +229,45 @@ fn a_zram_zswap_that_is_on_is_said_to_leave_the_figures_alone() {
     assert_eq!(
         section(&explanation, CONFUSING_TERMS)[2],
         "zswap is on, compressor zstd, pool of at most 20% of RAM. It is a different mechanism from zram: a compressed cache in front of disk swap. With zram active the two are normally not combined, because zswap would compress pages a second time."
+    );
+}
+
+#[test]
+fn a_disk_behind_zswap_says_what_comes_before_it() {
+    let mut state = zram_state();
+    state.zswap = Some(ZswapStatus {
+        enabled: true,
+        counters: Some(ZswapCounters {
+            stored_pages: 100,
+            loaded_pages: 10,
+            written_back_pages: Some(7),
+        }),
+        ..ZswapStatus::default()
+    });
+
+    let explanation = explain(
+        &state,
+        &ExplainTarget::Device {
+            path: "/dev/nvme0n1p1".into(),
+        },
+    );
+
+    assert_eq!(
+        section(&explanation, WHAT_IT_IS)[1],
+        "zswap is on and sits in front of this device: a page swapped out goes to a compressed pool in RAM first, and reaches the disk when the pool refuses it or writes it back."
+    );
+    assert!(section(&explanation, RIGHT_NOW).contains(
+        &"zswap has written 7 pages back from its pool to swap since boot, counting every swap device."
+            .to_string()
+    ));
+    assert_eq!(
+        section(&explanation, CONFUSING_TERMS)[0],
+        "Used here is swap space reserved on this device, not bytes written to it: with zswap, pages still in the pool in RAM count too, because the kernel reserves their place without writing them."
+    );
+    assert!(
+        section(&explanation, WHAT_TO_DO)
+            .iter()
+            .any(|paragraph| paragraph.contains("zswap.max_pool_percent"))
     );
 }
 
@@ -621,6 +662,25 @@ fn the_verdict_panel_keeps_the_level_and_gives_the_thresholds_of_verdict_rs(
     assert_eq!(
         section(&explanation, HOW_IT_ADDS_UP)[0],
         "It turns to watch at swap-in of 10 pg/s or PSI some of 5%, and to high at PSI some of 20%, PSI full of 5%, or swap filling within 10 min."
+    );
+}
+
+#[test]
+fn the_verdict_panel_defines_psi() {
+    let state = state_with(
+        None,
+        None,
+        verdict(PressureLevel::Ok, VerdictKind::NoSwapInUse),
+    );
+
+    let explanation = panel(&state, OverviewPanel::Verdict);
+
+    assert_eq!(
+        explanation.summary,
+        [
+            "A one-line summary of how memory is doing, from three signals: memory pressure, pages read back from swap and how fast swap fills.",
+            "Memory pressure (PSI) is the share of time tasks stood still waiting for memory. It is not how much memory is in use.",
+        ]
     );
 }
 

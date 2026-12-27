@@ -646,6 +646,11 @@ pub(crate) mod test_helpers {
                 ),
                 (TunableId::ZswapCompressor, reading(Some("zstd"), None)),
                 (TunableId::ZswapMaxPoolPercent, reading(Some("20"), None)),
+                (TunableId::ZswapShrinkerEnabled, reading(Some("Y"), None)),
+                (
+                    TunableId::ZswapAcceptThresholdPercent,
+                    reading(Some("90"), None),
+                ),
             ]
             .into(),
         )
