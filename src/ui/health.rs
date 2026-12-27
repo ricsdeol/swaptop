@@ -34,6 +34,9 @@ const VERDICT_TEXT_INDENT: u16 = 3;
 
 const NO_RATE: &str = "--";
 
+/// The pool figure of the activity box only shows while the sparkline keeps this width.
+const MIN_SPARKLINE_WIDTH: usize = 4;
+
 pub(super) fn symbol(level: PressureLevel) -> &'static str {
     match level {
         PressureLevel::Ok => "✓",
@@ -179,14 +182,28 @@ pub fn render_verdict_line(frame: &mut Frame, area: Rect, state: &AppState) {
 
 /// The pressure and activity boxes collapsed onto one line.
 pub fn render_metrics_line(frame: &mut Frame, area: Rect, state: &AppState) {
-    frame.render_widget(
-        Paragraph::new(metrics_line(&state.health, state.overview_panel)),
-        area,
+    let line = metrics_line(
+        &state.health,
+        state.overview_panel,
+        zswap_enabled(state),
+        usize::from(area.width),
     );
+    frame.render_widget(Paragraph::new(line), area);
+}
+
+fn zswap_enabled(state: &AppState) -> bool {
+    state.zswap.as_ref().is_some_and(|zswap| zswap.enabled)
 }
 
 /// The marker sits in front of the segment of the focused panel: `PSI` or `swap in`.
-fn metrics_line(health: &MemoryHealth, focus: OverviewPanel) -> Line<'static> {
+/// With zswap on, the swap counters only see the disk, so the line says so and adds the
+/// pool's own rates. What does not fit in `width` is left out, major faults first.
+fn metrics_line(
+    health: &MemoryHealth,
+    focus: OverviewPanel,
+    zswap_enabled: bool,
+    width: usize,
+) -> Line<'static> {
     let mut spans = vec![
         focus_marker(focus == OverviewPanel::Pressure),
         Span::styled("PSI ", design::dim()),
@@ -210,7 +227,12 @@ fn metrics_line(health: &MemoryHealth, focus: OverviewPanel) -> Line<'static> {
     }
     spans.push(Span::styled("  ", design::dim()));
     spans.push(focus_marker(focus == OverviewPanel::Activity));
-    spans.push(Span::styled("swap in ", design::dim()));
+    let in_label = if zswap_enabled {
+        "disk in "
+    } else {
+        "swap in "
+    };
+    spans.push(Span::styled(in_label, design::dim()));
     let latest = health.activity.map(|activity| activity.latest);
     spans.push(rate_value(
         latest.map(|rates| rates.swap_in),
@@ -218,10 +240,43 @@ fn metrics_line(health: &MemoryHealth, focus: OverviewPanel) -> Line<'static> {
     ));
     spans.push(Span::styled("  out ", design::dim()));
     spans.push(rate_value(latest.map(|rates| rates.swap_out), None));
-    spans.push(Span::styled(" pg/s   faults ", design::dim()));
-    spans.push(rate_value(latest.map(|rates| rates.major_faults), None));
-    spans.push(Span::styled("/s", design::dim()));
+    let unit = Span::styled(" pg/s", design::dim());
+    let mut pool_left_out = false;
+    let pool = health
+        .zswap
+        .filter(|_| zswap_enabled)
+        .map(|activity| activity.latest);
+    if let Some(pool) = pool {
+        let pool_spans = vec![
+            Span::styled("  pool in ", design::dim()),
+            rate_value(Some(pool.load), None),
+            Span::styled("  out ", design::dim()),
+            rate_value(Some(pool.store), None),
+        ];
+        pool_left_out = !push_if_fits(&mut spans, pool_spans, width.saturating_sub(unit.width()));
+    }
+    spans.push(unit);
+    let faults = vec![
+        Span::styled("   faults ", design::dim()),
+        rate_value(latest.map(|rates| rates.major_faults), None),
+        Span::styled("/s", design::dim()),
+    ];
+    if !zswap_enabled {
+        spans.extend(faults);
+    } else if !pool_left_out {
+        push_if_fits(&mut spans, faults, width);
+    }
     Line::from(spans)
+}
+
+/// Whether `extra` fitted in `width` and was appended.
+fn push_if_fits(spans: &mut Vec<Span<'static>>, extra: Vec<Span<'static>>, width: usize) -> bool {
+    let used: usize = spans.iter().chain(&extra).map(Span::width).sum();
+    let fits = used <= width;
+    if fits {
+        spans.extend(extra);
+    }
+    fits
 }
 
 fn psi_value(percent: f64, watch: f64, high: f64) -> Span<'static> {
@@ -244,7 +299,7 @@ fn rate_value(rate: Option<f64>, watch: Option<f64>) -> Span<'static> {
 }
 
 /// Pages per second, with a `k` above a thousand.
-fn format_rate(rate: f64) -> String {
+pub(super) fn format_rate(rate: f64) -> String {
     if rate >= 1000.0 {
         format!("{:.1}k", rate / 1000.0)
     } else {
@@ -268,6 +323,7 @@ pub fn render_boxes(frame: &mut Frame, area: Rect, state: &AppState) {
         columns[1],
         &state.health,
         is_focused(state, &[OverviewPanel::Activity]),
+        zswap_enabled(state),
     );
 }
 
@@ -350,27 +406,46 @@ fn render_pressure_row(
     });
 }
 
-fn render_activity_box(frame: &mut Frame, area: Rect, health: &MemoryHealth, focused: bool) {
+/// With zswap on, `pswpin` and `pswpout` leave out the traffic of the pool, so `in` and
+/// `out` say they are the disk side and the pool's own rate follows.
+fn render_activity_box(
+    frame: &mut Frame,
+    area: Rect,
+    health: &MemoryHealth,
+    focused: bool,
+    zswap_enabled: bool,
+) {
     let block = titled_box("Swap activity", focused);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
     let rows = row_areas(inner, 3);
     let latest = health.activity.as_ref().map(|activity| activity.latest);
+    let pool = health
+        .zswap
+        .filter(|_| zswap_enabled)
+        .map(|activity| activity.latest);
+    let (in_label, out_label) = if zswap_enabled {
+        ("in from disk", "out to disk")
+    } else {
+        ("in", "out")
+    };
     let lines = [
         (
-            "in",
+            in_label,
             "pg/s",
             latest.map(|rates| rates.swap_in),
             Some(SWAP_IN_WATCH_PAGES_PER_SEC),
             &health.swap_in,
+            pool.map(|rates| rates.load),
         ),
         (
-            "out",
+            out_label,
             "pg/s",
             latest.map(|rates| rates.swap_out),
             None,
             &health.swap_out,
+            pool.map(|rates| rates.store),
         ),
         (
             "major faults",
@@ -378,14 +453,26 @@ fn render_activity_box(frame: &mut Frame, area: Rect, health: &MemoryHealth, foc
             latest.map(|rates| rates.major_faults),
             None,
             &health.major_faults,
+            None,
         ),
     ];
-    for (row, (label, unit, rate, watch, series)) in rows.iter().zip(lines) {
+    let pool_text = |rate: f64| format!("  pool {} ", format_rate(rate));
+    let pool_width = lines
+        .iter()
+        .filter_map(|(.., pool_rate)| pool_rate.map(|rate| pool_text(rate).len()))
+        .max()
+        .unwrap_or(0);
+    for (row, (label, unit, rate, watch, series, pool_rate)) in rows.iter().zip(lines) {
         let mut left = vec![Span::styled(format!(" {label:<13}"), design::dim())];
         let value = rate_value(rate, watch);
         left.push(Span::styled(format!("{:>6}", value.content), value.style));
         left.push(Span::styled(format!(" {unit:<4}  "), design::dim()));
-        render_metric_row(frame, *row, Line::from(left), Line::default(), |width| {
+        let left = Line::from(left);
+        let pool_figure = pool_rate.map_or_else(String::new, pool_text);
+        let right = Line::styled(format!("{pool_figure:<pool_width$}"), design::dim());
+        let fits = left.width() + right.width() + MIN_SPARKLINE_WIDTH <= usize::from(row.width);
+        let right = if fits { right } else { Line::default() };
+        render_metric_row(frame, *row, left, right, |width| {
             sparkline_values(series, width, 1.0, RATE_SPARKLINE_FLOOR)
         });
     }

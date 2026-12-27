@@ -82,8 +82,44 @@ impl CompressedSwap {
     }
 }
 
+/// Page counters of zswap from `/proc/vmstat`, since boot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZswapCounters {
+    /// `zswpout`: pages stored in the pool.
+    pub stored_pages: u64,
+    /// `zswpin`: pages read back from the pool.
+    pub loaded_pages: u64,
+    /// `zswpwb`: pages the pool wrote back to the swap device. Kernel 6.8+.
+    pub written_back_pages: Option<u64>,
+}
+
+/// `/sys/kernel/debug/zswap`, readable by root only.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ZswapDebugStats {
+    pub pool_limit_hit: Option<u64>,
+    pub written_back_pages: Option<u64>,
+    pub reject_compress_poor: Option<u64>,
+    pub reject_alloc_fail: Option<u64>,
+    pub reject_reclaim_fail: Option<u64>,
+    pub stored_incompressible_pages: Option<u64>,
+}
+
+impl ZswapDebugStats {
+    /// The sum of the `reject_*` counters the kernel gave, `None` when it gave none.
+    pub fn rejected_pages(&self) -> Option<u64> {
+        [
+            self.reject_compress_poor,
+            self.reject_alloc_fail,
+            self.reject_reclaim_fail,
+        ]
+        .into_iter()
+        .flatten()
+        .reduce(u64::saturating_add)
+    }
+}
+
 /// The zswap module's settings and what its pool holds. Missing values stay `None`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ZswapStatus {
     pub enabled: bool,
     pub compressor: Option<String>,
@@ -92,6 +128,36 @@ pub struct ZswapStatus {
     pub pool: Option<u64>,
     /// Uncompressed size of the pages the pool holds.
     pub stored: Option<u64>,
+    pub shrinker_enabled: Option<bool>,
+    pub accept_threshold_percent: Option<u8>,
+    /// `max_pool_percent` of `MemTotal`.
+    pub pool_limit: Option<u64>,
+    pub counters: Option<ZswapCounters>,
+    pub debugfs: Option<ZswapDebugStats>,
+}
+
+impl ZswapStatus {
+    pub fn pool_used_percent(&self) -> Option<f64> {
+        let limit = self.pool_limit.filter(|limit| *limit > 0)?;
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a percentage with two decimals does not need the low bits"
+        )]
+        self.pool.map(|pool| pool as f64 / limit as f64 * 100.0)
+    }
+
+    pub fn ratio(&self) -> Option<f64> {
+        let pool = self.pool.filter(|pool| *pool > 0)?;
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "the ratio is shown with one decimal"
+        )]
+        self.stored.map(|stored| stored as f64 / pool as f64)
+    }
+
+    pub fn saved(&self) -> Option<u64> {
+        Some(self.stored?.saturating_sub(self.pool?))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -4,11 +4,13 @@
 
 use std::path::Path;
 
-use crate::platform::{CompressedSwap, ZswapStatus};
+use crate::platform::{CompressedSwap, ZswapCounters, ZswapDebugStats, ZswapStatus};
 
 pub(super) const SYS_BLOCK: &str = "/sys/block";
 pub(super) const ZSWAP_PARAMETERS: &str = "/sys/module/zswap/parameters";
 pub(super) const MEMINFO: &str = "/proc/meminfo";
+pub(super) const VMSTAT: &str = "/proc/vmstat";
+pub(super) const ZSWAP_DEBUGFS: &str = "/sys/kernel/debug/zswap";
 
 /// The first three `mm_stat` fields plus `huge_pages`, which older kernels do not have.
 #[derive(Debug, PartialEq, Eq)]
@@ -37,14 +39,63 @@ pub(super) fn read_zram(
     })
 }
 
-pub(super) fn read_zswap(parameters: &Path, meminfo: &Path) -> Option<ZswapStatus> {
-    let enabled = read_text(&parameters.join("enabled"))?;
-    parse_zswap(
-        &enabled,
-        read_text(&parameters.join("compressor")).as_deref(),
-        read_text(&parameters.join("max_pool_percent")).as_deref(),
+pub(super) fn read_zswap(
+    parameters: &Path,
+    meminfo: &Path,
+    vmstat: &Path,
+    debugfs: &Path,
+) -> Option<ZswapStatus> {
+    let parameter = |name: &str| read_text(&parameters.join(name));
+    let mut status = parse_zswap(
+        &parameter("enabled")?,
+        parameter("compressor").as_deref(),
+        parameter("max_pool_percent").as_deref(),
         &read_text(meminfo).unwrap_or_default(),
-    )
+    )?;
+    status.shrinker_enabled = parameter("shrinker_enabled").and_then(|text| parse_flag(&text));
+    status.accept_threshold_percent =
+        parameter("accept_threshold_percent").and_then(|text| text.trim().parse().ok());
+    status.counters = read_text(vmstat).and_then(|text| parse_zswap_counters(&text));
+    status.debugfs = read_debugfs(debugfs);
+    Some(status)
+}
+
+/// `None` when not one counter could be read: no root, or debugfs is not mounted.
+fn read_debugfs(directory: &Path) -> Option<ZswapDebugStats> {
+    let counter =
+        |name: &str| read_text(&directory.join(name)).and_then(|text| text.trim().parse().ok());
+    let stats = ZswapDebugStats {
+        pool_limit_hit: counter("pool_limit_hit"),
+        written_back_pages: counter("written_back_pages"),
+        reject_compress_poor: counter("reject_compress_poor"),
+        reject_alloc_fail: counter("reject_alloc_fail"),
+        reject_reclaim_fail: counter("reject_reclaim_fail"),
+        stored_incompressible_pages: counter("stored_incompressible_pages"),
+    };
+    (stats != ZswapDebugStats::default()).then_some(stats)
+}
+
+/// `zswpin` and `zswpout` are required; `zswpwb` only exists from kernel 6.8.
+fn parse_zswap_counters(vmstat: &str) -> Option<ZswapCounters> {
+    let counter = |name: &str| {
+        vmstat.lines().find_map(|line| {
+            let (key, value) = line.split_once(' ')?;
+            (key == name).then(|| value.trim().parse::<u64>().ok())?
+        })
+    };
+    Some(ZswapCounters {
+        stored_pages: counter("zswpout")?,
+        loaded_pages: counter("zswpin")?,
+        written_back_pages: counter("zswpwb"),
+    })
+}
+
+fn parse_flag(content: &str) -> Option<bool> {
+    match content.trim() {
+        "Y" | "y" | "1" => Some(true),
+        "N" | "n" | "0" => Some(false),
+        _ => None,
+    }
 }
 
 fn read_text(path: &Path) -> Option<String> {
@@ -80,20 +131,22 @@ fn parse_zswap(
     max_pool_percent: Option<&str>,
     meminfo: &str,
 ) -> Option<ZswapStatus> {
-    let enabled = match enabled.trim() {
-        "Y" | "y" | "1" => true,
-        "N" | "n" | "0" => false,
-        _ => return None,
-    };
+    let enabled = parse_flag(enabled)?;
+    let max_pool_percent: Option<u8> = max_pool_percent.and_then(|text| text.trim().parse().ok());
+    let pool_limit = meminfo_bytes(meminfo, "MemTotal")
+        .zip(max_pool_percent)
+        .and_then(|(total, percent)| Some(total.checked_mul(u64::from(percent))? / 100));
     Some(ZswapStatus {
         enabled,
         compressor: compressor
             .map(str::trim)
             .filter(|name| !name.is_empty())
             .map(str::to_string),
-        max_pool_percent: max_pool_percent.and_then(|text| text.trim().parse().ok()),
+        max_pool_percent,
         pool: meminfo_bytes(meminfo, "Zswap"),
         stored: meminfo_bytes(meminfo, "Zswapped"),
+        pool_limit,
+        ..ZswapStatus::default()
     })
 }
 
@@ -172,6 +225,8 @@ mod tests {
                 max_pool_percent: Some(20),
                 pool: Some(412 * 1024),
                 stored: Some(1300 * 1024),
+                pool_limit: Some(16_000_000 * 1024 / 5),
+                ..ZswapStatus::default()
             })
         );
     }
@@ -186,6 +241,7 @@ mod tests {
                 max_pool_percent: None,
                 pool: None,
                 stored: None,
+                ..ZswapStatus::default()
             })
         );
     }
@@ -256,7 +312,9 @@ mod tests {
         let parameters = TempDir::new();
         let meminfo = parameters.join("meminfo");
 
-        assert_eq!(read_zswap(&parameters.join("absent"), &meminfo), None);
+        let absent = parameters.join("absent");
+
+        assert_eq!(read_zswap(&absent, &meminfo, &absent, &absent), None);
     }
 
     #[test]
@@ -267,10 +325,75 @@ mod tests {
         write(directory.path(), "max_pool_percent", "25\n");
         write(directory.path(), "meminfo", MEMINFO_TEXT);
 
-        let status = read_zswap(directory.path(), &directory.join("meminfo")).unwrap();
+        write(directory.path(), "shrinker_enabled", "Y\n");
+        write(directory.path(), "accept_threshold_percent", "90\n");
+        write(
+            directory.path(),
+            "vmstat",
+            "zswpin 844\nzswpout 43930\nzswpwb 7\n",
+        );
+        write(directory.path(), "pool_limit_hit", "2\n");
+        write(directory.path(), "reject_compress_poor", "5\n");
+        write(directory.path(), "reject_alloc_fail", "1\n");
+
+        let status = read_zswap(
+            directory.path(),
+            &directory.join("meminfo"),
+            &directory.join("vmstat"),
+            directory.path(),
+        )
+        .unwrap();
 
         assert_eq!(status.compressor.as_deref(), Some("zstd"));
         assert_eq!(status.max_pool_percent, Some(25));
         assert_eq!(status.pool, Some(412 * 1024));
+        assert_eq!(status.shrinker_enabled, Some(true));
+        assert_eq!(status.accept_threshold_percent, Some(90));
+        assert_eq!(
+            status.counters,
+            Some(ZswapCounters {
+                stored_pages: 43_930,
+                loaded_pages: 844,
+                written_back_pages: Some(7),
+            })
+        );
+        let debugfs = status.debugfs.unwrap();
+        assert_eq!(debugfs.pool_limit_hit, Some(2));
+        assert_eq!(debugfs.written_back_pages, None);
+        assert_eq!(debugfs.rejected_pages(), Some(6));
+    }
+
+    #[test]
+    fn without_the_optional_files_the_new_figures_stay_unknown() {
+        let directory = TempDir::new();
+        write(directory.path(), "enabled", "Y\n");
+        let absent = directory.join("absent");
+
+        let status = read_zswap(directory.path(), &absent, &absent, &absent).unwrap();
+
+        assert_eq!(status.shrinker_enabled, None);
+        assert_eq!(status.accept_threshold_percent, None);
+        assert_eq!(status.pool_limit, None);
+        assert_eq!(status.counters, None);
+        assert_eq!(status.debugfs, None);
+    }
+
+    #[rstest]
+    #[case::before_6_8("zswpin 1\nzswpout 2\n", Some((2, 1, None)))]
+    #[case::no_zswap_counters("pswpin 1\npswpout 2\n", None)]
+    #[case::not_a_number("zswpin x\nzswpout 2\n", None)]
+    fn zswap_counters_need_stores_and_loads_but_not_writeback(
+        #[case] vmstat: &str,
+        #[case] expected: Option<(u64, u64, Option<u64>)>,
+    ) {
+        let counters = parse_zswap_counters(vmstat).map(|counters| {
+            (
+                counters.stored_pages,
+                counters.loaded_pages,
+                counters.written_back_pages,
+            )
+        });
+
+        assert_eq!(counters, expected);
     }
 }

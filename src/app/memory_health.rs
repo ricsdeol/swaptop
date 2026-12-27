@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use crate::platform::{KernelMemoryStats, MemoryPressure, VmCounters};
+use crate::platform::{KernelMemoryStats, MemoryPressure, VmCounters, ZswapCounters};
 
 /// Window of the swap-in and swap-out averages the verdict reads.
 pub const AVERAGE_WINDOW: Duration = Duration::from_secs(10);
@@ -54,6 +54,51 @@ pub struct SwapActivity {
     pub page_size: u64,
 }
 
+/// zswap page counters turned into rates, in pages per second.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ZswapRates {
+    pub store: f64,
+    pub load: f64,
+    /// `None` before kernel 6.8.
+    pub writeback: Option<f64>,
+}
+
+impl ZswapRates {
+    fn between(
+        previous: &ZswapCounters,
+        current: &ZswapCounters,
+        elapsed: Duration,
+    ) -> Option<Self> {
+        let elapsed_secs = elapsed.as_secs_f64();
+        if elapsed_secs <= 0.0 {
+            return None;
+        }
+        let rate = |previous: u64, current: u64| {
+            current
+                .checked_sub(previous)
+                .map(|delta| delta as f64 / elapsed_secs)
+        };
+        let writeback = match (previous.written_back_pages, current.written_back_pages) {
+            (Some(previous), Some(current)) => Some(rate(previous, current)?),
+            _ => None,
+        };
+        Some(Self {
+            store: rate(previous.stored_pages, current.stored_pages)?,
+            load: rate(previous.loaded_pages, current.loaded_pages)?,
+            writeback,
+        })
+    }
+}
+
+/// What zswap did recently. Missing until two usable samples exist.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ZswapActivity {
+    pub latest: ZswapRates,
+    /// Over the newest interval of at least `AVERAGE_WINDOW` (longer after a collection gap),
+    /// or over whatever is observed so far in a younger run.
+    pub average: ZswapRates,
+}
+
 /// A bounded run of samples, newest last.
 #[derive(Debug, Default)]
 pub struct Series(VecDeque<f64>);
@@ -96,6 +141,8 @@ pub struct MemoryHealth {
     pub swap_in: Series,
     pub swap_out: Series,
     pub major_faults: Series,
+    zswap_counters: VecDeque<(Instant, ZswapCounters)>,
+    pub zswap: Option<ZswapActivity>,
 }
 
 impl MemoryHealth {
@@ -130,6 +177,46 @@ impl MemoryHealth {
             Some(counters) => self.push_counters(timestamp, *counters, stats.page_size, capacity),
             None => self.forget_counters(),
         }
+    }
+
+    /// Same sample rules as the swap counters.
+    pub(crate) fn push_zswap(&mut self, timestamp: Instant, counters: Option<ZswapCounters>) {
+        let Some(counters) = counters else {
+            self.zswap_counters.clear();
+            self.zswap = None;
+            return;
+        };
+        let Some(&(previous_time, previous)) = self.zswap_counters.back() else {
+            self.zswap_counters.push_back((timestamp, counters));
+            return;
+        };
+        let elapsed = timestamp.saturating_duration_since(previous_time);
+        if elapsed < MIN_RATE_INTERVAL {
+            return;
+        }
+        let Some(latest) = ZswapRates::between(&previous, &counters, elapsed) else {
+            self.zswap_counters.clear();
+            self.zswap_counters.push_back((timestamp, counters));
+            self.zswap = None;
+            return;
+        };
+
+        self.zswap_counters.push_back((timestamp, counters));
+        // Keeps one sample at least as old as the window, the average's baseline.
+        while self.zswap_counters.get(1).is_some_and(|(sampled_at, _)| {
+            timestamp.saturating_duration_since(*sampled_at) >= AVERAGE_WINDOW
+        }) {
+            self.zswap_counters.pop_front();
+        }
+        let average = self
+            .zswap_counters
+            .front()
+            .and_then(|(sampled_at, baseline)| {
+                let age = timestamp.saturating_duration_since(*sampled_at);
+                ZswapRates::between(baseline, &counters, age)
+            })
+            .unwrap_or(latest);
+        self.zswap = Some(ZswapActivity { latest, average });
     }
 
     fn forget_counters(&mut self) {
@@ -486,5 +573,89 @@ mod tests {
         );
         assert_eq!(series.recent(2).collect::<Vec<_>>(), vec![4.0, 5.0]);
         assert_eq!(series.recent(0).count(), 0);
+    }
+
+    fn zswap_counters(stored: u64, loaded: u64, written_back: Option<u64>) -> ZswapCounters {
+        ZswapCounters {
+            stored_pages: stored,
+            loaded_pages: loaded,
+            written_back_pages: written_back,
+        }
+    }
+
+    fn zswap_rates(store: f64, load: f64, writeback: Option<f64>) -> ZswapRates {
+        ZswapRates {
+            store,
+            load,
+            writeback,
+        }
+    }
+
+    fn zswap_health(samples: &[(u64, ZswapCounters)]) -> MemoryHealth {
+        let start = Instant::now();
+        let mut health = MemoryHealth::default();
+        for &(secs, counters) in samples {
+            health.push_zswap(after(start, secs), Some(counters));
+        }
+        health
+    }
+
+    #[test]
+    fn zswap_rates_need_two_samples() {
+        let health = zswap_health(&[(0, zswap_counters(10, 10, Some(0)))]);
+
+        assert_eq!(health.zswap, None);
+    }
+
+    #[test]
+    fn zswap_rates_give_the_last_interval_and_the_ten_second_average() {
+        let health = zswap_health(&[
+            (0, zswap_counters(0, 0, Some(0))),
+            (10, zswap_counters(100, 50, Some(20))),
+            (12, zswap_counters(300, 54, Some(20))),
+        ]);
+
+        let activity = health.zswap.unwrap();
+
+        assert_eq!(activity.latest, zswap_rates(100.0, 2.0, Some(0.0)));
+        assert_eq!(activity.average, zswap_rates(25.0, 4.5, Some(20.0 / 12.0)));
+    }
+
+    #[test]
+    fn a_zswap_counter_that_went_backwards_restarts_the_baseline() {
+        let health = zswap_health(&[
+            (0, zswap_counters(100, 0, None)),
+            (1, zswap_counters(200, 0, None)),
+            (2, zswap_counters(5, 0, None)),
+        ]);
+
+        assert_eq!(health.zswap, None);
+    }
+
+    #[test]
+    fn a_zswap_sample_too_close_to_the_previous_one_is_skipped() {
+        let start = Instant::now();
+        let mut health = MemoryHealth::default();
+        health.push_zswap(start, Some(zswap_counters(0, 0, None)));
+
+        health.push_zswap(
+            start + Duration::from_millis(100),
+            Some(zswap_counters(9, 9, None)),
+        );
+        health.push_zswap(after(start, 2), Some(zswap_counters(20, 4, None)));
+
+        assert_eq!(health.zswap.unwrap().latest, zswap_rates(10.0, 2.0, None));
+    }
+
+    #[test]
+    fn missing_zswap_counters_forget_the_rates() {
+        let mut health = zswap_health(&[
+            (0, zswap_counters(0, 0, None)),
+            (1, zswap_counters(1, 1, None)),
+        ]);
+
+        health.push_zswap(Instant::now(), None);
+
+        assert_eq!(health.zswap, None);
     }
 }

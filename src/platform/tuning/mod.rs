@@ -18,10 +18,12 @@ pub enum TunableId {
     ZswapEnabled,
     ZswapCompressor,
     ZswapMaxPoolPercent,
+    ZswapShrinkerEnabled,
+    ZswapAcceptThresholdPercent,
 }
 
 impl TunableId {
-    pub const ALL: [TunableId; 8] = [
+    pub const ALL: [TunableId; 10] = [
         Self::Swappiness,
         Self::VfsCachePressure,
         Self::WatermarkScaleFactor,
@@ -30,6 +32,8 @@ impl TunableId {
         Self::ZswapEnabled,
         Self::ZswapCompressor,
         Self::ZswapMaxPoolPercent,
+        Self::ZswapShrinkerEnabled,
+        Self::ZswapAcceptThresholdPercent,
     ];
 
     pub fn tunable(self) -> &'static Tunable {
@@ -42,6 +46,8 @@ impl TunableId {
             Self::ZswapEnabled => &TUNABLES[5],
             Self::ZswapCompressor => &TUNABLES[6],
             Self::ZswapMaxPoolPercent => &TUNABLES[7],
+            Self::ZswapShrinkerEnabled => &TUNABLES[8],
+            Self::ZswapAcceptThresholdPercent => &TUNABLES[9],
         }
     }
 }
@@ -154,7 +160,7 @@ pub enum TunableRejected {
     },
 }
 
-const TUNABLES: [Tunable; 8] = [
+const TUNABLES: [Tunable; 10] = [
     Tunable {
         id: TunableId::Swappiness,
         name: "vm.swappiness",
@@ -238,6 +244,26 @@ const TUNABLES: [Tunable; 8] = [
         range: None,
         default: "20",
         summary: "Maximum share of RAM the zswap compressed pool may use. Past that limit, zswap writes pages out to the swap device.",
+        note_with_zram: "",
+        note_without_zram: "",
+    },
+    Tunable {
+        id: TunableId::ZswapShrinkerEnabled,
+        name: "zswap.shrinker_enabled",
+        source: TunableSource::Zswap,
+        range: None,
+        default: "config",
+        summary: "Whether zswap writes cold pages from the pool to the swap device when memory is needed, before the pool is full. The default comes from CONFIG_ZSWAP_SHRINKER_DEFAULT_ON.",
+        note_with_zram: "",
+        note_without_zram: "",
+    },
+    Tunable {
+        id: TunableId::ZswapAcceptThresholdPercent,
+        name: "zswap.accept_threshold_percent",
+        source: TunableSource::Zswap,
+        range: None,
+        default: "90",
+        summary: "After the pool hits its limit, zswap refuses new pages until the pool shrinks to this share of the limit.",
         note_with_zram: "",
         note_without_zram: "",
     },
