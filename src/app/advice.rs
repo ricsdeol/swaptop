@@ -41,6 +41,10 @@ pub enum SwapSetup {
 }
 
 impl SwapSetup {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "used by the report in the next change")
+    )]
     pub fn id(self) -> &'static str {
         match self {
             Self::NoSwap => "no_swap",
@@ -76,6 +80,10 @@ pub enum RuleId {
 }
 
 impl RuleId {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "used by the report in the next change")
+    )]
     pub fn id(self) -> &'static str {
         match self {
             Self::ZramFullOverDisk => "zram_full_over_disk",
@@ -144,6 +152,13 @@ pub fn advise(state: &AppState) -> Vec<Advice> {
     .into_iter()
     .flatten()
     .collect()
+}
+
+/// The advice that would change `id`, when a rule has a value for it.
+pub fn suggestion_for(state: &AppState, id: TunableId) -> Option<Advice> {
+    advise(state)
+        .into_iter()
+        .find(|advice| advice.suggestion.is_some_and(|change| change.id == id))
 }
 
 /// `cost`, plus what hibernation asks of the disk swap.

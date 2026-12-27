@@ -1,12 +1,14 @@
 use std::collections::HashMap;
 
-use crate::app::{AppState, Overlay};
+use crate::app::{AppState, Overlay, suggestion_for};
 use crate::commands::PlatformCommand;
 use crate::platform::tuning::{Tunable, TunableRejected};
 use crate::platform::{TunableChange, TunableId, TuningSnapshot};
 
 /// What the user typed is capped so a held key cannot grow the buffer without bound.
 const MAX_EDIT_LENGTH: usize = 12;
+const SETUP_HAS_NOTHING_TO_CHANGE: &str =
+    "The swap setup block has nothing to change: j goes back to the settings";
 
 /// The Tuning tab: the last reading, the selected row and what this session changed.
 #[derive(Debug, Default)]
@@ -15,11 +17,19 @@ pub struct TuningState {
     pub selected: usize,
     /// Each setting's value on the first reading of the session, which `u` restores.
     baseline: HashMap<TunableId, i64>,
+    /// The focus is on the swap setup block above the table, not on a row.
+    setup_focused: bool,
+    /// False when the terminal is too short to show that block.
+    setup_visible: bool,
 }
 
 impl TuningState {
     pub fn snapshot(&self) -> Option<&TuningSnapshot> {
         self.snapshot.as_ref()
+    }
+
+    pub fn setup_focused(&self) -> bool {
+        self.setup_focused
     }
 
     pub fn selected_id(&self) -> TunableId {
@@ -67,14 +77,35 @@ impl AppState {
     }
 
     pub(crate) fn handle_tuning_up(&mut self) {
-        self.tuning.selected = self.tuning.selected.saturating_sub(1);
+        if self.tuning.selected == 0 {
+            self.tuning.setup_focused = self.tuning.setup_visible;
+        } else {
+            self.tuning.selected -= 1;
+        }
     }
 
     pub(crate) fn handle_tuning_down(&mut self) {
-        self.tuning.selected = (self.tuning.selected + 1).min(TunableId::ALL.len() - 1);
+        if self.tuning.setup_focused {
+            self.tuning.setup_focused = false;
+        } else {
+            self.tuning.selected = (self.tuning.selected + 1).min(TunableId::ALL.len() - 1);
+        }
+    }
+
+    /// Told by the main loop before each frame, like the Overview panels: a focus left on a
+    /// hidden block goes back to the table.
+    pub fn set_tuning_setup_visible(&mut self, visible: bool) {
+        self.tuning.setup_visible = visible;
+        if !visible && std::mem::take(&mut self.tuning.setup_focused) {
+            self.request_redraw();
+        }
     }
 
     pub(crate) fn handle_tuning_start_edit(&mut self) {
+        if self.tuning.setup_focused {
+            self.set_error(SETUP_HAS_NOTHING_TO_CHANGE.to_string());
+            return;
+        }
         let tunable = self.tuning.selected_tunable();
         if tunable.range.is_none() {
             self.set_error(TunableRejected::ReadOnly { name: tunable.name }.to_string());
@@ -86,8 +117,10 @@ impl AppState {
             .and_then(|snapshot| snapshot.current(tunable.id))
         {
             Some(current) => {
-                let current = current.to_string();
-                self.open_overlay(Overlay::TuningEdit(current));
+                let text = suggestion_for(self, tunable.id)
+                    .and_then(|advice| advice.suggestion)
+                    .map_or_else(|| current.to_string(), |change| change.value.to_string());
+                self.open_overlay(Overlay::TuningEdit(text));
             }
             None => self.set_error(format!("{} is not available on this kernel", tunable.name)),
         }
@@ -143,6 +176,10 @@ impl AppState {
     }
 
     pub(crate) fn handle_tuning_persist(&mut self) -> Option<PlatformCommand> {
+        if self.tuning.setup_focused {
+            self.set_error(SETUP_HAS_NOTHING_TO_CHANGE.to_string());
+            return None;
+        }
         let tunable = self.tuning.selected_tunable();
         if !tunable.persists_in_sysctl_d() {
             self.set_error(format!(
@@ -184,8 +221,8 @@ impl AppState {
 mod tests {
     use super::*;
     use crate::actions::Action;
-    use crate::app::Tab;
     use crate::app::test_helpers::*;
+    use crate::app::{ExplainTarget, Tab};
 
     fn tuning_state() -> AppState {
         let mut state = AppState::new(make_caps(), true);
@@ -226,6 +263,79 @@ mod tests {
             TunableId::Swappiness,
             value,
         )));
+    }
+
+    #[test]
+    fn k_on_the_first_row_focuses_the_setup_block_and_j_goes_back() {
+        let mut state = tuning_state();
+        state.set_tuning_setup_visible(true);
+        state.handle_action(Action::TuningDown);
+
+        state.handle_action(Action::TuningUp);
+        assert!(!state.tuning.setup_focused());
+        state.handle_action(Action::TuningUp);
+        assert!(state.tuning.setup_focused());
+        state.handle_action(Action::TuningUp);
+        assert!(state.tuning.setup_focused());
+
+        state.handle_action(Action::TuningDown);
+        assert!(!state.tuning.setup_focused());
+        assert_eq!(state.tuning.selected, 0);
+    }
+
+    #[test]
+    fn a_hidden_setup_block_never_holds_the_focus() {
+        let mut state = tuning_state();
+        state.handle_action(Action::TuningUp);
+        assert!(!state.tuning.setup_focused());
+
+        state.set_tuning_setup_visible(true);
+        state.handle_action(Action::TuningUp);
+        state.take_redraw();
+        state.set_tuning_setup_visible(false);
+
+        assert!(!state.tuning.setup_focused());
+        assert!(state.take_redraw());
+    }
+
+    #[test]
+    fn the_focused_setup_block_cannot_be_changed_or_saved() {
+        let mut state = tuning_state();
+        state.set_tuning_setup_visible(true);
+        state.handle_action(Action::TuningUp);
+
+        for action in [Action::TuningStartEdit, Action::TuningPersist] {
+            state.error_message = None;
+            assert_eq!(state.handle_action(action), None);
+            assert!(matches!(state.overlay, Overlay::None));
+            assert_eq!(error_text(&state), Some(SETUP_HAS_NOTHING_TO_CHANGE));
+        }
+    }
+
+    #[test]
+    fn explaining_the_focused_block_targets_the_swap_setup() {
+        let mut state = tuning_state();
+        state.set_tuning_setup_visible(true);
+        state.handle_action(Action::TuningUp);
+
+        state.handle_action(Action::ExplainSelected);
+
+        assert!(matches!(
+            state.overlay,
+            Overlay::Explain {
+                target: ExplainTarget::SwapSetup,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn editing_a_setting_with_a_suggestion_opens_prefilled_with_it() {
+        let mut state = make_zram_tuning_state();
+
+        state.handle_action(Action::TuningStartEdit);
+
+        assert!(matches!(&state.overlay, Overlay::TuningEdit(text) if text == "180"));
     }
 
     #[test]

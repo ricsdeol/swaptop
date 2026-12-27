@@ -7,6 +7,7 @@
 mod device;
 mod overview;
 mod process;
+mod setup;
 mod tuning;
 
 use crate::app::verdict::PressureLevel;
@@ -152,6 +153,7 @@ pub fn explain(state: &AppState, target: &ExplainTarget) -> Explanation {
             OverviewPanel::Activity => overview::explain_activity(state),
         },
         ExplainTarget::Tunable(id) => tuning::explain_tunable(state, *id),
+        ExplainTarget::SwapSetup => setup::explain_setup(state),
     }
 }
 

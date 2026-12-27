@@ -39,6 +39,7 @@ const DEVICES: &[Entry] = &[
 
 #[rustfmt::skip]
 const TUNING: &[Entry] = &[
+    ("Swap setup", "How swap is arranged and what swaptop's rules suggest, each with evidence, cost and source. Nothing is applied on its own."),
     ("Current", "The value the kernel uses now, read from /proc/sys or /sys/module/zswap/parameters."),
     ("Default", "What the kernel uses when nothing sets the value. config means it depends on how the kernel was built."),
     ("Persisted", "Where the next boot gets the value: a sysctl.d file or the kernel command line. A dash means nothing sets it."),

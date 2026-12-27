@@ -153,11 +153,11 @@ pub const KEY_BINDINGS: &[Binding] = &[
     Binding::listed(Scope::Devices, &[plain('n')], "n", "new swap file, needs root"),
     Binding::listed(Scope::Devices, &[plain('i')], "i", "explain the selected device"),
 
-    Binding::listed(Scope::Tuning, MOVE, "j/k  \u{2191}/\u{2193}", "move the selection"),
+    Binding::listed(Scope::Tuning, MOVE, "j/k  \u{2191}/\u{2193}", "move the selection; k on the first row: swap setup"),
     Binding::listed(Scope::Tuning, &[ENTER], "Enter", "change the value, needs root"),
     Binding::listed(Scope::Tuning, &[plain('s')], "s", "save it for boot, needs root"),
     Binding::listed(Scope::Tuning, &[plain('u')], "u", "undo this session's changes, needs root"),
-    Binding::listed(Scope::Tuning, &[plain('i')], "i", "explain the selected setting"),
+    Binding::listed(Scope::Tuning, &[plain('i')], "i", "explain the setting or the swap setup"),
 
     Binding::listed(Scope::TuningEdit, &[plain('0'), plain('1'), plain('2'), plain('3'), plain('4'), plain('5'), plain('6'), plain('7'), plain('8'), plain('9'), plain('-')], "0-9  -", "type the new value"),
     Binding::listed(Scope::TuningEdit, &[BACKSPACE], "Backspace", "delete a character"),

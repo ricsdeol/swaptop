@@ -90,9 +90,12 @@ pub struct Tunable {
 }
 
 impl Tunable {
-    /// What the setting does, then a line that depends on whether swap is on zram.
-    pub fn explanation(&self, has_zram: bool) -> (&'static str, &'static str) {
-        let note = if has_zram {
+    /// What the setting does, then a line that depends on whether swap is on zram or behind
+    /// zswap.
+    pub fn explanation(&self, has_zram: bool, has_zswap: bool) -> (&'static str, &'static str) {
+        let note = if has_zswap && !has_zram && self.id == TunableId::Swappiness {
+            SWAPPINESS_NOTE_WITH_ZSWAP
+        } else if has_zram {
             self.note_with_zram
         } else {
             self.note_without_zram
@@ -153,6 +156,8 @@ pub enum TunableRejected {
         range: ValueRange,
     },
 }
+
+const SWAPPINESS_NOTE_WITH_ZSWAP: &str = "zswap is on: pages kept in its pool are compressed in RAM, so swapping them is cheaper than disk IO. The kernel docs say values beyond 100 can be considered for in-memory swap.";
 
 const TUNABLES: [Tunable; 8] = [
     Tunable {
@@ -392,12 +397,21 @@ mod tests {
     #[test]
     fn explanation_changes_with_zram_where_it_matters() {
         let swappiness = TunableId::Swappiness.tunable();
-        let (summary, with_zram) = swappiness.explanation(true);
-        let (same_summary, without_zram) = swappiness.explanation(false);
+        let (summary, with_zram) = swappiness.explanation(true, false);
+        let (same_summary, without_zram) = swappiness.explanation(false, false);
 
         assert_eq!(summary, same_summary);
         assert_ne!(with_zram, without_zram);
         assert!(with_zram.contains("zram"));
+    }
+
+    #[test]
+    fn the_swappiness_note_knows_about_zswap() {
+        let (_, note) = TunableId::Swappiness.tunable().explanation(false, true);
+
+        assert!(note.contains("zswap"), "{note}");
+        assert!(note.contains("beyond 100"), "{note}");
+        assert!(!note.contains("Swap on disk is random IO"), "{note}");
     }
 
     #[test]

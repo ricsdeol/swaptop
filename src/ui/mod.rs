@@ -36,6 +36,11 @@ pub fn overview_metrics_visible(area: Rect, state: &AppState) -> bool {
     overview::shows_metrics(screen_layout(area, state)[1].height)
 }
 
+/// Like `overview_metrics_visible`, for the swap setup block of the Tuning tab.
+pub fn tuning_setup_visible(area: Rect, state: &AppState) -> bool {
+    tuning::shows_setup(screen_layout(area, state)[1].height, state)
+}
+
 pub fn render(frame: &mut Frame, state: &AppState) {
     let layout = screen_layout(frame.area(), state);
 
@@ -139,6 +144,7 @@ mod render_tests {
     use crate::actions::{DeviceOpKind, DeviceOpRequest};
     use crate::app::test_helpers::{
         make_caps, make_device, make_process, make_snapshot, make_tuning_snapshot,
+        make_zram_tuning_state,
     };
     use crate::app::{ConfirmOffDelete, ExplainTarget, OverviewPanel};
     use crate::create_swap::{
@@ -181,6 +187,7 @@ mod render_tests {
         ExplainPressure,
         ExplainActivity,
         ExplainTunable,
+        ExplainSwapSetup,
     }
 
     fn request() -> CreateSwapRequest {
@@ -311,6 +318,10 @@ mod render_tests {
                 target: ExplainTarget::Panel(OverviewPanel::Pressure),
                 scroll: 0,
             },
+            Scenario::ExplainSwapSetup => Overlay::Explain {
+                target: ExplainTarget::SwapSetup,
+                scroll: 0,
+            },
             Scenario::ExplainTunable => Overlay::Explain {
                 target: ExplainTarget::Tunable(crate::platform::TunableId::Swappiness),
                 scroll: 0,
@@ -385,7 +396,8 @@ mod render_tests {
             Scenario::ExplainVerdict,
             Scenario::ExplainPressure,
             Scenario::ExplainActivity,
-            Scenario::ExplainTunable
+            Scenario::ExplainTunable,
+            Scenario::ExplainSwapSetup
         )]
         scenario: Scenario,
         #[values((120, 40), (80, 24), (40, 8), (1, 1))] size: (u16, u16),
@@ -1636,7 +1648,99 @@ mod render_tests {
         }
     }
 
-    use crate::platform::{BootOrigin, BootOrigins, ExistingTarget, TargetInspection};
+    /// Two rules apply: swappiness 15 and page-cluster 3 with swap on zram only.
+    fn state_with_two_advices() -> AppState {
+        let mut state = make_zram_tuning_state();
+        state.handle_action(Action::TuningLoaded(
+            crate::app::test_helpers::make_tuning_snapshot_with(TunableId::PageCluster, "3"),
+        ));
+        let mut snapshot = state.tuning.snapshot().cloned().unwrap();
+        snapshot.set_current(TunableId::Swappiness, 15);
+        state.handle_action(Action::TuningLoaded(snapshot));
+        state
+    }
+
+    #[rstest]
+    fn tuning_with_advice_renders_at_every_size(
+        #[values((120, 40), (80, 24), (40, 8), (1, 1))] size: (u16, u16),
+        #[values(false, true)] focused: bool,
+    ) {
+        let mut state = state_with_two_advices();
+        if focused {
+            state.set_tuning_setup_visible(true);
+            state.handle_action(Action::TuningUp);
+        }
+        draw(&state, size.0, size.1);
+    }
+
+    #[test]
+    fn tuning_shows_the_swap_setup_above_the_table() {
+        let state = state_with_two_advices();
+
+        let lines = text_lines(&state, 120, 40);
+
+        let (block_row, _) = line_with(&lines, " Swap setup: zram only ");
+        let (table_row, _) = line_with(&lines, " Kernel memory settings ");
+        assert!(block_row < table_row);
+        line_with(
+            &lines,
+            "Raise vm.swappiness to 180: vm.swappiness is 15 with zram only",
+        );
+        line_with(
+            &lines,
+            "Set vm.page-cluster to 0: vm.page-cluster is 3 with zram active",
+        );
+        assert!(line_with(&lines, "▶ vm.swappiness").1.contains("15 → 180"));
+        line_with(&lines, "Suggested 180: vm.swappiness is 15 with zram only");
+    }
+
+    #[test]
+    fn at_80_by_24_the_setup_block_keeps_one_line_and_says_how_many_more() {
+        let state = state_with_two_advices();
+
+        let lines = text_lines(&state, 80, 24);
+
+        let (_, line) = line_with(&lines, "Raise vm.swappiness to 180");
+        assert!(line.contains("(+1 more)"), "{line}");
+        line_with(&lines, "Suggested 180");
+        assert!(tuning_setup_visible(Rect::new(0, 0, 80, 24), &state));
+        assert!(!tuning_setup_visible(Rect::new(0, 0, 80, 23), &state));
+    }
+
+    #[test]
+    fn the_focused_setup_block_takes_the_highlight_from_the_table() {
+        let mut state = state_with_two_advices();
+        state.set_tuning_setup_visible(true);
+        state.handle_action(Action::TuningUp);
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(!text.contains('▶'), "{text}");
+        let buffer = draw(&state, 120, 40).backend().buffer().clone();
+        assert_eq!(style_of(&buffer, "Swap setup").0, Color::Cyan);
+    }
+
+    #[test]
+    fn the_setup_block_says_when_nothing_is_suggested() {
+        let state = state_on(Tab::Tuning, Scenario::NoOverlay);
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(text.contains(" Swap setup: disk only "), "{text}");
+        assert!(text.contains("No change suggested."), "{text}");
+    }
+
+    #[test]
+    fn the_setup_block_waits_for_the_first_snapshot() {
+        let mut state = AppState::new(make_caps(), true);
+        state.active_tab = Tab::Tuning;
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(!text.contains("Swap setup"), "{text}");
+    }
+
+    use crate::platform::{BootOrigin, BootOrigins, ExistingTarget, TargetInspection, TunableId};
 
     fn fstab_origin(line: &str) -> BootOrigin {
         BootOrigin::Fstab { line: line.into() }
