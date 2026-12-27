@@ -99,24 +99,45 @@ pub(super) fn explain_setup(state: &AppState) -> Explanation {
             ]),
             Section::new(HOW_IT_ADDS_UP, numbers),
             Section::new(RIGHT_NOW, evidence),
-            Section::new(
-                CONFUSING_TERMS,
-                vec![
-                    "Priority: the kernel fills the device with the higher priority first, and only then the next. Devices with the same priority take turns.".to_string(),
-                    "LRU inversion: once a zram above a disk is full, old pages stay in zram and newer ones go to the slower disk.".to_string(),
-                    "zswap is a cache in front of a swap device and can write pages out to it. zram is a swap device that lives in RAM.".to_string(),
-                ],
-            ),
+            Section::new(CONFUSING_TERMS, terms(state)),
             Section::new(WHAT_TO_DO, steps),
             Section::new(SOURCES, sources),
         ],
     }
 }
 
+fn terms(state: &AppState) -> Vec<String> {
+    let has = |zram: bool| {
+        state
+            .devices
+            .iter()
+            .any(|device| device.active && (device.kind == SwapKind::Zram) == zram)
+    };
+    let mut terms = vec![
+        "Priority: the kernel fills the device with the higher priority first, and only then the next. Devices with the same priority take turns.".to_string(),
+    ];
+    if has(true) && has(false) {
+        terms.push("LRU inversion: once a zram above a disk is full, old pages stay in zram and newer ones go to the slower disk.".to_string());
+    }
+    terms.push("zswap is a cache in front of a swap device and can write pages out to it. zram is a swap device that lives in RAM.".to_string());
+    terms
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::test_helpers::make_zram_tuning_state;
+
+    #[test]
+    fn lru_inversion_is_only_a_term_with_a_zram_and_a_disk() {
+        let explanation = explain_setup(&make_zram_tuning_state());
+
+        assert!(
+            !section(&explanation, CONFUSING_TERMS)
+                .iter()
+                .any(|term| term.starts_with("LRU"))
+        );
+    }
 
     fn section<'a>(explanation: &'a Explanation, heading: &str) -> &'a [String] {
         explanation

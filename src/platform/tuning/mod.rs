@@ -157,7 +157,7 @@ pub enum TunableRejected {
     },
 }
 
-const SWAPPINESS_NOTE_WITH_ZSWAP: &str = "zswap is on: pages kept in its pool are compressed in RAM, so swapping them is cheaper than disk IO. The kernel docs say values beyond 100 can be considered for in-memory swap.";
+const SWAPPINESS_NOTE_WITH_ZSWAP: &str = "zswap keeps pages compressed in RAM: the kernel docs say values beyond 100 can be considered for in-memory swap.";
 
 const TUNABLES: [Tunable; 8] = [
     Tunable {

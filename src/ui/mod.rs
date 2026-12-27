@@ -1648,6 +1648,38 @@ mod render_tests {
         }
     }
 
+    #[test]
+    fn at_80_by_24_the_zswap_swappiness_note_is_not_cut() {
+        let mut state = zram_state(Tab::Tuning, Scenario::NoOverlay);
+        state.devices.clear();
+        state.zswap = Some(crate::platform::ZswapStatus {
+            enabled: true,
+            compressor: None,
+            max_pool_percent: None,
+            pool: None,
+            stored: None,
+        });
+        state.handle_action(Action::TuningLoaded(
+            crate::app::test_helpers::make_tuning_snapshot_with(TunableId::Swappiness, "60"),
+        ));
+
+        let text = text_lines(&state, 80, 24).join("\n");
+
+        assert!(text.contains("in-memory swap."), "{text}");
+    }
+
+    #[test]
+    fn the_focused_setup_block_offers_only_the_keys_that_act_on_it() {
+        let mut state = state_with_two_advices();
+        state.set_tuning_setup_visible(true);
+        state.handle_action(Action::TuningUp);
+
+        let text = text_lines(&state, 120, 40).join("\n");
+
+        assert!(text.contains("i  explain"), "{text}");
+        assert!(!text.contains("save on boot"), "{text}");
+    }
+
     /// Two rules apply: swappiness 15 and page-cluster 3 with swap on zram only.
     fn state_with_two_advices() -> AppState {
         let mut state = make_zram_tuning_state();

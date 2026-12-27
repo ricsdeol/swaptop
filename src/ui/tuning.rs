@@ -41,6 +41,8 @@ const FIXED_WIDTH: u16 = 2 + 2 + SETTING_WIDTH + 2 * VALUE_WIDTH + 3 * COLUMN_SP
 pub fn hints(state: &AppState) -> &'static [Hint] {
     if matches!(state.overlay, Overlay::TuningEdit(_)) {
         &[("Enter", "apply"), ("Esc", "cancel")]
+    } else if state.tuning.setup_focused() {
+        &[("j", "table"), ("i", "explain")]
     } else {
         &[
             ("j/k", "navigate"),
